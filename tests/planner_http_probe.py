@@ -39,6 +39,8 @@ class BrowserSession:
 
     def get(self, path):
         with self.opener.open(self.base + path, timeout=10) as response:
+            if path == "/login/":
+                assert response.headers["Referrer-Policy"] == "same-origin", "Browser CSRF requires same-origin Referrer-Policy"
             return response.read().decode()
 
     def post(self, path, fields):
@@ -47,7 +49,7 @@ class BrowserSession:
         if "/add/" in path:
             fields.setdefault("operation_id", str(uuid4()))
         body = urlencode(dict(fields, csrfmiddlewaretoken=csrf)).encode()
-        request = Request(self.base + path, data=body)
+        request = Request(self.base + path, data=body, headers={"Origin": self.base, "Referer": self.base + "/"})
         with self.opener.open(request, timeout=10) as response:
             return response.read().decode()
 
