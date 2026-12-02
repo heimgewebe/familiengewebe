@@ -25,3 +25,7 @@ Die [öffentlichen Advisories](https://github.com/ulsklyc/yuvomi/security/adviso
 
 ## Ergebnisstand
 Eigener lokaler Referenzprototyp: 6 HTTP-Tests, isolierter Chrome-Nutzerweg und CI für Python 3.11/3.13 erfolgreich auf Commit 04bff81e3fbacb5881cd52a337728bb5e030a749. Upstream-Anwendungsprobe und Signaturprüfung noch nicht durchgeführt. Keine Produktionsentscheidung und kein Deployment.
+
+## Aktualisierung: isolierte Abnahme
+
+Signatur, API-Berechtigungsprobe und verschlüsselte Wiederherstellung auf frischer Instanz bestanden. Siehe [versionsgebundene Evidenz und Reproduktion](yuvomi-acceptance.md). Der verbleibende Gate betrifft die mobile Nutzung, den begrenzten NABU-Adapter und den privaten produktiven Betrieb.
