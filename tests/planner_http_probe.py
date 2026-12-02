@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import urlencode
+from uuid import uuid4
 from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler, Request
 
 
@@ -42,6 +43,9 @@ class BrowserSession:
 
     def post(self, path, fields):
         csrf = next(cookie.value for cookie in self.cookies if cookie.name == "csrftoken")
+        fields = dict(fields)
+        if "/add/" in path:
+            fields.setdefault("operation_id", str(uuid4()))
         body = urlencode(dict(fields, csrfmiddlewaretoken=csrf)).encode()
         request = Request(self.base + path, data=body)
         with self.opener.open(request, timeout=10) as response:
@@ -80,6 +84,7 @@ def main():
         path = f"/h/{home.pk}/"
         snapshot = f"/api/v1/h/{home.pk}/snapshot/?from=2027-01-01"
         connections.close_all()
+        repeated_task = {"title":"Shared task","visibility":"shared","operation_id":str(uuid4())}
 
         @contextmanager
         def server(database):
@@ -118,15 +123,23 @@ def main():
             for label, visibility in (("Shared", "shared"), ("Private", "private")):
                 first.post(path + "add/event/", {"title": label + " event",
                            "visibility": visibility, "start": "2027-01-02", "end": "2027-01-03"})
-                first.post(path + "add/task/", {"title": label + " task", "visibility": visibility})
+                first.post(path + "add/task/", repeated_task if visibility == "shared" else
+                           {"title": label + " task", "visibility": visibility})
                 first.post(path + "add/shopping/", {"title": label + " milk", "visibility": visibility})
             assert "Private event" in first.get(path + "?from=2027-01-01")
             verify(base)
             print("PASS real HTTP login, CSS, forms, two users and shared widget projection", flush=True)
 
-        with server(db) as base:
+        def retry(base):
+            first = BrowserSession(base)
+            first.login("probe-a", a_phrase)
+            first.get(path)
+            first.post(path + "add/task/", repeated_task)
             verify(base)
-            print("PASS new independent server process preserves members and data", flush=True)
+
+        with server(db) as base:
+            retry(base)
+            print("PASS new independent server process preserves members, data and create identity", flush=True)
 
         restored.touch(mode=0o600, exist_ok=False)
         source = sqlite3.connect(db)
@@ -138,8 +151,8 @@ def main():
             target.close()
             source.close()
         with server(restored) as base:
-            verify(base)
-            print("PASS restored independent SQLite file and fresh login", flush=True)
+            retry(base)
+            print("PASS restored independent SQLite file, fresh login and duplicate suppression", flush=True)
         assert not db.stat().st_mode & 0o077
         assert not restored.stat().st_mode & 0o077
     print("PASS synthetic files removed", flush=True)

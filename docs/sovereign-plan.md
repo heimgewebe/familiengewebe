@@ -40,8 +40,7 @@ begrenzte Daten. Kein zweiter verbindlicher Datenbestand.
 Die eigene UI und Snapshot-API verwenden Django-Sitzungen. Keine native
 App-Authentifizierung, kein HA-Adapter, kein externer Zugriff, kein
 produktiv zugelassenes Deployment. Ganztägige Kalenderintervalle haben inklusiven Beginn und exklusives Ende. Uhrzeittermine und Serien sind gemäß Kalendervertrag implementiert.
-Formular-POSTs nutzen PRG; das Abhaken ist revisionsgebunden, aber Erstellen
-noch nicht idempotent. Keine Offline-Schreibwarteschlange. Freigabe und
+Formular-POSTs nutzen PRG; Abhaken ist revisionsgebunden und Erstellen besitzt eine transaktionale Operations-ID. Keine Offline-Schreibwarteschlange. Freigabe und
 Mitgliedschaft gelten bei der jeweiligen Anfrage; parallele administrative
 Revokation ist gesondert zu prüfen. Produktionshärtung und Recovery bleiben
 eigenständige Abnahmen. Keine realen Familieninformationen in öffentlichen
@@ -89,7 +88,7 @@ nix shell github:NixOS/nixpkgs/fa1373130d5a21c040a47c5dbe1913d59ed91808#postgres
   lokale Zeiten geprüft; eine DST-Lücke oder Mehrdeutigkeit wird abgewiesen.
   Keine stille Verschiebung. Auflösung solcher Zeitpunkte, komplexe RRULEs
   und individuelle Verschiebung eines Vorkommens sind noch offen.
-- Eigentümer bearbeiten die Definition, lassen einzelne Vorkommen aus und
+- Eigentümer bearbeiten die Definition, lassen einzelne Vorkommen aus oder stellen sie wieder her und
   können die Reihe nach Bestätigung ausblenden. Jede Änderung verwendet
   eine erwartete Revision am UPDATE-Ziel. Keine physische Löschung.
 - Alle Kalenderansichten filtern nach Haushaltsmitgliedschaft und Sichtbarkeit.
@@ -108,3 +107,29 @@ nix shell github:NixOS/nixpkgs/fa1373130d5a21c040a47c5dbe1913d59ed91808#postgres
   HTTP-Restart/Restore-Probe und PostgreSQL-Backup/Restore grün.
   Noch kein Browsernachweis für die neue Oberfläche oder native Widgets,
   kein CalDAV/ICS und keine produktive Bereitstellung.
+
+
+## Zuverlässige Erzeugung
+
+Jedes Anlegen benötigt eine UUID-Operations-ID. Das HTML-Formular erzeugt
+sie bei Darstellung und behält sie bei erneuter Übermittlung. Die eindeutige
+Kombination aus Mitglied und Operations-ID bindet Typ, SHA-256 des
+kanonischen validierten Inhalts und erzeugte Objekt-ID. Receipt und Objekt
+werden in derselben Datenbanktransaktion geschrieben. Gleicher Inhalt
+wiederholt die bestätigte Erzeugung ohne Duplikat; anderer Inhalt liefert
+409. Die ID ist je Mitglied isoliert. Entfernte Termine werden durch alte
+Requests nicht wiederbelebt. Receipts werden nicht automatisch gelöscht;
+eine spätere Retention-Entscheidung muss die garantierte Wiederholungsfrist
+explizit berücksichtigen. Keine vollständigen Nutzlastkopien.
+
+PostgreSQL-Test beobachtet die zweite tatsächlich blockierte Transaktion:
+nach Commit der ersten liefert sie dieselbe Objekt-ID. Fehler beim Insert
+rollen auch das Receipt zurück. SQLite ist weiterhin nur lokaler
+Entwicklungsmodus. Dies ist die Grundlage für Offline-Erzeugung, keine
+bereits implementierte Offline-Schreibwarteschlange oder allgemeine
+Exactly-once-Garantie für beliebige Operationen. Die bestehenden Updates
+bleiben revisionsgebunden.
+
+Bei Serienänderungen werden nur Ausnahmen für weiterhin existierende
+Vorkommen bewahrt; überholte Ausnahmen entfallen. Ausgelassene Vorkommen
+lassen sich revisionsgebunden wiederherstellen.

@@ -8,7 +8,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 from .models import Membership, Event, Task, ShoppingItem
 from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm
-from .services import membership, visible, calendar, create_entry, completion, update_event
+from .services import membership, visible, calendar, create_entry, completion, update_event, OperationConflict
 from .calendar_core import expand
 
 
@@ -117,7 +117,10 @@ def add(request, household_id, kind):
         raise Http404
     form = classes[kind](request.POST, auto_id="id_" + kind + "_%s")
     if form.is_valid():
-        create_entry(member, form)
+        try:
+            create_entry(member, form)
+        except OperationConflict:
+            return HttpResponse("Operations-ID bereits mit anderem Inhalt verwendet. Bitte neu laden.", status=409)
         return redirect(_dashboard_url(household_id, start, mode))
     forms = _forms(start)
     forms[kind] = form
@@ -200,6 +203,11 @@ def event_detail(request, household_id, item_id):
         if row.frequency == "none" or day not in {o.occurrence_date for o in expand(row)}:
             return HttpResponse("Ungültiges Serienvorkommen", status=400)
         changes = {"cancelled_dates": sorted(set(row.cancelled_dates) | {day})}
+    elif action == "restore":
+        day = request.POST.get("occurrence_date")
+        if row.frequency == "none" or day not in row.cancelled_dates:
+            return HttpResponse("Ungültiges Serienvorkommen", status=400)
+        changes = {"cancelled_dates": sorted(set(row.cancelled_dates) - {day})}
     elif action == "edit":
         form = EventForm(request.POST, instance=row)
         if not form.is_valid():
@@ -208,7 +216,7 @@ def event_detail(request, household_id, item_id):
             return render(request, "planner/event.html", {"household": member.household,
                 "event": persisted, "nav_query": nav, "form": form, "occurrences": list(expand(persisted))}, status=400)
         fields = ("title", "visibility", "start", "end", "start_at", "end_at",
-                  "zone", "frequency", "repeat_count")
+                  "zone", "frequency", "repeat_count", "cancelled_dates")
         changes = {key: getattr(form.instance, key) for key in fields}
     else:
         return HttpResponse("Ungültige Aktion", status=400)

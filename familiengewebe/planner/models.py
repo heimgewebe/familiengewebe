@@ -93,3 +93,21 @@ class ShoppingItem(Owned):
 
     class Meta(Owned.Meta):
         ordering = ["done", "created_at", "id"]
+
+
+class CreationReceipt(models.Model):
+    """Stable create-operation identity. No copied user payload or response body."""
+    member = models.ForeignKey(Membership, on_delete=models.PROTECT)
+    operation_id = models.UUIDField()
+    kind = models.CharField(max_length=8)
+    payload_digest = models.CharField(max_length=64)
+    item_id = models.UUIDField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["member", "operation_id"],
+                                    name="one_create_operation_per_member"),
+            models.CheckConstraint(condition=Q(kind__in=["event", "task", "shopping"]),
+                                   name="valid_create_kind"),
+        ]

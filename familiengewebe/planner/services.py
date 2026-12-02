@@ -1,8 +1,12 @@
 """Deterministic access and write rules; independent of UI and model providers."""
+import hashlib
+import json
+from django.core.serializers.json import DjangoJSONEncoder
+from django.db import transaction
 from django.db.models import Q, F
 from django.core.exceptions import PermissionDenied
 from django.http import Http404
-from .models import Membership, Event, Task, ShoppingItem, Owned
+from .models import Membership, Event, Task, ShoppingItem, Owned, CreationReceipt
 from .calendar_core import expand, MAX_CANDIDATES
 from datetime import timedelta
 
@@ -38,12 +42,36 @@ def calendar(member, start, end, *, shared_only=False):
                     o.start_at.isoformat() if o.start_at else "", o.id))
 
 
+class OperationConflict(Exception):
+    """Same operation identity was submitted with a different validated payload."""
+
+
+@transaction.atomic
 def create_entry(member, form):
     row = form.save(commit=False)
     row.owner = member
     row.full_clean()
-    row.save()
-    return row
+    fields = {
+        Event: ("start", "end", "start_at", "end_at", "zone", "frequency", "repeat_count", "cancelled_dates"),
+        Task: ("due", "done"),
+        ShoppingItem: ("quantity", "done"),
+    }[type(row)]
+    kind = {Event: "event", Task: "task", ShoppingItem: "shopping"}[type(row)]
+    payload = {key: getattr(row, key) for key in ("title", "visibility", *fields)}
+    canonical = json.dumps(payload, cls=DjangoJSONEncoder, sort_keys=True,
+                           separators=(",", ":"), ensure_ascii=False)
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    receipt, created = CreationReceipt.objects.get_or_create(
+        member=member, operation_id=form.cleaned_data["operation_id"],
+        defaults={"kind": kind, "payload_digest": digest, "item_id": row.pk})
+    if not created:
+        if receipt.kind != kind or receipt.payload_digest != digest:
+            raise OperationConflict
+        return receipt.item_id
+    # A failed insert rolls back the receipt too. A concurrent duplicate waits
+    # on the unique key and observes the committed result, never a partial one.
+    row.save(force_insert=True)
+    return row.pk
 
 
 def completion(member, model, item_id, revision, done):

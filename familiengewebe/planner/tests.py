@@ -1,4 +1,5 @@
 from datetime import date
+from uuid import uuid4
 from django.contrib.auth import get_user_model
 from django.test import TestCase, Client, TransactionTestCase
 from django.conf import settings
@@ -8,7 +9,7 @@ from queue import Queue
 from time import monotonic, sleep
 from unittest import skipUnless
 from django.urls import reverse
-from .models import Household, Membership, Event, Task, ShoppingItem
+from .models import Household, Membership, Event, Task, ShoppingItem, CreationReceipt
 
 
 class PlannerClient(Client):
@@ -16,11 +17,14 @@ class PlannerClient(Client):
         kwargs.setdefault("secure", settings.SECURE_SSL_REDIRECT)
         return super().get(*args, **kwargs)
 
-    def post(self, *args, **kwargs):
+    def post(self, path, data=None, *args, **kwargs):
+        if "/add/" in path and isinstance(data, dict):
+            data = dict(data)
+            data.setdefault("operation_id", str(uuid4()))
         kwargs.setdefault("secure", settings.SECURE_SSL_REDIRECT)
         if settings.SECURE_SSL_REDIRECT:
             kwargs.setdefault("HTTP_REFERER", "https://testserver/")
-        return super().post(*args, **kwargs)
+        return super().post(path, data, *args, **kwargs)
 
 
 class HouseholdTests(TestCase):
@@ -247,6 +251,72 @@ class HouseholdTests(TestCase):
         self.assertEqual(self.client.post(self.add("event")+"?view=wrong",self.event_data()).status_code,400)
         self.assertEqual(Event.objects.count(),count)
 
+    def test_series_reconcile_and_restore_cancelled_occurrences(self):
+        self.assertEqual(self.client.post(self.add("event"), self.event_data(frequency="weekly",repeat_count=3)).status_code,302)
+        event = Event.objects.get()
+        detail = reverse("event_detail",args=[self.h.pk,event.pk])
+        for revision, day in [(1,"2027-03-28"),(2,"2027-04-04")]:
+            self.assertEqual(self.client.post(detail,{"action":"cancel","revision":revision,"occurrence_date":day}).status_code,302)
+        self.assertContains(self.client.get(detail),"Wiederherstellen",count=2)
+        self.assertEqual(self.client.post(detail,self.event_data(action="edit",revision=3,frequency="weekly",repeat_count=2)).status_code,302)
+        event.refresh_from_db()
+        self.assertEqual(event.cancelled_dates,["2027-03-28"])
+        self.assertEqual(self.client.post(detail,{"action":"restore","revision":3,"occurrence_date":"2027-03-28"}).status_code,409)
+        self.assertEqual(self.client.post(detail,{"action":"restore","revision":4,"occurrence_date":"2027-03-28"}).status_code,302)
+        event.refresh_from_db()
+        self.assertEqual(event.cancelled_dates,[])
+        path=reverse("snapshot",args=[self.h.pk])+"?from=2027-03-28"
+        self.assertEqual(len(self.client.get(path).json()["events"]["items"]),1)
+
+    def test_create_idempotency_scope_conflict_and_missing_operation(self):
+        op = str(uuid4())
+        payload = {"title":"Idempotent task", "visibility":"shared", "operation_id":op}
+        self.assertEqual(self.client.post(self.add("task"), payload).status_code,302)
+        self.assertEqual(self.client.post(self.add("task"), payload).status_code,302)
+        self.assertEqual(Task.objects.count(),1)
+        self.assertEqual(CreationReceipt.objects.count(),1)
+        self.assertEqual(self.client.post(self.add("task"), dict(payload,title="Changed")).status_code,409)
+        self.assertEqual(self.client.post(self.add("shopping"), payload).status_code,409)
+        self.assertEqual(self.client.post(self.add("task"), dict(payload,operation_id="")).status_code,400)
+        self.assertEqual(Task.objects.count(),1)
+        self.client.force_login(self.b)
+        self.assertEqual(self.client.post(self.add("task"),payload).status_code,302)
+        self.assertEqual(Task.objects.count(),2)
+        self.assertEqual(CreationReceipt.objects.count(),2)
+
+    def test_create_retry_after_removal_does_not_resurrect(self):
+        payload = self.event_data(operation_id=str(uuid4()))
+        self.assertEqual(self.client.post(self.add("event"),payload).status_code,302)
+        event=Event.objects.get()
+        detail=reverse("event_detail",args=[self.h.pk,event.pk])
+        self.assertEqual(self.client.post(detail,{"action":"remove","revision":1,"confirm":"yes"}).status_code,302)
+        self.assertEqual(self.client.post(self.add("event"),payload).status_code,302)
+        self.assertEqual(Event.objects.count(),1)
+        event.refresh_from_db()
+        self.assertTrue(event.removed)
+
+    def test_creation_receipt_rollback_and_form_operation_id(self):
+        from unittest.mock import patch
+        from .forms import TaskForm
+        from .services import create_entry
+        from django.db import IntegrityError
+        page = self.client.get(self.home)
+        self.assertContains(page, 'name="operation_id"', count=3)
+        form = page.context["forms"]["task"]
+        op = form["operation_id"].value()
+        self.assertIsNotNone(op)
+        payload = {"title":"Rollback task","visibility":"shared","operation_id":str(op)}
+        bound = TaskForm(payload)
+        self.assertTrue(bound.is_valid())
+        with patch.object(Task, "save", side_effect=IntegrityError("synthetic failure")):
+            with self.assertRaises(IntegrityError):
+                create_entry(self.ma,bound)
+        self.assertFalse(CreationReceipt.objects.exists())
+        self.assertFalse(Task.objects.exists())
+        self.assertEqual(self.client.post(self.add("task"),payload).status_code,302)
+        self.assertEqual(Task.objects.count(),1)
+        self.assertEqual(CreationReceipt.objects.count(),1)
+
 
 @skipUnless(connection.vendor == "postgresql", "real concurrent PostgreSQL transaction test")
 class ConcurrentCompletionTests(TransactionTestCase):
@@ -301,3 +371,55 @@ class ConcurrentCompletionTests(TransactionTestCase):
         item.refresh_from_db()
         self.assertTrue(item.done)
         self.assertEqual(item.revision, 2)
+
+    def test_concurrent_create_reuses_committed_operation(self):
+        from .forms import TaskForm
+        from .services import create_entry
+        h = Household.objects.create(name="Concurrent create")
+        user = get_user_model().objects.create_user(username="creation-race")
+        member = Membership.objects.create(user=user, household=h)
+        payload = {"title":"Only once", "visibility":"shared", "operation_id":str(uuid4())}
+        ready = Queue()
+        results = []
+        errors = []
+
+        def worker():
+            try:
+                current = Membership.objects.get(pk=member.pk)
+                form = TaskForm(payload)
+                assert form.is_valid(), form.errors
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    ready.put(cursor.fetchone()[0])
+                results.append(create_entry(current, form))
+            except Exception as error:
+                errors.append(error)
+            finally:
+                connections.close_all()
+
+        thread = Thread(target=worker, daemon=True)
+        try:
+            with transaction.atomic():
+                form = TaskForm(payload)
+                self.assertTrue(form.is_valid(),form.errors)
+                first = create_entry(member, form)
+                thread.start()
+                pid = ready.get(timeout=5)
+                deadline = monotonic() + 5
+                blocked = False
+                while monotonic() < deadline:
+                    with connection.cursor() as cursor:
+                        cursor.execute("SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", [pid])
+                        blocked = cursor.fetchone()[0]
+                    if blocked:
+                        break
+                    sleep(.02)
+                self.assertTrue(blocked, "duplicate create did not wait for unique key")
+        finally:
+            if thread.ident is not None:
+                thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(results, [first])
+        self.assertEqual(Task.objects.count(), 1)
+        self.assertEqual(CreationReceipt.objects.get().item_id, first)

@@ -1,9 +1,19 @@
+import uuid
 from django import forms
 from .models import Event, Task, ShoppingItem
-from .calendar_core import event_zone, local_instant
+from .calendar_core import event_zone, local_instant, occurrence_days
 
 
 class EntryForm(forms.ModelForm):
+    operation_id = forms.UUIDField(required=False, widget=forms.HiddenInput, initial=uuid.uuid4)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance._state.adding:
+            self.fields["operation_id"].required = True
+        else:
+            self.fields.pop("operation_id", None)
+
     def clean_title(self):
         title = self.cleaned_data["title"].strip()
         if not title or any(ord(c) < 32 for c in title):
@@ -44,6 +54,11 @@ class EventForm(EntryForm):
         first, last = data.get("start_time"), data.get("end_time")
         if start is None or end is None:
             return data
+        try:
+            days = {d.isoformat() for d in occurrence_days(start, data["frequency"], data["repeat_count"])}
+            self.instance.cancelled_dates = sorted(set(self.instance.cancelled_dates) & days) if data["frequency"] != "none" else []
+        except (ValueError, OverflowError) as error:
+            self.add_error(None, str(error))
         if first is None and last is None:
             data["zone"] = ""
             if end <= start:
