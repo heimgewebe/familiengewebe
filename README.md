@@ -29,3 +29,5 @@ python3 -m tests.browser_smoke
 ```
 
 **Wiederverwendung:** [Yuvomi-Abnahme](docs/yuvomi-acceptance.md) dokumentiert erfolgreiche isolierte API-, Berechtigungs- und Recovery-Tests. Der eigene Prototyp bleibt vorerst Referenz; keine konkurrierende produktive Datenbank.
+
+[NABU-Adaptervertrag](docs/nabu-adapter.md): begrenzter Referenzclient, noch nicht in Home Assistant installiert.
