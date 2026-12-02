@@ -7,7 +7,7 @@ from django.db.models import Q, F
 from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from .models import Membership, Event, Task, ShoppingItem, Owned, CreationReceipt
-from .calendar_core import expand, MAX_CANDIDATES
+from .calendar_core import expand, MAX_CANDIDATES, series_end_date
 from datetime import timedelta
 
 
@@ -32,8 +32,8 @@ def visible(model, member, *, shared_only=False):
 def calendar(member, start, end, *, shared_only=False):
     # Local dates in foreign zones may differ from the display date by two days.
     candidates = visible(Event, member, shared_only=shared_only).filter(
-        removed=False, start__lt=end + timedelta(days=2)).filter(
-        ~Q(frequency="none") | Q(end__gte=start - timedelta(days=2)))
+        removed=False, start__lt=end + timedelta(days=2),
+        series_end__gte=start - timedelta(days=2))
     rows = list(candidates[:MAX_CANDIDATES + 1])
     if len(rows) > MAX_CANDIDATES:
         raise ValueError("Zu viele Kalenderreihen für diese Abfrage.")
@@ -97,6 +97,16 @@ def update_event(member, item_id, revision, changes):
                        "zone", "frequency", "repeat_count", "cancelled_dates", "removed"}:
         raise ValueError("Invalid event change")
     rows = Event.objects.filter(pk=item_id, owner=member, removed=False)
+    date_fields = {"start", "end", "frequency", "repeat_count"}
+    if date_fields & set(changes):
+        current = rows.filter(revision=revision).values(*sorted(date_fields)).first()
+        if current is None:
+            if not rows.exists():
+                raise Http404
+            return False
+        values = {**current, **{k: changes[k] for k in date_fields if k in changes}}
+        changes = {**changes, "series_end": series_end_date(values["start"], values["end"],
+                   values["frequency"], values["repeat_count"])}
     if rows.filter(revision=revision).update(**changes, revision=F("revision") + 1):
         return True
     if not rows.exists():

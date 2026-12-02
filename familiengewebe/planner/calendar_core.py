@@ -46,6 +46,11 @@ def occurrence_days(start, frequency, count):
     return [d.date() for d in rrule(FREQUENCIES[frequency], dtstart=datetime.combine(start, time()), count=count)]
 
 
+def series_end_date(start, end, frequency, count):
+    """Last local end date, irrespective of cancellations (safe query bound)."""
+    return occurrence_days(start, frequency, count)[-1] + (end - start)
+
+
 @dataclass(frozen=True)
 class Occurrence:
     id: str

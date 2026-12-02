@@ -125,8 +125,11 @@ def add(request, household_id, kind):
         return redirect(_dashboard_url(household_id, start, mode))
     forms = _forms(start)
     forms[kind] = form
-    return render(request, "planner/dashboard.html",
-                  _context(member, start, end, forms, mode=mode), status=400)
+    try:
+        context = _context(member, start, end, forms, mode=mode)
+    except (ValueError, OverflowError):
+        return HttpResponse("Ungültiger Zeitraum", status=400)
+    return render(request, "planner/dashboard.html", context, status=400)
 
 
 @login_required
@@ -181,9 +184,13 @@ def event_detail(request, household_id, item_id):
     nav = _navigation(start, mode)
     row = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
     if request.method == "GET":
-        form = EventForm(instance=row)
+        try:
+            form = EventForm(instance=row)
+            occurrences = list(expand(row))
+        except (ValueError, OverflowError):
+            return HttpResponse("Ungültiger Termin", status=400)
         return render(request, "planner/event.html", {"household": member.household, "event": row, "nav_query": nav,
-                      "form": form, "occurrences": list(expand(row))})
+                      "form": form, "occurrences": occurrences})
     if request.method != "POST":
         return HttpResponseNotAllowed(["GET", "POST"])
     try:
@@ -213,9 +220,13 @@ def event_detail(request, household_id, item_id):
         form = EventForm(request.POST, instance=row)
         if not form.is_valid():
             # ModelForm mutates its instance; render occurrence list from persisted row.
-            persisted = Event.objects.get(pk=item_id)
+            persisted = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
+            try:
+                occurrences = list(expand(persisted))
+            except (ValueError, OverflowError):
+                return HttpResponse("Ungültiger Termin", status=400)
             return render(request, "planner/event.html", {"household": member.household,
-                "event": persisted, "nav_query": nav, "form": form, "occurrences": list(expand(persisted))}, status=400)
+                "event": persisted, "nav_query": nav, "form": form, "occurrences": occurrences}, status=400)
         fields = ("title", "visibility", "start", "end", "start_at", "end_at",
                   "zone", "frequency", "repeat_count", "cancelled_dates")
         changes = {key: getattr(form.instance, key) for key in fields}

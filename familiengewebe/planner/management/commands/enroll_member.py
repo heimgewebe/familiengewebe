@@ -1,7 +1,7 @@
 from django.contrib.auth import get_user_model, password_validation
 from django.core.management.base import BaseCommand, CommandError
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from getpass import getpass
 from ...models import Household, Membership
 
@@ -15,7 +15,6 @@ class Command(BaseCommand):
         group.add_argument("--new-household")
         group.add_argument("--household-id")
 
-    @transaction.atomic
     def handle(self, *args, **options):
         User = get_user_model()
         if User.objects.filter(username=options["username"]).exists():
@@ -30,17 +29,21 @@ class Command(BaseCommand):
         except ValidationError as error:
             raise CommandError("; ".join(error.messages)) from None
         user.set_password(phrase)
-        user.save()
-        if options["new_household"] is not None:
-            household = Household(name=options["new_household"].strip())
-            household.full_clean()
-            if not household.name:
-                raise CommandError("Household name required")
-            household.save()
-        else:
-            try:
-                household = Household.objects.get(pk=options["household_id"])
-            except (Household.DoesNotExist, ValidationError):
-                raise CommandError("Unknown household") from None
-        Membership.objects.create(user=user, household=household)
+        try:
+            with transaction.atomic():
+                user.save()
+                if options["new_household"] is not None:
+                    household = Household(name=options["new_household"].strip())
+                    household.full_clean()
+                    if not household.name:
+                        raise CommandError("Household name required")
+                    household.save()
+                else:
+                    try:
+                        household = Household.objects.get(pk=options["household_id"])
+                    except (Household.DoesNotExist, ValidationError):
+                        raise CommandError("Unknown household") from None
+                Membership.objects.create(user=user, household=household)
+        except IntegrityError:
+            raise CommandError("Enrollment conflicted with another database write") from None
         self.stdout.write(f"Member enrolled; household ID: {household.pk}")
