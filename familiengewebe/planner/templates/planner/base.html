@@ -1,0 +1,6 @@
+{% load static %}<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Familiengewebe</title><link rel="stylesheet" href="{% static 'planner/planner.css' %}"></head>
+<body><header><a href="{% url 'home' %}">Familiengewebe</a>
+{% if user.is_authenticated %}<form method="post" action="{% url 'logout' %}">{% csrf_token %}<button>Abmelden</button></form>{% endif %}</header>
+<main>{% block content %}{% endblock %}</main></body></html>

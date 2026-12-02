@@ -1,0 +1,55 @@
+name: Test
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        python: ['3.11', '3.13']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements-test.txt
+      - run: python -W error::ResourceWarning -m unittest discover -s tests -v
+      - run: node --check familiengewebe/static/app.js
+      - run: node --test tests/prototype_refresh.test.mjs
+      - name: Own planner migrations and tests
+        run: |
+          export FAMILIENGEWEBE_LOCAL_DEMO=1
+          export FAMILIENGEWEBE_PLANNER_DB="$(mktemp -d)/family.sqlite3"
+          python manage.py makemigrations --check --dry-run
+          python manage.py test familiengewebe.planner
+          python -m tests.planner_http_probe
+          python -m tests.planner_migration_probe
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r requirements-test.txt 'psycopg[binary]==3.3.4'
+      - name: Locate runner PostgreSQL tools
+        run: |
+          bindir="$(pg_config --bindir 2>/dev/null || true)"
+          if [ ! -x "$bindir/initdb" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql
+            bindir="$(pg_config --bindir)"
+          fi
+          test -x "$bindir/initdb"
+          printf '%s\n' "$bindir" >> "$GITHUB_PATH"
+      - run: python -m tests.planner_postgres_probe

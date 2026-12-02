@@ -1,0 +1,3 @@
+{% extends "planner/base.html" %}{% block content %}
+<h1>Meine Haushalte</h1>{% for member in memberships %}<p class="panel"><a href="{% url 'dashboard' member.household.id %}">{{ member.household.name }}</a></p>{% empty %}<p>Kein Haushalt freigegeben.</p>{% endfor %}
+{% endblock %}

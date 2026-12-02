@@ -1,0 +1,133 @@
+"""Family-owned domain, with explicit membership and visibility."""
+import uuid
+from django.core.exceptions import ValidationError
+from django.conf import settings
+from django.db import models
+from django.db.models import Q, F
+
+
+class Household(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    name = models.CharField(max_length=100)
+
+
+class Membership(models.Model):
+    household = models.ForeignKey(Household, on_delete=models.PROTECT)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["household", "user"], name="one_membership")]
+
+
+class Owned(models.Model):
+    class Visibility(models.TextChoices):
+        SHARED = "shared", "Gemeinsam"
+        PRIVATE = "private", "Privat"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(Membership, on_delete=models.PROTECT)
+    title = models.CharField(max_length=200)
+    visibility = models.CharField(max_length=7, choices=Visibility.choices, default=Visibility.SHARED)
+    revision = models.PositiveIntegerField(default=1)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        abstract = True
+        constraints = [models.CheckConstraint(condition=Q(visibility__in=["shared", "private"]),
+                                              name="%(app_label)s_%(class)s_visibility")]
+
+
+class Event(Owned):
+    """Local calendar dates; timed events additionally store absolute instants."""
+    start = models.DateField()
+    end = models.DateField()
+    start_at = models.DateTimeField(null=True, blank=True)
+    end_at = models.DateTimeField(null=True, blank=True)
+    zone = models.CharField(max_length=80, blank=True, default="")
+    frequency = models.CharField(max_length=7, choices=[
+        ("none", "Keine"), ("daily", "Täglich"), ("weekly", "Wöchentlich"),
+        ("monthly", "Monatlich"), ("yearly", "Jährlich")], default="none")
+    repeat_count = models.PositiveSmallIntegerField(default=1)
+    cancelled_dates = models.JSONField(default=list, blank=True)
+    removed = models.BooleanField(default=False)
+    series_end = models.DateField(editable=False, db_index=True)
+
+    def calculate_series_end(self):
+        from .calendar_core import series_end_date
+        field = self._meta.get_field("start")
+        return series_end_date(field.to_python(self.start), field.to_python(self.end),
+                               self.frequency, self.repeat_count)
+
+    def save(self, *args, **kwargs):
+        # Model creates (including fixtures/management) and ordinary saves
+        # maintain the bound. Revision-CAS updates maintain it in services.
+        fields = kwargs.get("update_fields")
+        if fields is None or {"start", "end", "frequency", "repeat_count"} & set(fields):
+            self.series_end = self.calculate_series_end()
+            if fields is not None:
+                kwargs["update_fields"] = set(fields) | {"series_end"}
+        return super().save(*args, **kwargs)
+
+    def clean(self):
+        from .calendar_core import expand
+        if self.start is None or self.end is None:
+            return
+        try:
+            if not isinstance(self.cancelled_dates, list) or not all(isinstance(d, str) for d in self.cancelled_dates):
+                raise ValueError("Ungültige Serienausnahmen.")
+            self.series_end = self.calculate_series_end()
+            list(expand(self))
+        except (ValueError, OverflowError) as error:
+            raise ValidationError(str(error)) from None
+
+    class Meta(Owned.Meta):
+        constraints = Owned.Meta.constraints + [
+            models.CheckConstraint(condition=(
+                Q(start_at__isnull=True, end_at__isnull=True, end__gt=F("start"), zone="") |
+                (Q(start_at__isnull=False, end_at__isnull=False, end__gte=F("start"),
+                   end_at__gt=F("start_at")) & ~Q(zone=""))
+            ), name="event_valid_interval"),
+            models.CheckConstraint(condition=Q(series_end__gte=F("end")),
+                                   name="event_series_end_bound"),
+            models.CheckConstraint(condition=Q(repeat_count__gte=1, repeat_count__lte=100),
+                                   name="event_bounded_count"),
+            models.CheckConstraint(condition=(Q(frequency="none", repeat_count=1) |
+                Q(frequency__in=["daily", "weekly", "monthly", "yearly"], repeat_count__gte=2)),
+                name="event_valid_frequency"),
+        ]
+        ordering = ["start", "end", "id"]
+
+
+class Task(Owned):
+    due = models.DateField(null=True, blank=True)
+    done = models.BooleanField(default=False)
+
+    class Meta(Owned.Meta):
+        ordering = ["done", "due", "created_at", "id"]
+
+
+class ShoppingItem(Owned):
+    quantity = models.CharField(max_length=100, blank=True)
+    done = models.BooleanField(default=False)
+
+    class Meta(Owned.Meta):
+        ordering = ["done", "created_at", "id"]
+
+
+class CreationReceipt(models.Model):
+    """Stable create-operation identity. No copied user payload or response body."""
+    member = models.ForeignKey(Membership, on_delete=models.PROTECT)
+    operation_id = models.UUIDField()
+    kind = models.CharField(max_length=8)
+    payload_digest = models.CharField(max_length=64)
+    item_id = models.UUIDField()
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["member", "operation_id"],
+                                    name="one_create_operation_per_member"),
+            models.CheckConstraint(condition=Q(kind__in=["event", "task", "shopping"]),
+                                   name="valid_create_kind"),
+        ]

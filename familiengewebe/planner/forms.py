@@ -1,0 +1,97 @@
+import uuid
+from django import forms
+from .models import Event, Task, ShoppingItem
+from .calendar_core import event_zone, local_instant, occurrence_days
+
+
+class EntryForm(forms.ModelForm):
+    operation_id = forms.UUIDField(required=False, widget=forms.HiddenInput, initial=uuid.uuid4)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance._state.adding:
+            self.fields["operation_id"].required = True
+        else:
+            self.fields.pop("operation_id", None)
+
+    def clean_title(self):
+        title = self.cleaned_data["title"].strip()
+        if not title or any(ord(c) < 32 for c in title):
+            raise forms.ValidationError("Ungültiger Titel")
+        return title
+
+
+class EventForm(EntryForm):
+    start_time = forms.TimeField(required=False, label="Beginn Uhrzeit", widget=forms.TimeInput(format="%H:%M", attrs={"type": "time"}))
+    end_time = forms.TimeField(required=False, label="Ende Uhrzeit", widget=forms.TimeInput(format="%H:%M", attrs={"type": "time"}))
+    zone = forms.CharField(required=False, max_length=80, initial="Europe/Berlin", label="Zeitzone (bei Uhrzeitterminen)")
+    frequency = forms.ChoiceField(required=False, choices=Event._meta.get_field("frequency").choices, label="Wiederholung")
+    repeat_count = forms.IntegerField(required=False, min_value=1, max_value=100, initial=1, label="Anzahl Termine")
+
+    class Meta:
+        model = Event
+        fields = ["title", "visibility", "start", "start_time", "end", "end_time", "zone", "frequency", "repeat_count"]
+        labels = {"title": "Termin", "visibility": "Sichtbarkeit", "start": "Beginn",
+                  "end": "Enddatum (bei Ganztag exklusiv)"}
+        widgets = {k: forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d") for k in ("start", "end")}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if not self.instance._state.adding and not self.is_bound:
+            if self.instance.start_at is not None:
+                zone = event_zone(self.instance.zone)
+                self.initial["start_time"] = self.instance.start_at.astimezone(zone).time()
+                self.initial["end_time"] = self.instance.end_at.astimezone(zone).time()
+            else:
+                self.initial["zone"] = "Europe/Berlin"
+
+    def clean(self):
+        data = super().clean()
+        data["frequency"] = data.get("frequency") or "none"
+        data["repeat_count"] = data.get("repeat_count") or 1
+        self.instance.start_at = self.instance.end_at = None
+        start, end = data.get("start"), data.get("end")
+        first, last = data.get("start_time"), data.get("end_time")
+        if start is None or end is None:
+            return data
+        try:
+            days = {d.isoformat() for d in occurrence_days(start, data["frequency"], data["repeat_count"])}
+            self.instance.cancelled_dates = sorted(set(self.instance.cancelled_dates) & days) if data["frequency"] != "none" else []
+        except (ValueError, OverflowError) as error:
+            self.add_error(None, str(error))
+        if first is None and last is None:
+            data["zone"] = ""
+            if end <= start:
+                self.add_error("end", "Ganztags: Ende muss nach Beginn liegen.")
+        elif first is None or last is None:
+            self.add_error(None, "Beide Uhrzeiten sind erforderlich.")
+        else:
+            try:
+                zone = event_zone(data.get("zone"))
+                if any(t.second or t.microsecond for t in (first, last)):
+                    raise ValueError("Uhrzeiten bitte minutengenau eingeben.")
+                self.instance.start_at = local_instant(start, first, zone)
+                self.instance.end_at = local_instant(end, last, zone)
+            except (ValueError, OverflowError) as error:
+                self.add_error(None, str(error))
+        return data
+
+
+class TaskForm(EntryForm):
+    class Meta:
+        model = Task
+        fields = ["title", "visibility", "due"]
+        labels = {"title": "Aufgabe", "visibility": "Sichtbarkeit", "due": "Frist"}
+        widgets = {"due": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d")}
+
+
+class ShoppingForm(EntryForm):
+    class Meta:
+        model = ShoppingItem
+        fields = ["title", "visibility", "quantity"]
+        labels = {"title": "Artikel", "visibility": "Sichtbarkeit", "quantity": "Menge"}
+
+
+class CompletionForm(forms.Form):
+    revision = forms.IntegerField(min_value=1, max_value=2147483646)
+    done = forms.ChoiceField(choices=[("true", "Erledigt"), ("false", "Offen")])

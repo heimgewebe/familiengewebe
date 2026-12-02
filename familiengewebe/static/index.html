@@ -1,0 +1,7 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Familiengewebe</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body><main><header><p class="eyebrow">HEIMGEWEBE · LOKALE DEMO</p><h1>Familiengewebe</h1><p>Gemeinsam planen. Weniger im Kopf behalten.</p></header>
+<section id="login"><h2>Zugang</h2><form id="login-form"><label>Demo-Token<input id="token" type="password" autocomplete="off" required></label><button>Anmelden</button></form></section>
+<p id="status" role="status" aria-live="polite"></p>
+<div id="workspace" hidden><div class="toolbar"><h2>Gemeinsamer Haushalt</h2><button id="logout" type="button">Abmelden</button></div><form id="add"><label>Art<select id="kind"><option value="task">Aufgabe</option><option value="shopping">Einkauf</option><option value="event">Termin</option></select></label><label>Eintrag<input id="title" maxlength="200" required></label><label>Datum<input id="date" type="date"></label><button>Hinzufügen</button></form>
+<div class="columns"><section><h2>Kalender</h2><ul id="event"></ul></section><section><h2>Aufgaben</h2><ul id="task"></ul></section><section><h2>Einkauf</h2><ul id="shopping"></ul></section></div></div></main></body></html>

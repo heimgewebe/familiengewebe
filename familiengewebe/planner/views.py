@@ -1,0 +1,288 @@
+from datetime import date, timedelta
+from urllib.parse import urlencode
+from django.urls import reverse
+from django.contrib.auth.decorators import login_required
+from django.http import HttpResponse, JsonResponse, Http404, HttpResponseNotAllowed
+from django.shortcuts import render, redirect, get_object_or_404
+from django.utils import timezone
+from django.views.decorators.http import require_GET, require_POST
+from .models import Membership, Event, Task, ShoppingItem
+from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm
+from .services import membership, visible, calendar, create_entry, completion, update_event, OperationConflict
+from .calendar_core import expand
+from .ical_export import serialize_calendar
+
+
+def private_responses(get_response):
+    def middleware(request):
+        response = get_response(request)
+        response["Cache-Control"] = "no-store"
+        response["Content-Security-Policy"] = (
+            "default-src 'none'; style-src 'self'; img-src 'self'; "
+            "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'")
+        return response
+    return middleware
+
+
+def _window(request, *, snapshot=False):
+    raw = request.GET.get("from")
+    start = date.fromisoformat(raw) if raw is not None else timezone.localdate()
+    if raw is not None and start.isoformat() != raw:
+        raise ValueError("Invalid date")
+    if snapshot:
+        raw_days = request.GET.get("days", "7")
+        if raw_days not in ("1", "7", "31"):
+            raise ValueError("Invalid snapshot range")
+        return start, start + timedelta(days=int(raw_days))
+    mode = request.GET.get("view", "week")
+    if mode == "day":
+        return start, start + timedelta(days=1), mode
+    if mode == "week":
+        if raw is None:
+            start -= timedelta(days=start.weekday())
+        return start, start + timedelta(days=7), mode
+    if mode == "month":
+        start = start.replace(day=1)
+        end = (start.replace(day=28) + timedelta(days=4)).replace(day=1)
+        return start, end, mode
+    raise ValueError("Invalid view")
+
+
+
+def _navigation(start, mode):
+    return urlencode({"view": mode, "from": start.isoformat()})
+
+
+def _dashboard_url(household_id, start, mode):
+    return reverse("dashboard", kwargs={"household_id": household_id}) + "?" + _navigation(start, mode)
+
+
+def _forms(start):
+    return {"event": EventForm(auto_id="id_event_%s", initial={"start": start, "end": start + timedelta(days=1)}),
+            "task": TaskForm(auto_id="id_task_%s"), "shopping": ShoppingForm(auto_id="id_shopping_%s")}
+
+
+def _context(member, start, end, forms=None, mode="week"):
+    invalid = []
+    events = calendar(member, start, end, invalid_events=invalid)[:201]
+    days = [(start + timedelta(days=i), [e for e in events[:200]
+             if e.start <= start + timedelta(days=i) < e.end]) for i in range((end-start).days)]
+    # Only visible timed intervals; overlaps are hints, not person conflicts.
+    timed = [e for e in events[:200] if not e.all_day]
+    overlaps = set()
+    for i, first in enumerate(timed):
+        for second in timed[i+1:]:
+            if first.start_at < second.end_at and second.start_at < first.end_at:
+                overlaps.update((first.id, second.id))
+    previous = ((start - timedelta(days=1)).replace(day=1) if mode == "month"
+                else start - (end-start))
+    tasks = list(visible(Task, member)[:201])
+    shopping = list(visible(ShoppingItem, member)[:201])
+    return {"household": member.household, "member_id": member.pk, "start": start, "end": end,
+            "previous": previous, "next": end, "last": end - timedelta(days=1), "days": days,
+            "mode": mode, "heading": {"day":"Unser Tag","week":"Unsere Woche","month":"Unser Monat"}[mode],
+            "nav_query": _navigation(start, mode), "overlaps": overlaps, "month_padding": range(start.weekday()) if mode == "month" else [],
+            "tasks": tasks[:200], "shopping": shopping[:200],
+            "truncated": max(len(events), len(tasks), len(shopping)) > 200,
+            "invalid_event_count": len(invalid),
+            "repairable_events": [e for e in invalid if e.owner_id == member.pk],
+            "forms": forms or _forms(start)}
+
+
+@login_required
+@require_GET
+def home(request):
+    memberships = Membership.objects.filter(user=request.user, active=True).select_related("household")
+    return render(request, "planner/home.html", {"memberships": memberships})
+
+
+@login_required
+@require_GET
+def dashboard(request, household_id):
+    member = membership(request.user, household_id)
+    try:
+        start, end, mode = _window(request)
+        context = _context(member, start, end, mode=mode)
+    except (ValueError, OverflowError):
+        return HttpResponse("Ungültiger Zeitraum", status=400)
+    return render(request, "planner/dashboard.html", context)
+
+
+@login_required
+@require_POST
+def add(request, household_id, kind):
+    member = membership(request.user, household_id)
+    try:
+        start, end, mode = _window(request)
+    except (ValueError, OverflowError):
+        return HttpResponse("Ungültiger Zeitraum", status=400)
+    classes = {"event": EventForm, "task": TaskForm, "shopping": ShoppingForm}
+    if kind not in classes:
+        raise Http404
+    form = classes[kind](request.POST, auto_id="id_" + kind + "_%s")
+    if form.is_valid():
+        try:
+            create_entry(member, form)
+        except OperationConflict:
+            return HttpResponse("Operations-ID bereits mit anderem Inhalt verwendet. Bitte neu laden.", status=409)
+        return redirect(_dashboard_url(household_id, start, mode))
+    forms = _forms(start)
+    forms[kind] = form
+    try:
+        context = _context(member, start, end, forms, mode=mode)
+    except (ValueError, OverflowError):
+        return HttpResponse("Ungültiger Zeitraum", status=400)
+    return render(request, "planner/dashboard.html", context, status=400)
+
+
+@login_required
+@require_POST
+def mark(request, household_id, kind, item_id):
+    member = membership(request.user, household_id)
+    try:
+        start, end, mode = _window(request)
+    except (ValueError, OverflowError):
+        return HttpResponse("Ungültiger Zeitraum", status=400)
+    model = {"task": Task, "shopping": ShoppingItem}.get(kind)
+    if model is None:
+        raise Http404
+    form = CompletionForm(request.POST)
+    if not form.is_valid():
+        return HttpResponse("Ungültige Änderung", status=400)
+    if not completion(member, model, item_id, form.cleaned_data["revision"],
+                      form.cleaned_data["done"] == "true"):
+        return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
+    return redirect(_dashboard_url(household_id, start, mode))
+
+
+def _project(rows, fields):
+    rows = list(rows[:51])
+    return {"items": [{key: (str(getattr(row, key)) if key == "id" else getattr(row, key))
+                       for key in fields} for row in rows[:50]], "truncated": len(rows) > 50}
+
+
+@login_required
+@require_GET
+def snapshot(request, household_id):
+    """Shared-only versioned projection; NOT a native widget or NABU login flow."""
+    member = membership(request.user, household_id)
+    try:
+        start, end = _window(request, snapshot=True)
+        invalid = []
+        events = calendar(member, start, end, shared_only=True, invalid_events=invalid)
+    except (ValueError, OverflowError):
+        return JsonResponse({"error": "invalid_range"}, status=400)
+    projected = _project(events, ("id", "event_id", "title", "start", "end", "start_at", "end_at", "zone", "all_day", "occurrence_date", "revision"))
+    projected["invalid_count"] = len(invalid)
+    projected["truncated"] = projected["truncated"] or bool(invalid)
+    return JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin",
+        "events": projected,
+        "tasks": _project(visible(Task, member, shared_only=True).filter(done=False), ("id", "title", "due", "revision")),
+        "shopping": _project(visible(ShoppingItem, member, shared_only=True).filter(done=False), ("id", "title", "quantity", "revision"))})
+
+
+@login_required
+def event_detail(request, household_id, item_id):
+    member = membership(request.user, household_id)
+    try:
+        start, end, mode = _window(request)
+    except (ValueError, OverflowError):
+        return HttpResponse("Ungültiger Zeitraum", status=400)
+    nav = _navigation(start, mode)
+    row = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
+    if request.method == "GET":
+        invalid = False
+        try:
+            form = EventForm(instance=row)
+        except (ValueError, OverflowError):
+            form = None
+            invalid = True
+        try:
+            occurrences = list(expand(row))
+        except (ValueError, OverflowError):
+            occurrences = []
+            invalid = True
+        return render(request, "planner/event.html", {"household": member.household, "event": row, "nav_query": nav,
+                      "form": form, "occurrences": occurrences, "invalid_event": invalid})
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["GET", "POST"])
+    try:
+        revision = int(request.POST.get("revision", ""))
+        if not 1 <= revision < 2147483647:
+            raise ValueError
+    except ValueError:
+        return HttpResponse("Ungültige Revision", status=400)
+    if revision != row.revision:
+        return HttpResponse("Termin wurde geändert. Bitte neu laden.", status=409)
+    action = request.POST.get("action")
+    if action == "remove":
+        if request.POST.get("confirm") != "yes":
+            return HttpResponse("Bestätigung erforderlich", status=400)
+        changes = {"removed": True}
+    elif action == "cancel":
+        day = request.POST.get("occurrence_date")
+        try:
+            valid_day = row.frequency != "none" and day in {o.occurrence_date for o in expand(row)}
+        except (ValueError, OverflowError):
+            return HttpResponse("Ungültiger Termin", status=400)
+        if not valid_day:
+            return HttpResponse("Ungültiges Serienvorkommen", status=400)
+        changes = {"cancelled_dates": sorted(set(row.cancelled_dates) | {day})}
+    elif action == "restore":
+        day = request.POST.get("occurrence_date")
+        if row.frequency == "none" or day not in row.cancelled_dates:
+            return HttpResponse("Ungültiges Serienvorkommen", status=400)
+        changes = {"cancelled_dates": sorted(set(row.cancelled_dates) - {day})}
+    elif action == "edit":
+        form = EventForm(request.POST, instance=row)
+        if not form.is_valid():
+            # ModelForm mutates its instance; render occurrence list from persisted row.
+            persisted = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
+            invalid = False
+            try:
+                occurrences = list(expand(persisted))
+            except (ValueError, OverflowError):
+                occurrences = []
+                invalid = True
+            return render(request, "planner/event.html", {"household": member.household,
+                "event": persisted, "nav_query": nav, "form": form, "occurrences": occurrences,
+                "invalid_event": invalid}, status=400)
+        fields = ("title", "visibility", "start", "end", "start_at", "end_at",
+                  "zone", "frequency", "repeat_count", "cancelled_dates")
+        changes = {key: getattr(form.instance, key) for key in fields}
+    else:
+        return HttpResponse("Ungültige Aktion", status=400)
+    if not update_event(member, item_id, revision, changes):
+        return HttpResponse("Termin wurde geändert. Bitte neu laden.", status=409)
+    if action == "remove":
+        return redirect(_dashboard_url(household_id, start, mode))
+    return redirect(reverse("event_detail", kwargs={"household_id": household_id, "item_id": item_id}) + "?" + nav)
+
+
+@login_required
+@require_GET
+def calendar_export(request, household_id):
+    member = membership(request.user, household_id)
+    try:
+        raw = request.GET.get("from", timezone.localdate().isoformat())
+        start = date.fromisoformat(raw)
+        if start.isoformat() != raw:
+            raise ValueError("Invalid date")
+        days = request.GET.get("days", "31")
+        if days not in ("1", "7", "31", "366"):
+            raise ValueError("Invalid range")
+        scope = request.GET.get("scope", "shared")
+        if scope not in ("shared", "visible"):
+            raise ValueError("Invalid scope")
+        end = start + timedelta(days=int(days))
+        invalid = []
+        events = calendar(member, start, end, shared_only=scope == "shared", invalid_events=invalid)
+        if invalid:
+            return HttpResponse("Kalenderexport unvollständig: ungültige Termine bitte zuerst korrigieren oder entfernen.",
+                                status=409)
+        payload = serialize_calendar(events)
+    except (ValueError, OverflowError):
+        return HttpResponse("Kalenderexport nicht möglich: Zeitraum oder Umfang ungültig.", status=400)
+    response = HttpResponse(payload, content_type="text/calendar; charset=utf-8")
+    response["Content-Disposition"] = 'attachment; filename="familiengewebe.ics"'
+    return response
