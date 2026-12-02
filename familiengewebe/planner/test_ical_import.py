@@ -116,6 +116,69 @@ class CalendarImportTests(TestCase):
         self.assertEqual(row.end_at.isoformat(), "2027-01-02T11:00:00+00:00")
         self.assertEqual(CreationReceipt.objects.count(), 1)
 
+    def test_private_source_classification_cannot_be_imported_as_shared(self):
+        raw = ics(entry(extra="CLASS:PRIVATE"))
+        self.assertEqual(self.preview(raw, "shared").status_code, 400)
+        self.assertEqual(self.preview(ics(entry(extra="CLASS:INVALID"))).status_code, 400)
+        self.assertFalse(Event.objects.exists())
+        self.assertFalse(CreationReceipt.objects.exists())
+        preview = self.preview(raw)
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(self.confirm(preview.context["token"]).status_code, 200)
+        self.assertEqual(Event.objects.get().visibility, "private")
+        shared = self.preview(ics(entry(uid="shared", extra="CLASS:CONFIDENTIAL")), "shared")
+        self.assertEqual(shared.status_code, 200)
+        self.assertEqual(self.confirm(shared.context["token"]).status_code, 200)
+        self.assertEqual(Event.objects.filter(visibility="shared").count(), 1)
+
+    def test_invalid_times_rejected_before_external_parser(self):
+        from unittest.mock import patch
+        from icalendar import Calendar
+        cases = [
+            ics(entry(dates=["DTSTART;TZID=Invalid/Zone:20270102T143000",
+                             "DTEND;TZID=Invalid/Zone:20270102T153000"])),
+            ics(entry(dates=["DTSTART;TZID=Europe/Berlin:20270328T023000",
+                             "DTEND;TZID=Europe/Berlin:20270328T033000"])),
+            ics(entry(dates=["DTSTART:20270102T143000", "DTEND:20270102T153000"])),
+            ics(entry(dates=["DTSTART:20270102T143001Z", "DTEND:20270102T153000Z"])),
+        ]
+        for raw in cases:
+            with self.subTest(raw=raw), patch.object(Calendar, "from_ical") as parser:
+                self.assertEqual(self.preview(raw).status_code, 400)
+                parser.assert_not_called()
+        self.assertFalse(Event.objects.exists())
+
+    def test_confirmation_csrf_expiry_and_live_membership(self):
+        from unittest.mock import patch
+        import time
+
+        client = PlannerClient(enforce_csrf_checks=True)
+        client.force_login(self.a)
+        self.assertEqual(client.get(self.url).status_code, 200)
+        csrf = client.cookies["csrftoken"].value
+        preview = client.post(self.url, {
+            "action": "preview", "csrfmiddlewaretoken": csrf,
+            "calendar": SimpleUploadedFile("test.ics", ics(entry()), "text/calendar"),
+        })
+        self.assertEqual(preview.status_code, 200)
+        token = preview.context["token"]
+        self.assertEqual(client.post(self.url, {"action": "confirm", "token": token}).status_code, 403)
+        data = {"action": "confirm", "token": token, "csrfmiddlewaretoken": csrf}
+        future = time.time() + 901
+        with patch("django.core.signing.time.time", return_value=future):
+            self.assertEqual(client.post(self.url, data).status_code, 400)
+        self.ma.active = False
+        self.ma.save(update_fields=["active"])
+        self.assertEqual(client.post(self.url, data).status_code, 404)
+        self.assertFalse(Event.objects.exists())
+        self.assertFalse(CreationReceipt.objects.exists())
+        self.ma.active = True
+        self.ma.save(update_fields=["active"])
+        self.assertEqual(client.post(self.url, data).status_code, 200)
+        self.assertEqual(client.post(self.url, data).status_code, 200)
+        self.assertEqual(Event.objects.count(), 1)
+        self.assertEqual(CreationReceipt.objects.count(), 1)
+
     def test_malformed_or_unsupported_rejected_without_writes(self):
         cases = [
             b"x" * (MAX_FILE + 1), b"BEGIN:VCALENDAR\r\n", b"\xff",

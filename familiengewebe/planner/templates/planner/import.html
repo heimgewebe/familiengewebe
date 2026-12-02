@@ -12,7 +12,7 @@
 <p><a href="{% url 'calendar_import' household.id %}">Abbrechen</a></p></section>
 {% else %}
 <section class="panel"><h2>ICS-Datei auswählen</h2>
-<p>Bis zu 64 KiB und 100 Einzeltermine. Serien, eigene Zeitzonendefinitionen, Zusatzfelder und Alarme werden noch nicht übernommen. Leere Orts-/Beschreibungsfelder und Standardwerte für bestätigte, belegende Termine sind zulässig. Kalendername, Zeitzonenhinweise und externe Revisionsnummern werden nicht gespeichert; Uhrzeiten benötigen weiterhin eine eindeutige eigene Zeitzone.</p>
+<p>Bis zu 64 KiB und 100 Einzeltermine. Serien, eigene Zeitzonendefinitionen, Zusatzfelder und Alarme werden noch nicht übernommen. Leere Orts-/Beschreibungsfelder und Standardwerte für bestätigte, belegende Termine sind zulässig. Als privat gekennzeichnete Termine können nur privat importiert werden; andere unterstützte Klassifizierungen werden nicht separat gespeichert. Kalendername, Zeitzonenhinweise und externe Revisionsnummern werden nicht gespeichert; Uhrzeiten benötigen weiterhin eine eindeutige eigene Zeitzone.</p>
 <p>Duplikate werden je Mitglied und Quell-UID erkannt. Importiere gemeinsame Kalender nicht separat durch mehrere Mitglieder.</p>
 <form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="action" value="preview">
 <p><label for="calendar">Kalenderdatei</label> <input id="calendar" type="file" name="calendar" accept=".ics,text/calendar" required></p>

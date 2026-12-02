@@ -140,17 +140,32 @@ def parse_calendar(raw, visibility):
     # Decode time lexemes ourselves, so floating times, custom zones and
     # ambiguous wall times cannot silently be normalized by the parser.
     specs = _structure(raw)
+    validated_times = []
+    for spec in specs:
+        if not {"UID", "SUMMARY", "DTSTART", "DTEND"} <= spec.keys():
+            raise ValueError("UID, Titel, Beginn und Ende sind erforderlich.")
+        classification = spec.get("CLASS", ({}, "PUBLIC"))[1].upper()
+        if classification not in ("PUBLIC", "PRIVATE", "CONFIDENTIAL"):
+            raise ValueError("Nicht unterstützte Termin-Klassifizierung.")
+        if classification == "PRIVATE" and visibility != "private":
+            raise ValueError("Als privat gekennzeichnete Termine nur privat importieren.")
+        start, zone, first = _time(spec["DTSTART"])
+        end, end_zone, last = _time(spec["DTEND"])
+        if zone != end_zone:
+            raise ValueError("Beginn und Ende benötigen dieselbe Zeitsemantik.")
+        if not 1900 <= start.year <= 2100 or not 1900 <= end.year <= 2100:
+            raise ValueError("Termin außerhalb des unterstützten Zeitraums.")
+        validated_times.append((start, end, zone, first, last))
+    # Do not let the external parser resolve unknown or invalid time lexemes.
     calendar = Calendar.from_ical(raw)
     components = calendar.subcomponents
     if len(components) != len(specs) or calendar.errors:
         raise ValueError("Ungültiger Kalender.")
     result = []
     seen = set()
-    for spec, event in zip(specs, components):
+    for times, event in zip(validated_times, components):
         if event.name != "VEVENT" or event.errors or event.subcomponents:
             raise ValueError("Ungültiger Termin.")
-        if not {"UID", "SUMMARY", "DTSTART", "DTEND"} <= spec.keys():
-            raise ValueError("UID, Titel, Beginn und Ende sind erforderlich.")
         uid, title = str(event["UID"]), str(event["SUMMARY"])
         if (not uid or len(uid) > 512 or uid != uid.strip()
                 or any(ord(c) < 32 or ord(c) == 127 for c in uid)
@@ -160,16 +175,11 @@ def parse_calendar(raw, visibility):
         if not title or len(title) > 200 or title != title.strip() or any(
                 ord(c) < 32 or ord(c) == 127 for c in title):
             raise ValueError("Ungültiger oder nicht verlustfrei abbildbarer Titel.")
-        start, zone, first = _time(spec["DTSTART"])
-        end, end_zone, last = _time(spec["DTEND"])
-        if zone != end_zone:
-            raise ValueError("Beginn und Ende benötigen dieselbe Zeitsemantik.")
+        start, end, zone, first, last = times
         item = {"uid": uid, "title": title, "start": start.isoformat(),
                 "end": end.isoformat(), "zone": zone,
                 "start_time": first.astimezone(event_zone(zone)).strftime("%H:%M") if first else "",
                 "end_time": last.astimezone(event_zone(zone)).strftime("%H:%M") if last else ""}
-        if not 1900 <= start.year <= 2100 or not 1900 <= end.year <= 2100:
-            raise ValueError("Termin außerhalb des unterstützten Zeitraums.")
         _form(item, visibility)
         result.append(item)
     return result
