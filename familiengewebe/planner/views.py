@@ -10,6 +10,7 @@ from .models import Membership, Event, Task, ShoppingItem
 from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm
 from .services import membership, visible, calendar, create_entry, completion, update_event, OperationConflict
 from .calendar_core import expand
+from .ical_export import serialize_calendar
 
 
 def private_responses(get_response):
@@ -225,3 +226,27 @@ def event_detail(request, household_id, item_id):
     if action == "remove":
         return redirect(_dashboard_url(household_id, start, mode))
     return redirect(reverse("event_detail", kwargs={"household_id": household_id, "item_id": item_id}) + "?" + nav)
+
+
+@login_required
+@require_GET
+def calendar_export(request, household_id):
+    member = membership(request.user, household_id)
+    try:
+        raw = request.GET.get("from", timezone.localdate().isoformat())
+        start = date.fromisoformat(raw)
+        if start.isoformat() != raw:
+            raise ValueError("Invalid date")
+        days = request.GET.get("days", "31")
+        if days not in ("1", "7", "31", "366"):
+            raise ValueError("Invalid range")
+        scope = request.GET.get("scope", "shared")
+        if scope not in ("shared", "visible"):
+            raise ValueError("Invalid scope")
+        end = start + timedelta(days=int(days))
+        payload = serialize_calendar(calendar(member, start, end, shared_only=scope == "shared"))
+    except (ValueError, OverflowError):
+        return HttpResponse("Kalenderexport nicht möglich: Zeitraum oder Umfang ungültig.", status=400)
+    response = HttpResponse(payload, content_type="text/calendar; charset=utf-8")
+    response["Content-Disposition"] = 'attachment; filename="familiengewebe.ics"'
+    return response

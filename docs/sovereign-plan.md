@@ -106,7 +106,7 @@ nix shell github:NixOS/nixpkgs/fa1373130d5a21c040a47c5dbe1913d59ed91808#postgres
   Sichtbarkeit und Revision. SQLite- und PostgreSQL-Tests, echte lokale
   HTTP-Restart/Restore-Probe und PostgreSQL-Backup/Restore grün.
   Noch kein Browsernachweis für die neue Oberfläche oder native Widgets,
-  kein CalDAV/ICS und keine produktive Bereitstellung.
+  kein CalDAV und keine produktive Bereitstellung; ICS-Export siehe unten.
 
 
 ## Zuverlässige Erzeugung
@@ -133,3 +133,23 @@ bleiben revisionsgebunden.
 Bei Serienänderungen werden nur Ausnahmen für weiterhin existierende
 Vorkommen bewahrt; überholte Ausnahmen entfallen. Ausgelassene Vorkommen
 lassen sich revisionsgebunden wiederherstellen.
+
+
+## Kalenderportabilität: erster ICS-Schnitt
+
+Authentifizierter Download unter /h/<household-uuid>/calendar.ics,
+Parameter from=YYYY-MM-DD, days=1/7/31/366 (Standard 31).
+Gemeinsame Termine sind die Voreinstellung; scope=visible ergänzt nur
+die eigenen privaten Termine. Keine öffentlich abrufbare Kalender-URL.
+Exportdateien sind außerhalb der Anwendung nicht mehr durch ihre ACLs
+geschützt. CLASS ist ein Hinweis, keine Zugriffskontrolle.
+RFC 5545 (https://www.rfc-editor.org/rfc/rfc5545.html), Bibliothek
+icalendar 6.3.2 aus bestehendem Nixpkgs-Pin. Ganztagsgrenzen als DATE,
+Uhrzeiten als UTC DATE-TIME, stabile UID je Vorkommen, SEQUENCE aus
+Revision, DTSTAMP aus Exportzeit. Keine externe Anfrage.
+Serien werden für den Zeitraum bewusst als Einzelvorkommen materialisiert;
+ausgelassene und entfernte Vorkommen fehlen. Kein RRULE-Roundtrip,
+keine Synchronisations- oder Löschgarantie bei wiederholtem Import in
+Fremdprogrammen, kein vollständiges Backup. Keine stille Kürzung:
+zu große Abfragen werden abgewiesen. Maximal 5000 exportierte Vorkommen
+und bestehende Kandidatengrenze. ICS-Import und CalDAV bleiben offen.

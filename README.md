@@ -8,7 +8,7 @@ nicht die Anwendung oder ihre Daten. Kein obligatorischer Yuvomi-Dienst.
 
 Entwicklungsschnitt mit Django 5.2 LTS: Haushalte und Mitglieder, gemeinsame
 und private Ganztags-, Uhrzeit- und Serientermine, Aufgaben, Einkaufsartikel, revisionsgebundenes
-Abhaken, responsive Tages-, Wochen- und Monatsübersicht und gemeinsamer Widget-Snapshot (JSON).
+Abhaken, responsive Tages-, Wochen- und Monatsübersicht und gemeinsamer Widget-Snapshot (JSON) sowie authentifizierter ICS-Zeitraumexport.
 Noch kein produktiver Betrieb, keine nativen Widgets,
 NABU-Laufzeitintegration oder externe Synchronisation.
 

@@ -10,5 +10,6 @@ urlpatterns = [
     path("h/<uuid:household_id>/add/<str:kind>/", views.add, name="add"),
     path("h/<uuid:household_id>/mark/<str:kind>/<uuid:item_id>/", views.mark, name="mark"),
     path("h/<uuid:household_id>/event/<uuid:item_id>/", views.event_detail, name="event_detail"),
+    path("h/<uuid:household_id>/calendar.ics", views.calendar_export, name="calendar_export"),
     path("api/v1/h/<uuid:household_id>/snapshot/", views.snapshot, name="snapshot"),
 ]

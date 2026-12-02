@@ -317,6 +317,46 @@ class HouseholdTests(TestCase):
         self.assertEqual(Task.objects.count(),1)
         self.assertEqual(CreationReceipt.objects.count(),1)
 
+    def test_ics_export_visibility_utc_dates_escaping_and_stable_uid(self):
+        from icalendar import Calendar
+        from datetime import datetime, timezone
+        shared = self.event_data(title="Familie, Einkauf; Prüfung",frequency="weekly",repeat_count=3)
+        self.assertEqual(self.client.post(self.add("event"),shared).status_code,302)
+        event=Event.objects.get()
+        detail=reverse("event_detail",args=[self.h.pk,event.pk])
+        self.assertEqual(self.client.post(detail,{"action":"cancel","revision":1,"occurrence_date":"2027-03-28"}).status_code,302)
+        self.assertEqual(self.client.post(self.add("event"),self.event_data(title="Private marker",visibility="private")).status_code,302)
+        Event.objects.create(owner=self.mb,title="Other private",visibility="private",start=date(2027,3,21),end=date(2027,3,22))
+        Event.objects.create(owner=self.ma,title="All day",start=date(2027,3,22),end=date(2027,3,24))
+        url=reverse("calendar_export",args=[self.h.pk])+"?from=2027-03-21&days=31"
+        response=self.client.get(url)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response["Cache-Control"],"no-store")
+        self.assertIn("attachment",response["Content-Disposition"])
+        def events(r):
+            return Calendar.from_ical(r.content).walk("VEVENT")
+        items=events(response)
+        self.assertEqual(len(items),3)
+        timed=[e for e in items if str(e["SUMMARY"])==shared["title"]]
+        self.assertEqual([e.decoded("DTSTART") for e in timed],
+                         [datetime(2027,3,21,9,tzinfo=timezone.utc),datetime(2027,4,4,8,tzinfo=timezone.utc)])
+        self.assertTrue(all(int(e["SEQUENCE"])==2 for e in timed))
+        all_day=next(e for e in items if str(e["SUMMARY"])=="All day")
+        self.assertEqual(all_day.decoded("DTEND"),date(2027,3,24))
+        self.assertEqual([str(e["UID"]) for e in items],[str(e["UID"]) for e in events(self.client.get(url))])
+        visible=events(self.client.get(url+"&scope=visible"))
+        self.assertIn("Private marker",[str(e["SUMMARY"]) for e in visible])
+        self.assertNotIn("Other private",[str(e["SUMMARY"]) for e in visible])
+        self.client.force_login(self.c)
+        self.assertEqual(self.client.get(url).status_code,404)
+        self.client.logout()
+        self.assertEqual(self.client.get(url).status_code,302)
+
+    def test_ics_export_rejects_unsupported_range_and_scope(self):
+        url=reverse("calendar_export",args=[self.h.pk])
+        for query in ("?days=999","?scope=all","?from=bad"):
+            self.assertEqual(self.client.get(url+query).status_code,400)
+
 
 @skipUnless(connection.vendor == "postgresql", "real concurrent PostgreSQL transaction test")
 class ConcurrentCompletionTests(TransactionTestCase):
