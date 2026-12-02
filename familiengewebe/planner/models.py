@@ -51,6 +51,23 @@ class Event(Owned):
     repeat_count = models.PositiveSmallIntegerField(default=1)
     cancelled_dates = models.JSONField(default=list, blank=True)
     removed = models.BooleanField(default=False)
+    series_end = models.DateField(editable=False, db_index=True)
+
+    def calculate_series_end(self):
+        from .calendar_core import series_end_date
+        field = self._meta.get_field("start")
+        return series_end_date(field.to_python(self.start), field.to_python(self.end),
+                               self.frequency, self.repeat_count)
+
+    def save(self, *args, **kwargs):
+        # Model creates (including fixtures/management) and ordinary saves
+        # maintain the bound. Revision-CAS updates maintain it in services.
+        fields = kwargs.get("update_fields")
+        if fields is None or {"start", "end", "frequency", "repeat_count"} & set(fields):
+            self.series_end = self.calculate_series_end()
+            if fields is not None:
+                kwargs["update_fields"] = set(fields) | {"series_end"}
+        return super().save(*args, **kwargs)
 
     def clean(self):
         from .calendar_core import expand
@@ -59,6 +76,7 @@ class Event(Owned):
         try:
             if not isinstance(self.cancelled_dates, list) or not all(isinstance(d, str) for d in self.cancelled_dates):
                 raise ValueError("Ungültige Serienausnahmen.")
+            self.series_end = self.calculate_series_end()
             list(expand(self))
         except (ValueError, OverflowError) as error:
             raise ValidationError(str(error)) from None
@@ -70,6 +88,8 @@ class Event(Owned):
                 (Q(start_at__isnull=False, end_at__isnull=False, end__gte=F("start"),
                    end_at__gt=F("start_at")) & ~Q(zone=""))
             ), name="event_valid_interval"),
+            models.CheckConstraint(condition=Q(series_end__gte=F("end")),
+                                   name="event_series_end_bound"),
             models.CheckConstraint(condition=Q(repeat_count__gte=1, repeat_count__lte=100),
                                    name="event_bounded_count"),
             models.CheckConstraint(condition=(Q(frequency="none", repeat_count=1) |

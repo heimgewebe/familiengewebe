@@ -268,6 +268,43 @@ class HouseholdTests(TestCase):
         path=reverse("snapshot",args=[self.h.pk])+"?from=2027-03-28"
         self.assertEqual(len(self.client.get(path).json()["events"]["items"]),1)
 
+    def test_finished_series_do_not_exhaust_candidate_limit(self):
+        from icalendar import Calendar
+        Event.objects.bulk_create([
+            Event(owner=self.ma, title=f"Past {i}", visibility="shared",
+                  start=date(2020,1,1), end=date(2020,1,2), frequency="weekly",
+                  repeat_count=2, series_end=date(2020,1,9))
+            for i in range(1001)
+        ])
+        Event.objects.create(owner=self.ma,title="Current",start=date(2027,1,2),
+                             end=date(2027,1,3))
+        self.assertContains(self.client.get(self.home+"?from=2027-01-01"),"Current")
+        self.assertEqual([x["title"] for x in self.client.get(self.snap).json()["events"]["items"]],["Current"])
+        export = self.client.get(reverse("calendar_export",args=[self.h.pk])+"?from=2027-01-01")
+        self.assertEqual(export.status_code,200)
+        self.assertEqual([str(e["SUMMARY"]) for e in Calendar.from_ical(export.content).walk("VEVENT")],["Current"])
+        self.assertEqual(Event.objects.count(),1002)
+        self.assertEqual(self.client.get(reverse("snapshot",args=[self.h.pk])+"?from=2020-01-01").status_code,400)
+
+    def test_series_end_updated_with_revision(self):
+        self.assertEqual(self.client.post(self.add("event"),self.event_data(frequency="weekly",repeat_count=3)).status_code,302)
+        event=Event.objects.get()
+        self.assertEqual(event.series_end,date(2027,4,4))
+        detail=reverse("event_detail",args=[self.h.pk,event.pk])
+        self.assertEqual(self.client.post(detail,self.event_data(action="edit",revision=1,frequency="weekly",repeat_count=2)).status_code,302)
+        event.refresh_from_db()
+        self.assertEqual(event.series_end,date(2027,3,28))
+        self.assertEqual(self.client.post(detail,self.event_data(action="edit",revision=1,frequency="weekly",repeat_count=5)).status_code,409)
+        event.refresh_from_db()
+        self.assertEqual(event.series_end,date(2027,3,28))
+
+    def test_extreme_dates_reject_without_server_error(self):
+        self.assertEqual(self.client.post(self.add("event"),self.event_data(
+            start="0001-01-01",end="0001-01-01",start_time="00:00",end_time="01:00")).status_code,400)
+        self.assertEqual(self.client.post(self.add("event")+"?view=day&from=0001-01-01",
+            self.event_data(end_time="09:00")).status_code,400)
+        self.assertFalse(Event.objects.exists())
+
     def test_create_idempotency_scope_conflict_and_missing_operation(self):
         op = str(uuid4())
         payload = {"title":"Idempotent task", "visibility":"shared", "operation_id":op}
@@ -463,3 +500,20 @@ class ConcurrentCompletionTests(TransactionTestCase):
         self.assertEqual(results, [first])
         self.assertEqual(Task.objects.count(), 1)
         self.assertEqual(CreationReceipt.objects.get().item_id, first)
+
+class EnrollmentTransactionTests(TransactionTestCase):
+    def test_password_prompt_outside_atomic_block(self):
+        from io import StringIO
+        from unittest.mock import patch
+        from django.core.management import call_command
+        from django.contrib.auth import get_user_model
+
+        def prompt(*args):
+            self.assertFalse(connection.in_atomic_block)
+            return "Synthetic-Password-753!test"
+
+        with patch("familiengewebe.planner.management.commands.enroll_member.getpass",side_effect=prompt):
+            call_command("enroll_member","synthetic-enrollee",new_household="Test",stdout=StringIO())
+        user=get_user_model().objects.get(username="synthetic-enrollee")
+        self.assertTrue(user.check_password("Synthetic-Password-753!test"))
+        self.assertEqual(Membership.objects.filter(user=user).count(),1)

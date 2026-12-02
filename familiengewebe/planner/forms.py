@@ -72,7 +72,7 @@ class EventForm(EntryForm):
                     raise ValueError("Uhrzeiten bitte minutengenau eingeben.")
                 self.instance.start_at = local_instant(start, first, zone)
                 self.instance.end_at = local_instant(end, last, zone)
-            except ValueError as error:
+            except (ValueError, OverflowError) as error:
                 self.add_error(None, str(error))
         return data
 
