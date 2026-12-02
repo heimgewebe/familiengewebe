@@ -26,3 +26,5 @@ These probes access the registry/signature service before running an offline con
 
 ## Decision
 Prefer Yuvomi as the candidate data authority and UI, subject to mobile user journey, narrow NABU adapter and independent private hosting admission. Freeze independent feature expansion of the local Python reference. Do not fork Yuvomi, mirror its database or bind a global administrator token to NABU. The existing public repository remains the integration and verification home. Before real family use: explicit individual identity, scope/visibility negative tests on actual configuration, no broad assistant access, off-host encrypted recovery including key retention, mobile acceptance, and secure private availability independent of the Heim-PC. No production changes have been made.
+
+The later adapter probe verifies explicit non-default calendar ranges. Earlier direct probes have been corrected to use the documented from/to parameters so they remain reproducible outside December 2026.

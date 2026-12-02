@@ -26,7 +26,7 @@ async function verify(c){
  assert(JSON.stringify(tasks).includes('Recovery marker task'));
  const lists=await c.req('GET','/shopping',undefined,[200]);
  assert(JSON.stringify(lists).includes('Recovery marker shopping'));
- const events=await c.req('GET','/calendar?start=2026-12-01&end=2026-12-31',undefined,[200]);
+ const events=await c.req('GET','/calendar?from=2026-12-01&to=2026-12-31',undefined,[200]);
  assert(JSON.stringify(events).includes('Recovery marker event'));
 }
 """

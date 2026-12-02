@@ -88,7 +88,7 @@ class Client{
  assert(ev.data.id);
  const evp=await ca.req('POST','/calendar',{title:'Probe private event A',start_datetime:'2026-12-05T12:00:00',end_datetime:'2026-12-05T13:00:00',visibility:'private'},[201]);
  assert(evp.data.id);
- const q='/calendar?start=2026-12-01&end=2026-12-31';
+ const q='/calendar?from=2026-12-01&to=2026-12-31';
  const ea=await ca.req('GET',q,undefined,[200]);const eb=await cb.req('GET',q,undefined,[200]);
  assert(JSON.stringify(ea).includes('Probe private event A'));assert(!JSON.stringify(eb).includes('Probe private event A'));assert(JSON.stringify(eb).includes('Probe shared event'));
  console.log('PASS calendar visibility');
