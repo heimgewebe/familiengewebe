@@ -517,3 +517,21 @@ class EnrollmentTransactionTests(TransactionTestCase):
         user=get_user_model().objects.get(username="synthetic-enrollee")
         self.assertTrue(user.check_password("Synthetic-Password-753!test"))
         self.assertEqual(Membership.objects.filter(user=user).count(),1)
+
+    def test_invalid_household_rejected_before_password_prompt(self):
+        from unittest.mock import patch
+        from django.core.management import call_command
+        from django.core.management.base import CommandError
+        from django.contrib.auth import get_user_model
+
+        for options in ({"new_household": "   "}, {"new_household": "x" * 101},
+                        {"household_id": "not-a-uuid"}, {"household_id": str(uuid4())}):
+            with self.subTest(options=options), patch(
+                "familiengewebe.planner.management.commands.enroll_member.getpass"
+            ) as prompt:
+                with self.assertRaises(CommandError):
+                    call_command("enroll_member", "invalid-enrollee", **options)
+                prompt.assert_not_called()
+        self.assertFalse(get_user_model().objects.filter(username="invalid-enrollee").exists())
+        self.assertFalse(Household.objects.exists())
+        self.assertFalse(Membership.objects.exists())

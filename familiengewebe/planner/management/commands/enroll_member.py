@@ -22,6 +22,14 @@ class Command(BaseCommand):
         user = User(username=options["username"])
         try:
             user.full_clean(exclude=["password"])
+            if options["new_household"] is not None:
+                household = Household(name=options["new_household"].strip())
+                household.full_clean()
+            else:
+                try:
+                    household = Household.objects.get(pk=options["household_id"])
+                except (Household.DoesNotExist, ValidationError):
+                    raise CommandError("Unknown household") from None
             phrase = getpass("Password: ")
             if phrase != getpass("Repeat password: "):
                 raise CommandError("Passwords differ")
@@ -33,15 +41,11 @@ class Command(BaseCommand):
             with transaction.atomic():
                 user.save()
                 if options["new_household"] is not None:
-                    household = Household(name=options["new_household"].strip())
-                    household.full_clean()
-                    if not household.name:
-                        raise CommandError("Household name required")
                     household.save()
                 else:
                     try:
-                        household = Household.objects.get(pk=options["household_id"])
-                    except (Household.DoesNotExist, ValidationError):
+                        household = Household.objects.get(pk=household.pk)
+                    except Household.DoesNotExist:
                         raise CommandError("Unknown household") from None
                 Membership.objects.create(user=user, household=household)
         except IntegrityError:
