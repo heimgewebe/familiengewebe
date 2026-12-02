@@ -118,6 +118,113 @@ class HouseholdTests(TestCase):
         else:
             self.assertFalse(settings.SESSION_COOKIE_SECURE)
 
+    def event_data(self, **changes):
+        return dict({"title": "Timed marker", "visibility": "shared",
+                     "start": "2027-03-21", "end": "2027-03-21",
+                     "start_time": "10:00", "end_time": "11:00",
+                     "zone": "Europe/Berlin"}, **changes)
+
+    def test_timed_series_preserves_local_time_across_dst(self):
+        result = self.client.post(self.add("event"), self.event_data(frequency="weekly", repeat_count=3))
+        self.assertEqual(result.status_code, 302)
+        event = Event.objects.get()
+        self.assertEqual(event.start_at.isoformat(), "2027-03-21T09:00:00+00:00")
+        path = reverse("snapshot", args=[self.h.pk])
+        first = self.client.get(path+"?from=2027-03-21").json()["events"]["items"][0]
+        second = self.client.get(path+"?from=2027-03-28").json()["events"]["items"][0]
+        self.assertEqual(first["start_at"], "2027-03-21T09:00:00Z")
+        self.assertEqual(second["start_at"], "2027-03-28T08:00:00Z")
+        self.assertEqual(first["event_id"], second["event_id"])
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertFalse(second["all_day"])
+        self.assertContains(self.client.get(self.home+"?from=2027-03-28"), "10:00")
+        self.assertEqual(self.client.get(path+"?from=2027-04-11").json()["events"]["items"], [])
+
+    def test_reject_dst_gap_fold_invalid_zone_and_future_series_gap(self):
+        for changes in [
+            {"start": "2027-03-28", "end": "2027-03-28", "start_time": "02:30", "end_time": "03:30"},
+            {"start": "2027-10-31", "end": "2027-10-31", "start_time": "02:30", "end_time": "03:30"},
+            {"zone": "Not/AZone"},
+            {"end_time": ""},
+            {"end_time": "09:00"},
+            {"start_time": "02:30", "end_time": "03:30", "frequency": "weekly", "repeat_count": 2},
+            {"frequency": "weekly", "repeat_count": 101},
+        ]:
+            with self.subTest(changes=changes):
+                self.assertEqual(self.client.post(self.add("event"), self.event_data(**changes)).status_code, 400)
+        self.assertFalse(Event.objects.exists())
+
+    def test_foreign_zone_and_midnight_boundary(self):
+        self.assertEqual(self.client.post(self.add("event"), self.event_data(
+            start="2027-01-01", end="2027-01-02", start_time="23:30", end_time="00:00",
+            zone="America/New_York")).status_code, 302)
+        path = reverse("snapshot", args=[self.h.pk])
+        result = self.client.get(path+"?from=2027-01-02").json()["events"]["items"][0]
+        self.assertEqual(result["start"], "2027-01-02")
+        self.assertEqual(result["end"], "2027-01-03")
+        self.assertEqual(result["start_at"], "2027-01-02T04:30:00Z")
+        self.assertEqual(self.client.post(self.add("event"), self.event_data(
+            title="Midnight", start="2027-01-03", end="2027-01-04", start_time="23:00", end_time="00:00")).status_code, 302)
+        rows = self.client.get(path+"?from=2027-01-04").json()["events"]["items"]
+        self.assertEqual(rows, [])
+
+    def test_monthly_series_and_cancel_edit_remove_owner_only(self):
+        self.assertEqual(self.client.post(self.add("event"), self.event_data(
+            start="2027-01-31", end="2027-02-01", start_time="", end_time="",
+            frequency="monthly", repeat_count=3)).status_code, 302)
+        event = Event.objects.get()
+        detail = reverse("event_detail", args=[self.h.pk, event.pk])
+        path = reverse("snapshot", args=[self.h.pk])
+        self.assertContains(self.client.get(detail), "2027-03-31")
+        self.assertContains(self.client.get(detail), "2027-05-31")
+        self.assertEqual(self.client.get(path+"?from=2027-02-21").json()["events"]["items"], [])
+        self.client.force_login(self.b)
+        self.assertEqual(self.client.get(detail).status_code, 404)
+        self.assertEqual(self.client.post(detail, {"action":"remove","revision":1,"confirm":"yes"}).status_code,404)
+        self.client.force_login(self.a)
+        self.assertEqual(self.client.post(detail, {"action":"cancel","revision":1,"occurrence_date":"2027-03-31"}).status_code,302)
+        self.assertEqual(self.client.get(path+"?from=2027-03-28").json()["events"]["items"], [])
+        self.assertEqual(self.client.post(detail, {"action":"cancel","revision":1,"occurrence_date":"2027-05-31"}).status_code,409)
+        self.assertEqual(self.client.post(detail, self.event_data(
+            action="edit", revision=2, title="Edited", start="2027-01-31", end="2027-02-01",
+            start_time="", end_time="", frequency="monthly", repeat_count=3)).status_code,302)
+        event.refresh_from_db()
+        self.assertEqual(event.title, "Edited")
+        self.assertEqual(event.cancelled_dates, ["2027-03-31"])
+        self.assertEqual(self.client.post(detail, {"action":"remove","revision":3}).status_code,400)
+        self.assertEqual(self.client.post(detail, {"action":"remove","revision":3,"confirm":"yes"}).status_code,302)
+        event.refresh_from_db()
+        self.assertTrue(event.removed)
+        self.assertEqual(self.client.get(path+"?from=2027-01-30").json()["events"]["items"], [])
+
+    def test_private_recurring_event_never_in_shared_snapshot(self):
+        self.assertEqual(self.client.post(self.add("event"), self.event_data(
+            visibility="private", frequency="weekly", repeat_count=3)).status_code,302)
+        path = reverse("snapshot", args=[self.h.pk])+"?from=2027-03-28"
+        self.assertEqual(self.client.get(path).json()["events"]["items"], [])
+        self.assertContains(self.client.get(self.home+"?from=2027-03-28"), "Timed marker")
+        self.client.force_login(self.b)
+        self.assertNotContains(self.client.get(self.home+"?from=2027-03-28"), "Timed marker")
+
+    def test_calendar_views_and_shared_snapshot_windows(self):
+        for title, begin, finish in [("First", "10:00", "11:00"),
+                                     ("Overlap", "10:30", "11:30"),
+                                     ("Adjacent", "11:30", "12:00")]:
+            self.assertEqual(self.client.post(self.add("event"), self.event_data(
+                title=title, start_time=begin, end_time=finish)).status_code,302)
+        day = self.client.get(self.home+"?view=day&from=2027-03-21")
+        self.assertContains(day, "Unser Tag")
+        self.assertContains(day, "Zeitüberschneidung", count=2)
+        month = self.client.get(self.home+"?view=month&from=2027-03-21")
+        self.assertContains(month, "Unser Monat")
+        self.assertEqual(len(month.context["days"]),31)
+        self.assertEqual(month.context["previous"],date(2027,2,1))
+        self.assertEqual(month.context["next"],date(2027,4,1))
+        path = reverse("snapshot", args=[self.h.pk])
+        self.assertEqual(len(self.client.get(path+"?from=2027-03-21&days=1").json()["events"]["items"]),3)
+        self.assertEqual(self.client.get(path+"?from=2027-03-20&days=1").json()["events"]["items"],[])
+        self.assertEqual(self.client.get(path+"?days=999").status_code,400)
+
 
 @skipUnless(connection.vendor == "postgresql", "real concurrent PostgreSQL transaction test")
 class ConcurrentCompletionTests(TransactionTestCase):

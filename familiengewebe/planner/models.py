@@ -1,5 +1,6 @@
 """Family-owned domain, with explicit membership and visibility."""
 import uuid
+from django.core.exceptions import ValidationError
 from django.conf import settings
 from django.db import models
 from django.db.models import Q, F
@@ -38,13 +39,42 @@ class Owned(models.Model):
 
 
 class Event(Owned):
-    """First calendar slice: inclusive start and exclusive end for all-day dates."""
+    """Local calendar dates; timed events additionally store absolute instants."""
     start = models.DateField()
     end = models.DateField()
+    start_at = models.DateTimeField(null=True, blank=True)
+    end_at = models.DateTimeField(null=True, blank=True)
+    zone = models.CharField(max_length=80, blank=True, default="")
+    frequency = models.CharField(max_length=7, choices=[
+        ("none", "Keine"), ("daily", "Täglich"), ("weekly", "Wöchentlich"),
+        ("monthly", "Monatlich"), ("yearly", "Jährlich")], default="none")
+    repeat_count = models.PositiveSmallIntegerField(default=1)
+    cancelled_dates = models.JSONField(default=list, blank=True)
+    removed = models.BooleanField(default=False)
+
+    def clean(self):
+        from .calendar_core import expand
+        if self.start is None or self.end is None:
+            return
+        try:
+            if not isinstance(self.cancelled_dates, list) or not all(isinstance(d, str) for d in self.cancelled_dates):
+                raise ValueError("Ungültige Serienausnahmen.")
+            list(expand(self))
+        except (ValueError, OverflowError) as error:
+            raise ValidationError(str(error)) from None
 
     class Meta(Owned.Meta):
         constraints = Owned.Meta.constraints + [
-            models.CheckConstraint(condition=Q(end__gt=F("start")), name="event_nonempty_range"),
+            models.CheckConstraint(condition=(
+                Q(start_at__isnull=True, end_at__isnull=True, end__gt=F("start"), zone="") |
+                (Q(start_at__isnull=False, end_at__isnull=False, end__gte=F("start"),
+                   end_at__gt=F("start_at")) & ~Q(zone=""))
+            ), name="event_valid_interval"),
+            models.CheckConstraint(condition=Q(repeat_count__gte=1, repeat_count__lte=100),
+                                   name="event_bounded_count"),
+            models.CheckConstraint(condition=(Q(frequency="none", repeat_count=1) |
+                Q(frequency__in=["daily", "weekly", "monthly", "yearly"], repeat_count__gte=2)),
+                name="event_valid_frequency"),
         ]
         ordering = ["start", "end", "id"]
 

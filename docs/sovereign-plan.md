@@ -25,8 +25,8 @@ begrenzte Daten. Kein zweiter verbindlicher Datenbestand.
 |---|---|---|
 | 00 | Eigenständige Produktentscheidung, vorhandene Referenz bewahren | begonnen |
 | 01 | Authentifizierter eigener Haushaltskern, Migrationen, Zugriffstests, lokale Recovery; vor Produktion PostgreSQL/TLS/Bruteforce-Schutz und externe Recovery | in Arbeit |
-| 02 | Kalender inkl. Zeit, Serien, Ausnahmen, DST, ICS, editierbare Einträge | Ganztagsintervalle als erster Schnitt |
-| 03 | Responsive Bedienung, PWA, bewusst begrenzter Offlinezugriff | Wochenansicht als erster Schnitt |
+| 02 | Kalender inkl. Zeit, Serien, Ausnahmen, DST, ICS, editierbare Einträge | Uhrzeit/Ganztag, begrenzte Serien und Ausnahmen, revisionsgebundene Bearbeitung |
+| 03 | Responsive Bedienung, PWA, bewusst begrenzter Offlinezugriff | Tag/Woche/Monat, Zeitüberschneidungen |
 | 04 | Aufgaben, Einkauf, Verantwortung, Fristen, Verknüpfungen, zuverlässige Änderungen | Listen, Erstellen, Abhaken als erster Schnitt |
 | 05 | NABU mit authentifiziertem HA-Kontext, eng begrenzten Fachoperationen, Sprach-E2E | offen |
 | 06 | ICS/CalDAV-Interop, eine Schreibautorität je Kalender, Konfliktbehandlung | offen |
@@ -39,8 +39,7 @@ begrenzte Daten. Kein zweiter verbindlicher Datenbestand.
 
 Die eigene UI und Snapshot-API verwenden Django-Sitzungen. Keine native
 App-Authentifizierung, kein HA-Adapter, kein externer Zugriff, kein
-produktiv zugelassenes Deployment. Ganztägige Kalenderintervalle haben
-inklusiven Beginn und exklusives Ende; derzeit keine Uhrzeiten oder Serien.
+produktiv zugelassenes Deployment. Ganztägige Kalenderintervalle haben inklusiven Beginn und exklusives Ende. Uhrzeittermine und Serien sind gemäß Kalendervertrag implementiert.
 Formular-POSTs nutzen PRG; das Abhaken ist revisionsgebunden, aber Erstellen
 noch nicht idempotent. Keine Offline-Schreibwarteschlange. Freigabe und
 Mitgliedschaft gelten bei der jeweiligen Anfrage; parallele administrative
@@ -77,3 +76,35 @@ Reproduktion (Linux, gepinnte Nix-Umgebung; kein vorhandener PG-Dienst):
 ```sh
 nix shell github:NixOS/nixpkgs/fa1373130d5a21c040a47c5dbe1913d59ed91808#postgresql_17   --command nix develop --command python -m tests.planner_postgres_probe
 ```
+
+
+## Kalendervertrag
+
+- Ganztagsdaten bleiben reine lokale Daten mit exklusivem Ende; Uhrzeittermine
+  besitzen UTC-Zeitpunkte und eine IANA-Zeitzone. Die Darstellung erfolgt
+  vorerst fest in Europe/Berlin; individuelle Anzeigezonen sind noch offen.
+- Serien daily/weekly/monthly/yearly mit 2 bis 100 Vorkommen; dateutil
+  berechnet die lokalen Vorkommen. Monatliche Serien am 31. überspringen
+  Monate ohne diesen Tag. Die gesamte Serie wird beim Schreiben auf gültige
+  lokale Zeiten geprüft; eine DST-Lücke oder Mehrdeutigkeit wird abgewiesen.
+  Keine stille Verschiebung. Auflösung solcher Zeitpunkte, komplexe RRULEs
+  und individuelle Verschiebung eines Vorkommens sind noch offen.
+- Eigentümer bearbeiten die Definition, lassen einzelne Vorkommen aus und
+  können die Reihe nach Bestätigung ausblenden. Jede Änderung verwendet
+  eine erwartete Revision am UPDATE-Ziel. Keine physische Löschung.
+- Alle Kalenderansichten filtern nach Haushaltsmitgliedschaft und Sichtbarkeit.
+  Die Anzeige von Zeitüberschneidungen bezieht sich nur auf sichtbare
+  Uhrzeittermine, nicht auf konkrete Personenkonflikte.
+- Snapshot v1: from=YYYY-MM-DD, days=1/7/31 (Standard 7). Anzeigezone
+  Europe/Berlin. Event-id bleibt bei Einzelterminen die UUID, Serienvorkommen
+  besitzen UUID:lokales-Datum; event_id bezeichnet die Definition.
+  start/end sind Anzeige-Datumsgrenzen (end exklusiv), start_at/end_at
+  UTC-Zeitpunkte oder null; all_day, zone, occurrence_date, revision.
+  Nur gemeinsame Daten. Maximal 50 projizierte Einträge je Gruppe mit
+  truncated-Flag; UI maximal 200. Der aktuelle Kalender begrenzt die
+  Kandidaten auf 1000 Reihen und lehnt größere Abfragen explizit ab.
+- Die Upgrade-Probe bewahrt vorhandene Ganztagsdaten, Eigentümer,
+  Sichtbarkeit und Revision. SQLite- und PostgreSQL-Tests, echte lokale
+  HTTP-Restart/Restore-Probe und PostgreSQL-Backup/Restore grün.
+  Noch kein Browsernachweis für die neue Oberfläche oder native Widgets,
+  kein CalDAV/ICS und keine produktive Bereitstellung.

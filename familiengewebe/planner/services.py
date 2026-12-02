@@ -3,6 +3,8 @@ from django.db.models import Q, F
 from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from .models import Membership, Event, Task, ShoppingItem, Owned
+from .calendar_core import expand, MAX_CANDIDATES
+from datetime import timedelta
 
 
 def membership(user, household_id):
@@ -24,7 +26,16 @@ def visible(model, member, *, shared_only=False):
 
 
 def calendar(member, start, end, *, shared_only=False):
-    return visible(Event, member, shared_only=shared_only).filter(start__lt=end, end__gt=start)
+    # Local dates in foreign zones may differ from the display date by two days.
+    candidates = visible(Event, member, shared_only=shared_only).filter(
+        removed=False, start__lt=end + timedelta(days=2)).filter(
+        ~Q(frequency="none") | Q(end__gte=start - timedelta(days=2)))
+    rows = list(candidates[:MAX_CANDIDATES + 1])
+    if len(rows) > MAX_CANDIDATES:
+        raise ValueError("Zu viele Kalenderreihen für diese Abfrage.")
+    occurrences = [o for event in rows for o in expand(event, start, end)]
+    return sorted(occurrences, key=lambda o: (o.start, not o.all_day,
+                    o.start_at.isoformat() if o.start_at else "", o.id))
 
 
 def create_entry(member, form):
@@ -44,6 +55,21 @@ def completion(member, model, item_id, revision, done):
     # update a row after a concurrent commit without rechecking the version.
     target = model.objects.filter(pk=item_id, revision=revision, pk__in=rows.values("pk"))
     if target.update(done=done, revision=F("revision") + 1):
+        return True
+    if not rows.exists():
+        raise Http404
+    return False
+
+
+def update_event(member, item_id, revision, changes):
+    """Only the owner edits definitions; all edits check the target revision."""
+    if not 1 <= revision < 2147483647:
+        raise ValueError("Invalid revision")
+    if set(changes) - {"title", "visibility", "start", "end", "start_at", "end_at",
+                       "zone", "frequency", "repeat_count", "cancelled_dates", "removed"}:
+        raise ValueError("Invalid event change")
+    rows = Event.objects.filter(pk=item_id, owner=member, removed=False)
+    if rows.filter(revision=revision).update(**changes, revision=F("revision") + 1):
         return True
     if not rows.exists():
         raise Http404

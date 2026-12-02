@@ -29,6 +29,7 @@ jobs:
           python manage.py makemigrations --check --dry-run
           python manage.py test familiengewebe.planner
           python -m tests.planner_http_probe
+          python -m tests.planner_migration_probe
   postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 8

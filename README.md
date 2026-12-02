@@ -7,9 +7,9 @@ nicht die Anwendung oder ihre Daten. Kein obligatorischer Yuvomi-Dienst.
 ## Aktueller eigener Fachkern
 
 Entwicklungsschnitt mit Django 5.2 LTS: Haushalte und Mitglieder, gemeinsame
-und private Ganztagstermine, Aufgaben, Einkaufsartikel, revisionsgebundenes
-Abhaken, responsive Wochenübersicht und gemeinsamer Widget-Snapshot (JSON).
-Noch kein produktiver Betrieb, keine Uhrzeiten/Serien, native Widgets,
+und private Ganztags-, Uhrzeit- und Serientermine, Aufgaben, Einkaufsartikel, revisionsgebundenes
+Abhaken, responsive Tages-, Wochen- und Monatsübersicht und gemeinsamer Widget-Snapshot (JSON).
+Noch kein produktiver Betrieb, keine nativen Widgets,
 NABU-Laufzeitintegration oder externe Synchronisation.
 
 ### Lokal mit synthetischen Daten
