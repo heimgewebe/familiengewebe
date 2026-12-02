@@ -1,5 +1,7 @@
 # Yuvomi v2.97.0: isolated acceptance, 2 December 2026
 
+> Historische Referenz: Der [Masterplan für den eigenen Fachkern](sovereign-plan.md) ersetzt die frühere Yuvomi-Pilotentscheidung. Keine obligatorische Laufzeitabhängigkeit.
+
 Upstream source `a49a0be55edaf7eb356302b1fe6bc30a1526df55`; signed OCI index `sha256:21c3670c7b854e713e16c40353f2cdc14a7c3ae19b91b7e9d08c7bef44c3b823`.
 Release identity `https://github.com/ulsklyc/yuvomi/.github/workflows/docker-publish.yml@refs/tags/v2.97.0`, issuer `https://token.actions.githubusercontent.com`. Cosign verified one signature. The exact digest was pulled and tested.
 

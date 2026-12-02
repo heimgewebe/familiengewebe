@@ -1,5 +1,7 @@
 # Reuse-first gate (2026-12-02)
 
+> Historische Referenz: Der [Masterplan für den eigenen Fachkern](sovereign-plan.md) ersetzt die frühere Yuvomi-Pilotentscheidung. Keine obligatorische Laufzeitabhängigkeit.
+
 **Entscheidung:** Der lokale Prototyp bleibt eine kleine, synthetisch geprüfte Referenz für die NABU-Interaktion, keine Vorentscheidung für eine eigene Produktionsplattform. Vor Ausbau ist die Wiederverwendung einer bestehenden Anwendung anhand realer Funktion und Betriebsaufwand zu entscheiden.
 
 ## Kandidaten und Evidenz

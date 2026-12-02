@@ -1,0 +1,13 @@
+from django.urls import path
+from django.contrib.auth import views as auth
+from . import views
+
+urlpatterns = [
+    path("login/", auth.LoginView.as_view(template_name="planner/login.html"), name="login"),
+    path("logout/", auth.LogoutView.as_view(), name="logout"),
+    path("", views.home, name="home"),
+    path("h/<uuid:household_id>/", views.dashboard, name="dashboard"),
+    path("h/<uuid:household_id>/add/<str:kind>/", views.add, name="add"),
+    path("h/<uuid:household_id>/mark/<str:kind>/<uuid:item_id>/", views.mark, name="mark"),
+    path("api/v1/h/<uuid:household_id>/snapshot/", views.snapshot, name="snapshot"),
+]

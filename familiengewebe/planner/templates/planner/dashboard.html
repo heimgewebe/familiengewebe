@@ -1,0 +1,9 @@
+{% extends "planner/base.html" %}{% block content %}
+<p class="eyebrow">{{ household.name }}</p><h1>Unsere Woche</h1>
+<nav class="week-nav"><a href="?from={{ previous|date:'Y-m-d' }}">Vorherige Woche</a><span>{{ start|date:"j. M" }} – {{ next|date:"j. M" }} (exkl.)</span><a href="?from={{ next|date:'Y-m-d' }}">Nächste Woche</a></nav>
+<section class="week" aria-label="Wochenkalender">{% for day, entries in days %}<article class="day"><h2>{{ day|date:"D, j. M" }}</h2>{% for event in entries %}<p class="event">{{ event.title }}{% if event.visibility == "private" %}<small>Privat</small>{% endif %}</p>{% empty %}<p class="muted">Frei</p>{% endfor %}</article>{% endfor %}</section>
+{% if truncated %}<p>Weitere Einträge vorhanden. Anzeige begrenzt.</p>{% endif %}
+<div class="columns"><section class="panel"><h2>Aufgaben</h2>{% for item in tasks %}{% include "planner/item.html" with kind="task" %}{% empty %}<p>Keine Aufgaben.</p>{% endfor %}</section>
+<section class="panel"><h2>Einkauf</h2>{% for item in shopping %}{% include "planner/item.html" with kind="shopping" %}{% empty %}<p>Keine Artikel.</p>{% endfor %}</section></div>
+<section class="columns">{% for kind, form in forms.items %}<details class="panel" {% if form.errors %}open{% endif %}><summary>{% if kind == "event" %}Termin{% elif kind == "task" %}Aufgabe{% else %}Artikel{% endif %} hinzufügen</summary><form method="post" action="{% url 'add' household.id kind %}">{% csrf_token %}{{ form.as_p }}<button>Speichern</button></form></details>{% endfor %}</section>
+{% endblock %}

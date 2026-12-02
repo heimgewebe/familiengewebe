@@ -1,5 +1,7 @@
 # Architektur und Entwicklungsgrenzen
 
+> Historische Referenz: Der [Masterplan für den eigenen Fachkern](sovereign-plan.md) ersetzt die frühere Yuvomi-Pilotentscheidung. Keine obligatorische Laufzeitabhängigkeit.
+
 ## Ziel
 Eine responsive gemeinsame Alltagsoberfläche; NABU ist eine alternative, sprachliche Eingabeschicht. Verbindliche Termine, Aufgaben und Listen liegen außerhalb des LLM-Gedächtnisses. Die Oberfläche bleibt auch ohne NABU nutzbar.
 

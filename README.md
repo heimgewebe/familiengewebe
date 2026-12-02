@@ -1,33 +1,48 @@
 # Familiengewebe
 
-Gemeinsame Familienorganisation mit Kalender, Aufgaben, Einkaufslisten und NABU-Sprachassistenz.
+Eigenständige, selbst betriebene Familienorganisation mit Kalender, Aufgaben,
+Einkauf und künftig NABU sowie nativen Widgets. Öffentlich ist der Quellcode,
+nicht die Anwendung oder ihre Daten. Kein obligatorischer Yuvomi-Dienst.
 
-**Stand:** lokaler, authentifizierter Funktionsprototyp für einen gemeinsamen Haushalt. Kein produktiver Mehrbenutzerbetrieb, keine privaten Bereiche, kein Kalender-Sync und keine aktive NABU-Anbindung. Keine realen Familiendaten in Git.
+## Aktueller eigener Fachkern
 
-## Lokal ausprobieren
+Entwicklungsschnitt mit Django 5.2 LTS: Haushalte und Mitglieder, gemeinsame
+und private Ganztagstermine, Aufgaben, Einkaufsartikel, revisionsgebundenes
+Abhaken, responsive Wochenübersicht und gemeinsamer Widget-Snapshot (JSON).
+Noch kein produktiver Betrieb, keine Uhrzeiten/Serien, native Widgets,
+NABU-Laufzeitintegration oder externe Synchronisation.
 
-Python 3.11+; keine Drittanbieterpakete. Nur Loopback, kein Reverse Proxy.
-
-```sh
-export FAMILIENGEWEBE_TOKENS="$(python3 -c 'import json,secrets; print(json.dumps({"demo":secrets.token_urlsafe(32)}))')"
-export FAMILIENGEWEBE_DB="$(mktemp -d)/family.sqlite3"
-python3 -m familiengewebe
-```
-
-Im Browser http://127.0.0.1:8765 öffnen. Den Wert des Demo-Tokens aus der Umgebungsvariable ausschließlich lokal in das Anmeldefeld eingeben. Nicht in Git, Chat oder Logs kopieren. Für die Demo nur synthetische Daten verwenden.
+### Lokal mit synthetischen Daten
 
 ```sh
-python3 -m unittest discover -s tests -v
+nix develop
+umask 077
+export FAMILIENGEWEBE_LOCAL_DEMO=1
+export FAMILIENGEWEBE_PLANNER_DB="$(mktemp -d)/family.sqlite3"
+python manage.py migrate
+python manage.py enroll_member demo --new-household "Testfamilie"
+python manage.py runserver --insecure 127.0.0.1:8765
 ```
 
-Siehe [Architektur](docs/architecture.md), [API](docs/api.md) und [Reuse-first-Entscheidung](docs/reuse-evaluation.md). Vor Ausbau des Prototyps wird die Wiederverwendung bestehender Anwendungen geprüft.
+Das Passwort wird interaktiv eingegeben. Browser: http://127.0.0.1:8765/login/.
+Nur lokale Testdaten. Die Entwicklungs-Sitzung wird bei neuem Prozess ohne
+explizit konfigurierte private Signaturbasis ungültig. `--insecure` dient
+ausschließlich lokaler statischer Auslieferung im Django-Entwicklungsserver.
+Keine Freigabe über LAN/Internet, keinen Reverse Proxy für diese Demo.
 
-Optionale echte Browserprobe (Chrome/Chromium und Node.js 22+, nur synthetische Daten):
+Tests in der Nix-Entwicklungsumgebung:
 
 ```sh
-python3 -m tests.browser_smoke
+python -W error::ResourceWarning -m unittest discover -s tests -v
+python manage.py makemigrations --check --dry-run
+python manage.py test familiengewebe.planner
+python -m tests.planner_http_probe
 ```
 
-**Wiederverwendung:** [Yuvomi-Abnahme](docs/yuvomi-acceptance.md) dokumentiert erfolgreiche isolierte API-, Berechtigungs- und Recovery-Tests. Der eigene Prototyp bleibt vorerst Referenz; keine konkurrierende produktive Datenbank.
+[Masterplan / Architekturentscheidung](docs/sovereign-plan.md) ·
+[Historische Architektur](docs/architecture.md) ·
+[Yuvomi-Vergleich](docs/yuvomi-acceptance.md).
 
-[NABU-Adaptervertrag](docs/nabu-adapter.md): begrenzter Referenzclient, noch nicht in Home Assistant installiert.
+Der frühere lokale HTTP-Prototyp (`python -m familiengewebe`) und die
+Yuvomi-Adapterproben sind eingefrorene Vergleichsreferenzen. Sie sind keine
+Laufzeitabhängigkeit des eigenen Fachkerns.

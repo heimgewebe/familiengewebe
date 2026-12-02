@@ -1,5 +1,7 @@
 # NABU-facing contract (reference, not installed)
 
+> Historische Referenz: Der [Masterplan für den eigenen Fachkern](sovereign-plan.md) ersetzt die frühere Yuvomi-Pilotentscheidung. Keine obligatorische Laufzeitabhängigkeit.
+
 The Yuvomi integration is preferred over duplicating the planner. Native Home Assistant calendars/todos remain useful for device automation, but no second store is introduced. Yuvomi also supports Home Assistant login; that alone does not delegate an API identity to a voice session.
 
 The Python reference adapter provides only shared calendar ranges (from/to, maximum 31 days), shared tasks, a configured shopping list, and explicit creation of shared tasks or shopping items. It does not expose a generic REST/MCP tool, arbitrary URL, member selection, list selection, deletion, recurrence mutation, private spoken retrieval, calendar creation or administration. Results are projected and capped, no descriptions, attachments or upstream errors. Model-visible text is untrusted data. No automatic write retry.
