@@ -20,7 +20,7 @@ Im Browser http://127.0.0.1:8765 öffnen. Den Wert des Demo-Tokens aus der Umgeb
 python3 -m unittest discover -s tests -v
 ```
 
-Siehe [Architektur](docs/architecture.md) und [API](docs/api.md).
+Siehe [Architektur](docs/architecture.md), [API](docs/api.md) und [Reuse-first-Entscheidung](docs/reuse-evaluation.md). Vor Ausbau des Prototyps wird die Wiederverwendung bestehender Anwendungen geprüft.
 
 Optionale echte Browserprobe (Chrome/Chromium und Node.js 22+, nur synthetische Daten):
 

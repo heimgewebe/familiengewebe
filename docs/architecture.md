@@ -7,6 +7,8 @@ Eine responsive gemeinsame Alltagsoberfläche; NABU ist eine alternative, sprach
 Die GitHub-Inventur vom 2. Dezember 2026 zeigt in NABU eine Home-Assistant-Custom-Component, native Assist-Grammatik, LLM-Werkzeuge und optionales Gesprächsgedächtnis. In Commonthing sind Konversationen und ein Entwicklungsaufgabenindex erkennbar, aber kein unmittelbar passendes Familienkalender-/Einkaufsmodul. Das ist keine erschöpfende Codeprüfung. Home Assistant kann perspektivisch Haushaltsaktionen ausführen; es wird nicht ohne Prüfung zum alleinigen Kalender- oder Identitätsdienst erklärt.
 
 ## Entscheidung
+Der Prototyp ist eine synthetische Referenz, kein festgelegter Produktionsstack. Die [Reuse-first-Entscheidung](reuse-evaluation.md) ist für den weiteren Ausbau vorrangig.
+
 - Erste vertikale Probe: Kalender auf Tagesebene, Aufgaben und Einkauf, HTTP/JSON, SQLite, einfache mobile Weboberfläche. Keine externe Bibliothek oder neue Infrastruktur.
 - Explizite gemeinsame Sicht: Alle eingerichteten Demo-Mitglieder sehen alle Einträge. Keine privaten Daten im Prototyp. Die Identität wird aus serverseitig konfigurierten Zugangsdaten bestimmt, niemals aus Modelltext oder Sprechererkennung.
 - NABU soll später dieselben fachlichen Befehle mit einem eng begrenzten, einem authentifizierten Menschen zugeordneten Zugriff ausführen. Unklare Änderungen erfragen, destruktive Änderungen bestätigen. Kein generischer Shell-, Home-Assistant-Admin- oder Grabowski-Zugriff. Das beiliegende Client-Modul ist nur ein lokaler Vertragsnachweis, keine aktive Integration.
