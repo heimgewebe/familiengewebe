@@ -1,6 +1,6 @@
 from django.urls import path
 from django.contrib.auth import views as auth
-from . import views
+from . import views, import_views
 
 urlpatterns = [
     path("login/", auth.LoginView.as_view(template_name="planner/login.html"), name="login"),
@@ -11,5 +11,6 @@ urlpatterns = [
     path("h/<uuid:household_id>/mark/<str:kind>/<uuid:item_id>/", views.mark, name="mark"),
     path("h/<uuid:household_id>/event/<uuid:item_id>/", views.event_detail, name="event_detail"),
     path("h/<uuid:household_id>/calendar.ics", views.calendar_export, name="calendar_export"),
+    path("h/<uuid:household_id>/calendar/import/", import_views.calendar_import, name="calendar_import"),
     path("api/v1/h/<uuid:household_id>/snapshot/", views.snapshot, name="snapshot"),
 ]
