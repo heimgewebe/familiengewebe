@@ -2,6 +2,7 @@
 const byId = id => document.getElementById(id);
 let token = "";
 let epoch = 0;
+let refreshSequence = 0;
 const status = message => { byId("status").textContent = message; };
 async function api(path, body) {
   const options = {headers: {"Authorization": "Bearer " + token}};
@@ -51,8 +52,13 @@ function render(items) {
 }
 async function refresh() {
   const current = epoch;
-  const data = await api("/api/items");
-  if (current === epoch) render(data.items);
+  const sequence = ++refreshSequence;
+  try {
+    const data = await api("/api/items");
+    if (current === epoch && sequence === refreshSequence) render(data.items);
+  } catch (error) {
+    if (current === epoch && sequence === refreshSequence) throw error;
+  }
 }
 byId("login-form").addEventListener("submit", async event => {
   event.preventDefault();

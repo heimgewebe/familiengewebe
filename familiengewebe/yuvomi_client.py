@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import date
+from http.client import HTTPException
 import ipaddress
 import json
 from urllib.error import HTTPError, URLError
@@ -117,7 +118,7 @@ class FamilyPlanner:
             if method != "GET":
                 raise FamilyUnavailable("Write outcome unconfirmed; check before retry") from None
             raise FamilyUnavailable("Family service unavailable") from None
-        except (URLError, OSError, ValueError, UnicodeError):
+        except (URLError, OSError, ValueError, UnicodeError, HTTPException):
             if method != "GET":
                 raise FamilyUnavailable("Write outcome unconfirmed; check before retry") from None
             raise FamilyUnavailable("Family service unavailable") from None

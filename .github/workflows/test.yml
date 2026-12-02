@@ -22,6 +22,7 @@ jobs:
       - run: python -m pip install -r requirements-test.txt
       - run: python -W error::ResourceWarning -m unittest discover -s tests -v
       - run: node --check familiengewebe/static/app.js
+      - run: node --test tests/prototype_refresh.test.mjs
       - name: Own planner migrations and tests
         run: |
           export FAMILIENGEWEBE_LOCAL_DEMO=1

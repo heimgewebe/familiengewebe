@@ -11,6 +11,7 @@ from familiengewebe.yuvomi_client import FamilyPlanner, FamilyUnavailable, Membe
 class AdapterTests(unittest.TestCase):
     def setUp(self):
         self.requests = []
+        self.truncate = False
         self.reply = (200, {"data": []})
         self.access = {"ha-a": MemberAccess(secrets.token_urlsafe(32), 7),
                        "ha-b": MemberAccess(secrets.token_urlsafe(32), 9)}
@@ -23,6 +24,14 @@ class AdapterTests(unittest.TestCase):
                 test.requests.append((self.command, self.path,
                     self.headers.get("Authorization"), json.loads(raw) if raw else None))
                 status, payload = test.reply
+                if test.truncate:
+                    self.send_response(201 if self.command == "POST" else 200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Transfer-Encoding", "chunked")
+                    self.end_headers()
+                    self.wfile.write(b'20\r\n{"data":')
+                    self.close_connection = True
+                    return
                 self.send_response(status)
                 if status == 302:
                     self.send_header("Location", "/other")
@@ -111,3 +120,12 @@ class AdapterTests(unittest.TestCase):
             {"id": 3, "title": "Archived", "status": "done", "visibility": "all",
              "archived_at": "2026-12-01T10:00:00Z"}]}
         self.assertEqual([r["id"] for r in self.client.tasks("ha-a")["items"]], [1])
+
+    def test_truncated_protocol_response_preserves_write_uncertainty(self):
+        self.truncate = True
+        with self.assertRaisesRegex(FamilyUnavailable, "Write outcome unconfirmed"):
+            self.client.add_task("ha-a", "Shared")
+        self.assertEqual(len(self.requests), 1)
+        with self.assertRaisesRegex(FamilyUnavailable, "Family service unavailable"):
+            self.client.tasks("ha-a")
+        self.assertEqual(len(self.requests), 2)

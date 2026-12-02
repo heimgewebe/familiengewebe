@@ -1,5 +1,5 @@
 {% extends "planner/base.html" %}{% block content %}
-<p><a href="{% url 'dashboard' household.id %}">Zur Übersicht</a></p>
+<p><a href="{% url 'dashboard' household.id %}?{{ nav_query }}">Zur Übersicht</a></p>
 <h1>Termin bearbeiten</h1>
 <section class="panel"><form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ event.revision }}"><input type="hidden" name="action" value="edit">{{ form.as_p }}<button>Speichern</button></form></section>
 {% if event.frequency != "none" %}<section class="panel"><h2>Serienvorkommen</h2>{% for o in occurrences %}<div class="item"><span>{{ o.occurrence_date }}</span><form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ event.revision }}"><input type="hidden" name="action" value="cancel"><input type="hidden" name="occurrence_date" value="{{ o.occurrence_date }}"><button>Dieses Vorkommen auslassen</button></form></div>{% empty %}<p>Alle Vorkommen ausgelassen.</p>{% endfor %}</section>{% endif %}

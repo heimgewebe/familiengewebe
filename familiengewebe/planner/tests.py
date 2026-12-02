@@ -225,6 +225,28 @@ class HouseholdTests(TestCase):
         self.assertEqual(self.client.get(path+"?from=2027-03-20&days=1").json()["events"]["items"],[])
         self.assertEqual(self.client.get(path+"?days=999").status_code,400)
 
+    def test_post_preserves_selected_calendar_view(self):
+        query = "?view=month&from=2027-01-01"
+        response = self.client.post(self.add("event")+query, self.event_data(
+            start="2027-01-02", end="2027-01-02"))
+        self.assertEqual(response.status_code,302)
+        self.assertEqual(response.url, self.home+query)
+        self.assertContains(self.client.get(response.url), "Timed marker")
+        invalid = self.client.post(self.add("event")+query, self.event_data(
+            start="2027-01-02", end="2027-01-02", end_time="09:00"))
+        self.assertEqual(invalid.status_code,400)
+        self.assertEqual(invalid.context["start"],date(2027,1,1))
+        self.assertEqual(invalid.context["mode"],"month")
+        task = Task.objects.create(owner=self.ma,title="Task")
+        response = self.client.post(self.mark("task",task)+query,{"revision":1,"done":"true"})
+        self.assertEqual(response.url,self.home+query)
+        detail = reverse("event_detail",args=[self.h.pk,Event.objects.get().pk])
+        response = self.client.post(detail+query,{"action":"remove","revision":1,"confirm":"yes"})
+        self.assertEqual(response.url,self.home+query)
+        count = Event.objects.count()
+        self.assertEqual(self.client.post(self.add("event")+"?view=wrong",self.event_data()).status_code,400)
+        self.assertEqual(Event.objects.count(),count)
+
 
 @skipUnless(connection.vendor == "postgresql", "real concurrent PostgreSQL transaction test")
 class ConcurrentCompletionTests(TransactionTestCase):
