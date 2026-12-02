@@ -7,18 +7,39 @@ from email.utils import format_datetime
 from wsgiref.simple_server import make_server,WSGIRequestHandler
 sys.path.append(sys.argv[1]+"/lib/python3.13/site-packages")
 # Never open an existing or production database from this executable probe.
-if os.environ.get("FAMILIENGEWEBE_LOCAL_DEMO")!="1":
-    raise RuntimeError("local synthetic probe only")
-db=pathlib.Path(os.environ["FAMILIENGEWEBE_PLANNER_DB"])
-if db.exists() or not db.is_absolute() or db.parent.stat().st_mode & 0o077:
-    raise RuntimeError("fresh private database required")
+pg_probe = os.environ.get("FAMILIENGEWEBE_CALDAV_PROBE_PG") == "1"
+if pg_probe:
+    socket_dir = pathlib.Path(os.environ["PGHOST"])
+    if (os.environ.get("PGDATABASE") != "family_caldav_probe"
+            or not socket_dir.is_absolute() or socket_dir.name != "socket"
+            or not socket_dir.parent.name.startswith("familiengewebe-pg-")
+            or socket_dir.parent.stat().st_mode & 0o077
+            or os.environ.get("FAMILIENGEWEBE_LOCAL_DEMO") == "1"):
+        raise RuntimeError("fresh private PostgreSQL probe cluster required")
+else:
+    if os.environ.get("FAMILIENGEWEBE_LOCAL_DEMO")!="1":
+        raise RuntimeError("local synthetic probe only")
+    db=pathlib.Path(os.environ["FAMILIENGEWEBE_PLANNER_DB"])
+    if db.exists() or not db.is_absolute() or db.parent.stat().st_mode & 0o077:
+        raise RuntimeError("fresh private database required")
 os.environ["DJANGO_SETTINGS_MODULE"]="familiengewebe.planner.settings"
 import django
 django.setup()
+from django.db import connection
+if pg_probe:
+    if connection.vendor != "postgresql":
+        raise RuntimeError("expected PostgreSQL")
+    with connection.cursor() as cursor:
+        cursor.execute("SHOW listen_addresses")
+        assert cursor.fetchone()[0] == ""
+        cursor.execute("SHOW data_directory")
+        assert pathlib.Path(cursor.fetchone()[0]).resolve() == (socket_dir.parent/"data").resolve()
+    assert not connection.introspection.table_names(), "nonempty database"
 from django.core.management import call_command
 from django.contrib.auth import get_user_model
 from django.db import transaction,connections
-from familiengewebe.planner.models import Household,Membership,Event
+from familiengewebe.planner.models import Household,Membership,Event,CalendarDevice
+from familiengewebe.planner.calendar_devices import issue_device, authenticate_device, device_membership, revoke_device
 from familiengewebe.planner.calendar_core import expand
 from familiengewebe.planner.ical_export import serialize_calendar
 from icalendar import Calendar
@@ -43,21 +64,21 @@ with tempfile.TemporaryDirectory(prefix="family-dav-module-") as directory:
     common=Event.objects.create(owner=ma,title="Shared synthetic appointment",visibility="shared",start=d,end=d+datetime.timedelta(days=1))
     private=Event.objects.create(owner=ma,title="Never expose synthetic private",visibility="private",start=d,end=d+datetime.timedelta(days=1))
     other=Event.objects.create(owner=mc,title="Other household synthetic",visibility="shared",start=d,end=d+datetime.timedelta(days=1))
-    # Synthetic process-local credential store only; not a production credential implementation.
-    principals={}
+    # Synthetic enrollment, real persisted credential digests.
     credentials={}
+    logins=[]
     for m in (ma,mb,mc):
-        login=f"device-{m.pk}"
-        secret=secrets.token_urlsafe(32)
-        principals[login]=m.pk
+        login,secret=issue_device(m.user,m.pk,"Synthetic test device")
+        logins.append(login)
         credentials[login]=secret
+        assert CalendarDevice.objects.get(pk=login[7:]).secret_digest!=secret
+    sibling, sibling_secret=issue_device(a,ma.pk,"Synthetic second device")
+    credentials[sibling]=sibling_secret
     def member(login):
-        pk=principals.get(login)
-        return Membership.objects.filter(pk=pk,active=True,user__is_active=True).first() if pk is not None else None
+        return device_membership(login)
     class Auth(auth.BaseAuth):
         def _login(self,login,password):
-            expected=credentials.get(login)
-            return login if expected and hmac.compare_digest(password,expected) and member(login) else ""
+            return login if authenticate_device(login,password) is not None else ""
     class Rights(rights.BaseRights):
         def authorization(self,user,user_groups,path):
             if not member(user): return ""
@@ -117,7 +138,11 @@ with tempfile.TemporaryDirectory(prefix="family-dav-module-") as directory:
     class Storage(storage.BaseStorage):
         @contextmanager
         def acquire_lock(self,mode,user="",*args,**kwargs):
+            outer = not connection.in_atomic_block
             with transaction.atomic():
+                if outer and connection.vendor == "postgresql":
+                    with connection.cursor() as cursor:
+                        cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 yield
         def discover(self,path,depth="0",child_context_manager=None,user_groups=None):
             p=path.strip("/")
@@ -147,6 +172,32 @@ with tempfile.TemporaryDirectory(prefix="family-dav-module-") as directory:
             raise PermissionError("read only")
         def move(self,*args,**kwargs): raise PermissionError("read only")
         def verify(self): return True
+    if pg_probe:
+        # Force a committed writer between two reads in one storage transaction.
+        # The next transaction must observe the update; the first must not.
+        errors=[]
+        def update_from_other_connection():
+            try:
+                Event.objects.filter(pk=common.pk).update(title="Concurrent synthetic change")
+            except Exception as exc:
+                errors.append(type(exc).__name__)
+            finally:
+                connections.close_all()
+        snapshot_storage=Storage(config.load())
+        with snapshot_storage.acquire_lock("r"):
+            with connection.cursor() as cursor:
+                cursor.execute("SHOW transaction_isolation")
+                assert cursor.fetchone()[0]=="repeatable read"
+                cursor.execute("SHOW transaction_read_only")
+                assert cursor.fetchone()[0]=="on"
+            before=Event.objects.get(pk=common.pk).title
+            worker=threading.Thread(target=update_from_other_connection,daemon=True)
+            worker.start();worker.join(10)
+            assert not worker.is_alive() and not errors
+            assert Event.objects.get(pk=common.pk).title==before
+        assert Event.objects.get(pk=common.pk).title=="Concurrent synthetic change"
+        Event.objects.filter(pk=common.pk).update(title=before)
+        print("PASS real PostgreSQL read-only repeatable snapshot across committed concurrent update",flush=True)
     module=types.ModuleType("family_probe_backend")
     module.Auth=Auth;module.Rights=Rights;module.Storage=Storage
     sys.modules[module.__name__]=module
@@ -175,7 +226,7 @@ with tempfile.TemporaryDirectory(prefix="family-dav-module-") as directory:
             except urllib.error.HTTPError as ex: response=ex
             with response:
                 return response.status,response.headers,response.read(1048576)
-        la,lb,lc=(f"device-{m.pk}" for m in (ma,mb,mc))
+        la,lb,lc=logins
         p=f"/{la}/shared/"
         propfind='<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><D:current-user-principal/><D:resourcetype/><C:calendar-home-set/><D:getetag/></D:prop></D:propfind>'
         query='<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><D:getetag/><C:calendar-data/></D:prop><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/></C:comp-filter></C:filter></C:calendar-query>'
@@ -273,9 +324,14 @@ with tempfile.TemporaryDirectory(prefix="family-dav-module-") as directory:
             s,h,x=request("GET",href,la);assert s==404
             mb.active=False;mb.save(update_fields=["active"])
             s,h,x=request("REPORT",f"/{lb}/shared/",lb,query,{"Depth":"1"});assert s in (401,403,404)
-            old=credentials.pop(la)
+            old=credentials[la]
+            revoke_device(a,la)
             s,h,x=request("GET",p,la,secret=old);assert s in (401,403,404)
-            print("PASS real Radicale DAV discovery/query/multiget/get, stable and changed ETags, live DB update/removal, private/other household isolation, writes denied, membership and synthetic credential revocation",flush=True)
+            s,h,x=request("REPORT",f"/{sibling}/shared/",sibling,query,{"Depth":"1"});assert s==207 and b"Unchanged synthetic anchor" in x
+            a.is_active=False;a.save(update_fields=["is_active"])
+            s,h,x=request("GET",f"/{sibling}/shared/",sibling);assert s in (401,403,404)
+            print("PASS database-backed device revocation, unaffected sibling and inactive user denial",flush=True)
+            print("PASS real Radicale DAV discovery/query/multiget/get, stable and changed ETags, live DB update/removal, private/other household isolation, writes denied, membership and persisted credential revocation",flush=True)
         finally:
             server.shutdown();t.join(5)
     connections.close_all()

@@ -111,3 +111,15 @@ class CreationReceipt(models.Model):
             models.CheckConstraint(condition=Q(kind__in=["event", "task", "shopping"]),
                                    name="valid_create_kind"),
         ]
+
+
+class CalendarDevice(models.Model):
+    """One revocable, shared-read-only capability for exactly one membership."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    member = models.ForeignKey(Membership, on_delete=models.PROTECT)
+    label = models.CharField(max_length=100)
+    secret_digest = models.CharField(max_length=64, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    revoked_at = models.DateTimeField(null=True, editable=False)
+
+    # Scope is deliberately fixed by the service: never private or write.
