@@ -77,7 +77,11 @@ LOGIN_URL = "login"
 LOGIN_REDIRECT_URL = "home"
 LOGOUT_REDIRECT_URL = "login"
 STATIC_URL = "/static/"
-STATIC_ROOT = os.environ.get("FAMILIENGEWEBE_STATIC_ROOT", "/tmp/familiengewebe-static")
+STATIC_ROOT = os.environ.get("FAMILIENGEWEBE_STATIC_ROOT")
+if not LOCAL and (not STATIC_ROOT or not Path(STATIC_ROOT).is_absolute()):
+    raise ImproperlyConfigured("Explicit absolute deployment static root required")
+if LOCAL and not STATIC_ROOT:
+    STATIC_ROOT = "/tmp/familiengewebe-static"
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SAMESITE = "Lax"

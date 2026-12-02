@@ -37,7 +37,7 @@ class EventForm(EntryForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        if not self.instance._state.adding:
+        if not self.instance._state.adding and not self.is_bound:
             if self.instance.start_at is not None:
                 zone = event_zone(self.instance.zone)
                 self.initial["start_time"] = self.instance.start_at.astimezone(zone).time()

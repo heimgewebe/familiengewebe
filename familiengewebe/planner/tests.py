@@ -99,6 +99,76 @@ class HouseholdTests(TestCase):
             "start":"2027-01-03","end":"2027-01-03"}).status_code, 400)
         self.assertEqual(self.client.get(self.home+"?from=bad").status_code, 400)
 
+    def test_invalid_stored_series_isolated_and_owner_can_remove(self):
+        from datetime import datetime, timezone
+        from icalendar import Calendar
+        # The first occurrence is valid; the second falls in the Berlin DST gap.
+        broken = Event.objects.create(owner=self.ma, title="Broken shared",
+            start=date(2027,3,21), end=date(2027,3,21), frequency="weekly", repeat_count=2,
+            start_at=datetime(2027,3,21,1,30,tzinfo=timezone.utc),
+            end_at=datetime(2027,3,21,2,30,tzinfo=timezone.utc), zone="Europe/Berlin")
+        private = Event.objects.create(owner=self.ma, title="Hidden broken", visibility="private",
+            start=date(2027,3,21), end=date(2027,3,21),
+            start_at=datetime(2027,3,21,1,30,tzinfo=timezone.utc),
+            end_at=datetime(2027,3,21,2,30,tzinfo=timezone.utc), zone="Europe/Berlin")
+        Event.objects.filter(pk=private.pk).update(zone="Invalid/Zone")
+        Event.objects.create(owner=self.ma, title="Healthy", start=date(2027,3,22), end=date(2027,3,23))
+        window = "?from=2027-03-21"
+        snapshot = reverse("snapshot", args=[self.h.pk])+window
+        export = reverse("calendar_export", args=[self.h.pk])+window
+        detail = reverse("event_detail", args=[self.h.pk,broken.pk])+window
+        private_detail = reverse("event_detail", args=[self.h.pk,private.pk])+window
+        page = self.client.get(self.home+window)
+        self.assertContains(page,"2 ungültige Termine")
+        self.assertContains(page,"Healthy")
+        self.assertContains(page,"Broken shared korrigieren oder entfernen")
+        self.assertContains(page,"Hidden broken korrigieren oder entfernen")
+        self.client.force_login(self.b)
+        page = self.client.get(self.home+window)
+        self.assertContains(page,"1 ungültige Termine")
+        self.assertContains(page,"Healthy")
+        self.assertNotContains(page,"Hidden broken")
+        self.assertNotContains(page,"Broken shared")
+        self.assertEqual(self.client.get(detail).status_code,404)
+        self.assertEqual(self.client.get(private_detail).status_code,404)
+        events = self.client.get(snapshot).json()["events"]
+        self.assertEqual([x["title"] for x in events["items"]],["Healthy"])
+        self.assertEqual(events["invalid_count"],1)
+        self.assertTrue(events["truncated"])
+        self.assertEqual(self.client.get(export).status_code,409)
+        self.client.force_login(self.a)
+        self.assertContains(self.client.get(detail),"Dieser Termin ist ungültig")
+        self.assertContains(self.client.get(private_detail),"Entfernen")
+        self.assertEqual(self.client.post(detail,{"action":"cancel","revision":1,
+            "occurrence_date":"2027-03-21"}).status_code,400)
+        self.assertEqual(self.client.post(detail,{"action":"remove","revision":1,"confirm":"yes"}).status_code,302)
+        response = self.client.get(export)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual([str(e["SUMMARY"]) for e in Calendar.from_ical(response.content).walk("VEVENT")],["Healthy"])
+        self.assertEqual(self.client.get(export+"&scope=visible").status_code,409)
+        self.assertEqual(self.client.post(private_detail,{"action":"remove","revision":1,"confirm":"yes"}).status_code,302)
+        self.assertEqual(self.client.get(export+"&scope=visible").status_code,200)
+        self.assertEqual(self.client.get(snapshot).json()["events"]["invalid_count"],0)
+
+    def test_production_static_root_must_be_explicit_and_absolute(self):
+        import runpy
+        from pathlib import Path
+        from unittest.mock import patch
+        from django.core.exceptions import ImproperlyConfigured
+        settings_path = Path(__file__).with_name("settings.py")
+        env = {"FAMILIENGEWEBE_SECRET_KEY":"synthetic-"+"x"*60,
+               "FAMILIENGEWEBE_HOSTS":"testserver","PGDATABASE":"synthetic",
+               "PGUSER":"synthetic","PGHOST":"/nonexistent-synthetic-socket"}
+        for value in (None,"relative/static"):
+            config = dict(env)
+            if value is not None:
+                config["FAMILIENGEWEBE_STATIC_ROOT"] = value
+            with self.subTest(value=value), patch.dict("os.environ",config,clear=True):
+                with self.assertRaisesRegex(ImproperlyConfigured,"static root"):
+                    runpy.run_path(str(settings_path))
+        with patch.dict("os.environ",{**env,"FAMILIENGEWEBE_STATIC_ROOT":"/srv/family/static"},clear=True):
+            self.assertEqual(runpy.run_path(str(settings_path))["STATIC_ROOT"],"/srv/family/static")
+
     def test_auth_csrf_and_no_actor_override(self):
         anon = PlannerClient()
         self.assertEqual(anon.get(self.snap).status_code,302)

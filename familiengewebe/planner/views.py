@@ -63,7 +63,8 @@ def _forms(start):
 
 
 def _context(member, start, end, forms=None, mode="week"):
-    events = list(calendar(member, start, end)[:201])
+    invalid = []
+    events = calendar(member, start, end, invalid_events=invalid)[:201]
     days = [(start + timedelta(days=i), [e for e in events[:200]
              if e.start <= start + timedelta(days=i) < e.end]) for i in range((end-start).days)]
     # Only visible timed intervals; overlaps are hints, not person conflicts.
@@ -83,6 +84,8 @@ def _context(member, start, end, forms=None, mode="week"):
             "nav_query": _navigation(start, mode), "overlaps": overlaps, "month_padding": range(start.weekday()) if mode == "month" else [],
             "tasks": tasks[:200], "shopping": shopping[:200],
             "truncated": max(len(events), len(tasks), len(shopping)) > 200,
+            "invalid_event_count": len(invalid),
+            "repairable_events": [e for e in invalid if e.owner_id == member.pk],
             "forms": forms or _forms(start)}
 
 
@@ -165,11 +168,15 @@ def snapshot(request, household_id):
     member = membership(request.user, household_id)
     try:
         start, end = _window(request, snapshot=True)
-        events = calendar(member, start, end, shared_only=True)
+        invalid = []
+        events = calendar(member, start, end, shared_only=True, invalid_events=invalid)
     except (ValueError, OverflowError):
         return JsonResponse({"error": "invalid_range"}, status=400)
+    projected = _project(events, ("id", "event_id", "title", "start", "end", "start_at", "end_at", "zone", "all_day", "occurrence_date", "revision"))
+    projected["invalid_count"] = len(invalid)
+    projected["truncated"] = projected["truncated"] or bool(invalid)
     return JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin",
-        "events": _project(events, ("id", "event_id", "title", "start", "end", "start_at", "end_at", "zone", "all_day", "occurrence_date", "revision")),
+        "events": projected,
         "tasks": _project(visible(Task, member, shared_only=True).filter(done=False), ("id", "title", "due", "revision")),
         "shopping": _project(visible(ShoppingItem, member, shared_only=True).filter(done=False), ("id", "title", "quantity", "revision"))})
 
@@ -184,13 +191,19 @@ def event_detail(request, household_id, item_id):
     nav = _navigation(start, mode)
     row = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
     if request.method == "GET":
+        invalid = False
         try:
             form = EventForm(instance=row)
+        except (ValueError, OverflowError):
+            form = None
+            invalid = True
+        try:
             occurrences = list(expand(row))
         except (ValueError, OverflowError):
-            return HttpResponse("Ungültiger Termin", status=400)
+            occurrences = []
+            invalid = True
         return render(request, "planner/event.html", {"household": member.household, "event": row, "nav_query": nav,
-                      "form": form, "occurrences": occurrences})
+                      "form": form, "occurrences": occurrences, "invalid_event": invalid})
     if request.method != "POST":
         return HttpResponseNotAllowed(["GET", "POST"])
     try:
@@ -208,7 +221,11 @@ def event_detail(request, household_id, item_id):
         changes = {"removed": True}
     elif action == "cancel":
         day = request.POST.get("occurrence_date")
-        if row.frequency == "none" or day not in {o.occurrence_date for o in expand(row)}:
+        try:
+            valid_day = row.frequency != "none" and day in {o.occurrence_date for o in expand(row)}
+        except (ValueError, OverflowError):
+            return HttpResponse("Ungültiger Termin", status=400)
+        if not valid_day:
             return HttpResponse("Ungültiges Serienvorkommen", status=400)
         changes = {"cancelled_dates": sorted(set(row.cancelled_dates) | {day})}
     elif action == "restore":
@@ -221,12 +238,15 @@ def event_detail(request, household_id, item_id):
         if not form.is_valid():
             # ModelForm mutates its instance; render occurrence list from persisted row.
             persisted = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
+            invalid = False
             try:
                 occurrences = list(expand(persisted))
             except (ValueError, OverflowError):
-                return HttpResponse("Ungültiger Termin", status=400)
+                occurrences = []
+                invalid = True
             return render(request, "planner/event.html", {"household": member.household,
-                "event": persisted, "nav_query": nav, "form": form, "occurrences": occurrences}, status=400)
+                "event": persisted, "nav_query": nav, "form": form, "occurrences": occurrences,
+                "invalid_event": invalid}, status=400)
         fields = ("title", "visibility", "start", "end", "start_at", "end_at",
                   "zone", "frequency", "repeat_count", "cancelled_dates")
         changes = {key: getattr(form.instance, key) for key in fields}
@@ -255,7 +275,12 @@ def calendar_export(request, household_id):
         if scope not in ("shared", "visible"):
             raise ValueError("Invalid scope")
         end = start + timedelta(days=int(days))
-        payload = serialize_calendar(calendar(member, start, end, shared_only=scope == "shared"))
+        invalid = []
+        events = calendar(member, start, end, shared_only=scope == "shared", invalid_events=invalid)
+        if invalid:
+            return HttpResponse("Kalenderexport unvollständig: ungültige Termine bitte zuerst korrigieren oder entfernen.",
+                                status=409)
+        payload = serialize_calendar(events)
     except (ValueError, OverflowError):
         return HttpResponse("Kalenderexport nicht möglich: Zeitraum oder Umfang ungültig.", status=400)
     response = HttpResponse(payload, content_type="text/calendar; charset=utf-8")

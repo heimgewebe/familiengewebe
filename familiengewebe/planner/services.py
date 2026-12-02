@@ -29,7 +29,7 @@ def visible(model, member, *, shared_only=False):
     return rows.filter(allowed)
 
 
-def calendar(member, start, end, *, shared_only=False):
+def calendar(member, start, end, *, shared_only=False, invalid_events=None):
     # Local dates in foreign zones may differ from the display date by two days.
     candidates = visible(Event, member, shared_only=shared_only).filter(
         removed=False, start__lt=end + timedelta(days=2),
@@ -37,7 +37,17 @@ def calendar(member, start, end, *, shared_only=False):
     rows = list(candidates[:MAX_CANDIDATES + 1])
     if len(rows) > MAX_CANDIDATES:
         raise ValueError("Zu viele Kalenderreihen für diese Abfrage.")
-    occurrences = [o for event in rows for o in expand(event, start, end)]
+    occurrences = []
+    for event in rows:
+        try:
+            # Expansion is a generator: do not expose a partial invalid series.
+            expanded = list(expand(event, start, end))
+        except (ValueError, OverflowError):
+            if invalid_events is None:
+                raise
+            invalid_events.append(event)
+            continue
+        occurrences.extend(expanded)
     return sorted(occurrences, key=lambda o: (o.start, not o.all_day,
                     o.start_at.isoformat() if o.start_at else "", o.id))
 
