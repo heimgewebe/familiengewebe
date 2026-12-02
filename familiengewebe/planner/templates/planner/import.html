@@ -1,0 +1,21 @@
+{% extends "planner/base.html" %}{% block content %}
+<p class="eyebrow">{{ household.name }}</p><h1>Kalender importieren</h1>
+<p><a href="{% url 'dashboard' household.id %}">Zur Familienübersicht</a></p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if success %}<p role="status">Import abgeschlossen. Bereits übernommene Termine wurden nicht dupliziert oder überschrieben.</p>{% endif %}
+{% if token %}
+<section class="panel"><h2>Vorschau: {{ items|length }} Termine</h2>
+<p>Sichtbarkeit: {% if visibility == "shared" %}<strong>Gemeinsam – alle Haushaltsmitglieder können diese Termine sehen.</strong>{% else %}Privat – nur für dich.{% endif %}</p>
+<ul>{% for item in items %}<li>{{ item.title }} – {{ item.start }} {{ item.start_time }} bis {{ item.end }} {{ item.end_time }} {% if item.zone %}({{ item.zone }}){% else %}(Ganztag, Ende exklusiv){% endif %}</li>{% endfor %}</ul>
+<p>Eine wiederholt importierte UID mit gleichem Inhalt erzeugt keinen weiteren Termin. Bei abweichendem Inhalt wird der gesamte Import abgelehnt. Keine laufende Synchronisation.</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="confirm"><input type="hidden" name="token" value="{{ token }}"><button>Diese Termine übernehmen</button></form>
+<p><a href="{% url 'calendar_import' household.id %}">Abbrechen</a></p></section>
+{% else %}
+<section class="panel"><h2>ICS-Datei auswählen</h2>
+<p>Bis zu 64 KiB und 100 Einzeltermine. Serien, eigene Zeitzonendefinitionen, Zusatzfelder und Alarme werden noch nicht übernommen. Leere Orts-/Beschreibungsfelder und Standardwerte für bestätigte, belegende Termine sind zulässig. Als privat gekennzeichnete Termine können nur privat importiert werden; andere unterstützte Klassifizierungen werden nicht separat gespeichert. Kalendername, Zeitzonenhinweise und externe Revisionsnummern werden nicht gespeichert; Uhrzeiten benötigen weiterhin eine eindeutige eigene Zeitzone.</p>
+<p>Duplikate werden je Mitglied und Quell-UID erkannt. Importiere gemeinsame Kalender nicht separat durch mehrere Mitglieder.</p>
+<form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="action" value="preview">
+<p><label for="calendar">Kalenderdatei</label> <input id="calendar" type="file" name="calendar" accept=".ics,text/calendar" required></p>
+<p><label><input type="radio" name="visibility" value="private" checked> Privat</label> <label><input type="radio" name="visibility" value="shared"> Gemeinsam</label></p>
+<button>Vorschau anzeigen</button></form></section>
+{% endif %}{% endblock %}

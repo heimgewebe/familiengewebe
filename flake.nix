@@ -4,7 +4,20 @@
   outputs = { self, nixpkgs }: {
     devShells.x86_64-linux.default = let
       pkgs = import nixpkgs { system = "x86_64-linux"; };
-      python = pkgs.python313.withPackages (ps: [ ps.django ps.psycopg ps.python-dateutil ps.icalendar ]);
-    in pkgs.mkShell { packages = [ python ]; };
+      python = pkgs.python313.withPackages (ps: [
+        ps.django ps.psycopg ps.python-dateutil
+        (ps.buildPythonPackage {
+          pname = "icalendar";
+          version = "7.3.2";
+          format = "wheel";
+          src = pkgs.fetchurl {
+            url = "https://files.pythonhosted.org/packages/a5/f9/ececbb7618626dd6f70603d2b8d6faa39d7c81631b434fa242288ede4719/icalendar-7.3.2-py3-none-any.whl";
+            sha256 = "f95ce4ff8f41d8ad9ca253a676ef40c672abd3774458d197c215055a0d805cc4";
+          };
+          dependencies = [ ps.python-dateutil ps.tzdata ];
+          pythonImportsCheck = [ "icalendar" ];
+        })
+      ]);
+    in pkgs.mkShell { packages = [ python pkgs.postgresql_17 ]; };
   };
 }

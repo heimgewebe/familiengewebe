@@ -1,3 +1,5 @@
 Django==5.2.17
 python-dateutil==2.9.0.post0
-icalendar==6.3.2
+icalendar==7.3.2
+tzdata==2026.2
+typing-extensions==4.16.0; python_version < '3.13'
