@@ -29,3 +29,25 @@ jobs:
           python manage.py makemigrations --check --dry-run
           python manage.py test familiengewebe.planner
           python -m tests.planner_http_probe
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.13'
+      - run: python -m pip install -r requirements-test.txt 'psycopg[binary]==3.3.4'
+      - name: Locate runner PostgreSQL tools
+        run: |
+          bindir="$(pg_config --bindir 2>/dev/null || true)"
+          if [ ! -x "$bindir/initdb" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql
+            bindir="$(pg_config --bindir)"
+          fi
+          test -x "$bindir/initdb"
+          printf '%s\n' "$bindir" >> "$GITHUB_PATH"
+      - run: python -m tests.planner_postgres_probe

@@ -57,3 +57,23 @@ Infrastruktur abnehmen. Offene Kalenderstandards und etablierte Bibliotheken
 statt eigene Protokolle oder Kryptografie. Native Widgets bleiben zusätzliche
 Plattformzugänge; iPadOS-Signierung und Aktualisierungsplanung sind
 betriebssystembedingt nicht vollständig selbst kontrollierbar.
+
+
+## PostgreSQL-Abnahme
+
+Die tatsächliche PostgreSQL-17.11-Probe läuft auf einem frisch erzeugten
+Unix-Socket-Cluster ohne TCP-Listener. Sie prüft Migrationen, Rechte,
+HTTPS-/Cookie-Konfiguration, parallele revisionsgebundene Änderungen und
+Dump/Restore in eine zweite Datenbank. Die erste Probe zeigte eine verlorene
+Änderung: Ein JOIN-basiertes ORM-UPDATE konnte die Revisionsprüfung in einer
+PK-Unterabfrage auswerten. Das äußere UPDATE prüft nun die Revision selbst.
+Der Regressionstest hält die erste Transaktion offen, beobachtet die
+wartende zweite Transaktion und prüft nach Commit die Abweisung des
+veralteten Schreibens. Der Cluster wird vollständig entfernt. Kein
+Nachweis produktiver TLS-Terminierung, externer verschlüsselter Recovery
+oder realer Benutzeranmeldung.
+
+Reproduktion (Linux, gepinnte Nix-Umgebung; kein vorhandener PG-Dienst):
+```sh
+nix shell github:NixOS/nixpkgs/fa1373130d5a21c040a47c5dbe1913d59ed91808#postgresql_17   --command nix develop --command python -m tests.planner_postgres_probe
+```

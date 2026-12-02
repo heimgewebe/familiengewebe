@@ -39,7 +39,11 @@ def completion(member, model, item_id, revision, done):
     if model not in (Task, ShoppingItem) or type(done) is not bool or revision < 1:
         raise ValueError("Invalid completion")
     rows = visible(model, member).filter(id=item_id)
-    if rows.filter(revision=revision).update(done=done, revision=F("revision") + 1):
+    # Keep revision on the outer UPDATE target. A joined Django update can
+    # place it inside a snapshot-based PK subquery; PostgreSQL may then
+    # update a row after a concurrent commit without rechecking the version.
+    target = model.objects.filter(pk=item_id, revision=revision, pk__in=rows.values("pk"))
+    if target.update(done=done, revision=F("revision") + 1):
         return True
     if not rows.exists():
         raise Http404

@@ -1,11 +1,30 @@
 from datetime import date
 from django.contrib.auth import get_user_model
-from django.test import TestCase, Client
+from django.test import TestCase, Client, TransactionTestCase
+from django.conf import settings
+from django.db import connection, connections, transaction
+from threading import Thread
+from queue import Queue
+from time import monotonic, sleep
+from unittest import skipUnless
 from django.urls import reverse
 from .models import Household, Membership, Event, Task, ShoppingItem
 
 
+class PlannerClient(Client):
+    def get(self, *args, **kwargs):
+        kwargs.setdefault("secure", settings.SECURE_SSL_REDIRECT)
+        return super().get(*args, **kwargs)
+
+    def post(self, *args, **kwargs):
+        kwargs.setdefault("secure", settings.SECURE_SSL_REDIRECT)
+        if settings.SECURE_SSL_REDIRECT:
+            kwargs.setdefault("HTTP_REFERER", "https://testserver/")
+        return super().post(*args, **kwargs)
+
+
 class HouseholdTests(TestCase):
+    client_class = PlannerClient
     def setUp(self):
         User = get_user_model()
         self.a, self.b, self.c = [User.objects.create_user(username=n) for n in ("a", "b", "c")]
@@ -77,9 +96,9 @@ class HouseholdTests(TestCase):
         self.assertEqual(self.client.get(self.home+"?from=bad").status_code, 400)
 
     def test_auth_csrf_and_no_actor_override(self):
-        anon = Client()
+        anon = PlannerClient()
         self.assertEqual(anon.get(self.snap).status_code,302)
-        secure = Client(enforce_csrf_checks=True)
+        secure = PlannerClient(enforce_csrf_checks=True)
         secure.force_login(self.a)
         data = {"title":"Not allowed", "visibility":"shared","owner":self.mc.pk}
         self.assertEqual(secure.post(self.add("task"),data).status_code,403)
@@ -88,3 +107,68 @@ class HouseholdTests(TestCase):
         self.assertEqual(secure.post(self.add("task"),data).status_code,302)
         self.assertEqual(Task.objects.get().owner,self.ma)
         self.assertEqual(self.client.get(self.add("task")).status_code,405)
+
+    def test_https_transport_policy(self):
+        if settings.SECURE_SSL_REDIRECT:
+            raw = Client()
+            self.assertEqual(raw.get("/login/").status_code, 301)
+            self.assertEqual(raw.get("/login/", secure=True).status_code, 200)
+            self.assertTrue(raw.cookies["csrftoken"]["secure"])
+            self.assertTrue(settings.SESSION_COOKIE_SECURE)
+        else:
+            self.assertFalse(settings.SESSION_COOKIE_SECURE)
+
+
+@skipUnless(connection.vendor == "postgresql", "real concurrent PostgreSQL transaction test")
+class ConcurrentCompletionTests(TransactionTestCase):
+    def test_only_one_same_revision_write_wins(self):
+        from .services import completion
+        h = Household.objects.create(name="Race probe")
+        user = get_user_model().objects.create_user(username="race-probe")
+        member = Membership.objects.create(user=user, household=h)
+        item = Task.objects.create(owner=member, title="Race task")
+        ready = Queue()
+        results = []
+        errors = []
+
+        def worker():
+            try:
+                current = Membership.objects.get(pk=member.pk)
+                with connection.cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    ready.put(cursor.fetchone()[0])
+                results.append(completion(current, Task, item.pk, 1, False))
+            except Exception as error:
+                errors.append(error)
+            finally:
+                connections.close_all()
+
+        thread = Thread(target=worker, daemon=True)
+        try:
+            with transaction.atomic():
+                # Uncommitted revision 2: the second transaction sees the old
+                # committed revision, but must wait for this row lock.
+                self.assertTrue(completion(member, Task, item.pk, 1, True))
+                thread.start()
+                pid = ready.get(timeout=5)
+                deadline = monotonic() + 5
+                blocked = False
+                while monotonic() < deadline:
+                    with connection.cursor() as cursor:
+                        cursor.execute("SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))", [pid])
+                        blocked = cursor.fetchone()[0]
+                    if blocked:
+                        break
+                    sleep(.02)
+                self.assertTrue(blocked, "second UPDATE never waited on first transaction")
+            # The first transaction has now committed; the outer revision
+            # predicate must be rechecked before the waiting update can write.
+        finally:
+            if thread.ident is not None:
+                thread.join(10)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(results, [False])
+        item.refresh_from_db()
+        self.assertTrue(item.done)
+        self.assertEqual(item.revision, 2)
