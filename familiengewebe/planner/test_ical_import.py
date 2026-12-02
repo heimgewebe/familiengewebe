@@ -100,12 +100,36 @@ class CalendarImportTests(TestCase):
         self.assertEqual(self.confirm(preview.context["token"]).status_code, 200)
         self.assertEqual(Event.objects.count(), 1)
 
+    def test_neutral_export_fields_preserve_event_semantics(self):
+        raw = ics(entry(dates=["DTSTART:20270102T100000Z", "DTEND:20270102T110000Z"],
+                        extra="STATUS:CONFIRMED\r\nTRANSP:OPAQUE\r\nLOCATION:\r\nDESCRIPTION:"))
+        raw = raw.replace(b"BEGIN:VEVENT", b"METHOD:PUBLISH\r\nX-WR-CALNAME:Test\r\nX-WR-TIMEZONE:Europe/Berlin\r\nBEGIN:VEVENT")
+        response = self.preview(raw)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["items"][0]["zone"], "UTC")
+        self.assertEqual(Event.objects.count(), 0)
+        self.assertEqual(self.confirm(response.context["token"]).status_code, 200)
+        row = Event.objects.get()
+        self.assertEqual(row.title, "Familientermin")
+        self.assertEqual(row.visibility, "private")
+        self.assertEqual(row.start_at.isoformat(), "2027-01-02T10:00:00+00:00")
+        self.assertEqual(row.end_at.isoformat(), "2027-01-02T11:00:00+00:00")
+        self.assertEqual(CreationReceipt.objects.count(), 1)
+
     def test_malformed_or_unsupported_rejected_without_writes(self):
         cases = [
             b"x" * (MAX_FILE + 1), b"BEGIN:VCALENDAR\r\n", b"\xff",
             ics(entry(extra="RRULE:FREQ=DAILY;COUNT=999999999")),
             ics(entry(extra="BEGIN:VALARM\r\nREPEAT:999999999\r\nEND:VALARM")),
             ics(entry(extra="DESCRIPTION:Not representable")),
+            ics(entry(extra="LOCATION:Not representable")),
+            ics(entry(extra="STATUS:CANCELLED")),
+            ics(entry(extra="STATUS:TENTATIVE")),
+            ics(entry(extra="TRANSP:TRANSPARENT")),
+            ics(entry()).replace(b"BEGIN:VEVENT", b"METHOD:REQUEST\r\nBEGIN:VEVENT"),
+            ics(entry()).replace(b"BEGIN:VEVENT", b"METHOD:CANCEL\r\nBEGIN:VEVENT"),
+            ics(entry(dates=["DTSTART:20270102T143000", "DTEND:20270102T153000"])).replace(
+                b"BEGIN:VEVENT", b"X-WR-TIMEZONE:Europe/Berlin\r\nBEGIN:VEVENT"),
             ics(entry(extra="ATTACH:https://example.invalid/never-fetch")),
             ics(entry(extra="SUMMARY:duplicate")),
             ics(entry(), entry()),

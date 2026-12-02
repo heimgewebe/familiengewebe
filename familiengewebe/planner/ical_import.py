@@ -18,9 +18,10 @@ MAX_EVENTS = 100
 MAX_REQUEST = 256 * 1024
 MAX_TOKEN = 180 * 1024
 NAMESPACE = UUID("a4862921-ecf2-4c1a-9690-6a83c1eaa921")
-CAL_FIELDS = {"VERSION", "PRODID", "CALSCALE"}
+CAL_FIELDS = {"VERSION", "PRODID", "CALSCALE", "METHOD", "X-WR-CALNAME", "X-WR-TIMEZONE"}
 EVENT_FIELDS = {"UID", "SUMMARY", "DTSTART", "DTEND", "DTSTAMP", "SEQUENCE",
-                "CLASS", "CREATED", "LAST-MODIFIED"}
+                "CLASS", "CREATED", "LAST-MODIFIED", "STATUS", "TRANSP",
+                "LOCATION", "DESCRIPTION"}
 OWN_UID = re.compile(r"([0-9a-f-]{36})(?::(\d{4}-\d{2}-\d{2}))?@familiengewebe\.invalid")
 
 
@@ -86,6 +87,17 @@ def _structure(raw):
         raise ValueError("Erwartet wird ein ICS-2.0-Kalender mit Terminen.")
     if cal.get("CALSCALE", ({}, "GREGORIAN"))[1].upper() != "GREGORIAN":
         raise ValueError("Nur gregorianischer Kalender unterstützt.")
+    # These explicit defaults carry no information beyond the current model.
+    # Calendar-name/timezone hints are not event timezone authority; floating
+    # times still fail in _time. Never import scheduling instructions.
+    if cal.get("METHOD", ({}, "PUBLISH"))[1].upper() != "PUBLISH":
+        raise ValueError("Keine Kalender-Einladungen oder Stornierungen importieren.")
+    for spec in events:
+        if (spec.get("STATUS", ({}, "CONFIRMED"))[1].upper() != "CONFIRMED"
+                or spec.get("TRANSP", ({}, "OPAQUE"))[1].upper() != "OPAQUE"
+                or spec.get("LOCATION", ({}, ""))[1] != ""
+                or spec.get("DESCRIPTION", ({}, ""))[1] != ""):
+            raise ValueError("Termin enthält nicht abbildbare Status-, Orts- oder Textangaben.")
     return events
 
 
