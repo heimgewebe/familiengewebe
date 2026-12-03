@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!requirements-test.txt
+!requirements-production.txt
+!manage.py
+!familiengewebe/
+!familiengewebe/**
+!deploy/
+!deploy/Caddyfile
+!deploy/gunicorn.conf.py
+**/__pycache__/
+**/*.pyc

@@ -1,9 +1,10 @@
 from django.urls import path
 from django.contrib.auth import views as auth
 from . import views, import_views
+from .login import PrivateLoginView
 
 urlpatterns = [
-    path("login/", auth.LoginView.as_view(template_name="planner/login.html"), name="login"),
+    path("login/", PrivateLoginView.as_view(template_name="planner/login.html"), name="login"),
     path("logout/", auth.LogoutView.as_view(), name="logout"),
     path("", views.home, name="home"),
     path("h/<uuid:household_id>/", views.dashboard, name="dashboard"),

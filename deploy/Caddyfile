@@ -1,0 +1,30 @@
+{
+    admin off
+    auto_https off
+    persist_config off
+}
+:8080 {
+    @family host {$FAMILIENGEWEBE_HOST}
+    handle @family {
+        header {
+            Strict-Transport-Security "max-age=31536000"
+            X-Content-Type-Options nosniff
+        }
+        handle_path /static/* {
+            root * /srv/static
+            file_server
+        }
+        handle {
+            reverse_proxy unix//run/familiengewebe/gunicorn.sock {
+                header_up -Forwarded
+                header_up -X-Forwarded-SSL
+                header_up -X-Forwarded-Protocol
+                header_up -X-Forwarded-Host
+                header_up X-Forwarded-Proto https
+            }
+        }
+    }
+    handle {
+        respond "Unrecognized host" 421
+    }
+}

@@ -1,0 +1,21 @@
+# syntax=docker/dockerfile:1
+FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DJANGO_SETTINGS_MODULE=familiengewebe.planner.settings
+WORKDIR /app
+COPY requirements-test.txt requirements-production.txt ./
+RUN pip install --no-cache-dir -r requirements-production.txt
+COPY manage.py ./
+COPY familiengewebe ./familiengewebe
+COPY deploy/gunicorn.conf.py /app/gunicorn.conf.py
+RUN install -d -o 10001 -g 10001 -m 0700 /run/familiengewebe \
+ && FAMILIENGEWEBE_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(64))')" \
+    FAMILIENGEWEBE_HOSTS=build.invalid FAMILIENGEWEBE_STATIC_ROOT=/app/staticfiles \
+    PGDATABASE=unused PGUSER=unused PGHOST=unused \
+    python manage.py collectstatic --noinput
+USER 10001:10001
+CMD ["sh", "-ec", "python manage.py migrate --noinput && exec gunicorn -c /app/gunicorn.conf.py 'django.core.wsgi:get_wsgi_application()'"]
+
+FROM caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS proxy
+COPY --from=app /app/staticfiles /srv/static
+COPY deploy/Caddyfile /etc/caddy/Caddyfile
+USER 10001:10001
