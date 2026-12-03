@@ -5,6 +5,7 @@
     "test (3.13)",
     "postgres",
     "production-compose",
-    "android-widget"
+    "android-widget",
+    "ios-widget"
   ]
 }

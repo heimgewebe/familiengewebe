@@ -10,12 +10,17 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
-import androidx.glance.appwidget.updateAll
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : Activity() {
+    private var statusView: TextView? = null
+
+    override fun onResume() {
+        super.onResume()
+        statusView?.text = WidgetStore.display(this).status
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
@@ -37,7 +42,8 @@ class MainActivity : Activity() {
             text = label; setOnClickListener { handler() }; column.addView(this)
         }
         text("Familiengewebe · native Widgets")
-        val status = text(if (WidgetStore.configured(this)) "Gerätezugang gespeichert" else "Nicht verbunden")
+        val status = text(WidgetStore.display(this).status)
+        statusView = status
         text("Im Familiengewebe unter Gerätezugänge → Native Widgets anmelden. Nur gemeinsame Daten erscheinen auf dem Startbildschirm.")
         val url = edit("HTTPS-Widget-URL", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         val login = edit("Gerätebenutzer", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
@@ -48,7 +54,7 @@ class MainActivity : Activity() {
                 url.text.clear(); login.text.clear(); secret.text.clear()
                 status.text = "Gerätezugang gespeichert – Aktualisierung angefordert"
                 val app = applicationContext
-                CoroutineScope(Dispatchers.Main).launch { FamilyWidget().updateAll(app) }
+                CoroutineScope(Dispatchers.Main).launch { refreshWidgets(app) }
                 Refresh.schedule(this)
             } catch (_: Exception) {
                 Toast.makeText(this, "Ungültige Zugangsdaten oder URL", Toast.LENGTH_LONG).show()
@@ -60,7 +66,7 @@ class MainActivity : Activity() {
             Refresh.cancel(this)
             status.text = "Nicht verbunden. Zugang bei Bedarf auch auf dem Server widerrufen."
             val app = applicationContext
-            CoroutineScope(Dispatchers.Main).launch { FamilyWidget().updateAll(app) }
+            CoroutineScope(Dispatchers.Main).launch { refreshWidgets(app) }
         }
         text("Widget über die Widget-Auswahl des Android-Startbildschirms hinzufügen. Hintergrundaktualisierungen werden vom Betriebssystem geplant; die Anzeige nennt den letzten Abrufzeitpunkt.")
         setContentView(ScrollView(this).apply { addView(column) })

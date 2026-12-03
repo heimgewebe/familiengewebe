@@ -39,6 +39,26 @@ Keine produktiven Schlüssel im Repository oder im CI.
 
 ## iPad
 
-WidgetKit-App und Erweiterung mit demselben Datenvertrag sind noch zu bauen
-und auf dem echten iPad abzunehmen. Apple-Signierung ist eine unabhängige
-Plattformvoraussetzung. PWA-Verknüpfungen ersetzen keine nativen Widgets.
+Native SwiftUI-App und WidgetKit-Erweiterung mit demselben Datenvertrag.
+Gerätezugang wird vor Speicherung über den echten HTTPS-Endpunkt geprüft.
+App und Extension nutzen eine gemeinsame systemeigene Keychain-Gruppe;
+das Credential ist nicht synchronisierbar und an dieses Gerät gebunden.
+Keine separaten Schlüssel, App-Group-Dateien oder Cloud-Synchronisierung.
+WidgetKit-Timeline mit kleinen, mittleren, großen und extragroßen
+Startbildschirm-Widgets, Abrufzeit, Unvollständigkeit und einem expliziten
+Ablaufeintrag nach einer Stunde. Refresh nach 30 Minuten angefordert;
+iPadOS entscheidet über tatsächliche Aktualisierung. Widerruf greift bei
+nächster Abfrage; lokal bereits gerenderte Einträge lassen sich nicht vom
+Server augenblicklich entfernen. Keine personenbezogenen Vorschau-Daten.
+
+Build auf macOS mit Xcode, XcodeGen 2.44.1 und iOS-17+-SDK:
+`cd mobile/ios && swift test && xcodegen generate --spec project.yml`.
+Simulator-Build mit `xcodebuild -project Familiengewebe.xcodeproj -scheme Familiengewebe -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`.
+
+Für das tatsächliche iPad müssen App und Widget mit derselben autorisierten
+Apple-Entwickleridentität und gemeinsamer Keychain-Berechtigung signiert
+und installiert werden. Keine Apple-Zertifikate, Team-IDs oder Profile
+werden für den Simulator-Build erzeugt oder im Repo gespeichert. Eine
+erfolgreiche Kompilierung beweist noch keine Geräteinstallation, Keychain-
+Freigabe auf Hardware oder Widget-Aktualisierung im echten Launcher.
+PWA-Verknüpfungen ersetzen keine nativen Widgets.

@@ -2,6 +2,10 @@ package net.heimgewebe.familiengewebe
 
 import android.content.Context
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.glance.currentState
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -11,6 +15,8 @@ import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.GlanceAppWidgetManager
+import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.appwidget.provideContent
 import androidx.glance.background
 import androidx.glance.unit.ColorProvider
@@ -23,8 +29,22 @@ import androidx.glance.text.TextStyle
 import androidx.glance.text.FontWeight
 import androidx.compose.ui.graphics.Color
 import java.time.Instant
+import java.util.UUID
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+
+private val refreshRevision = stringPreferencesKey("family_display_revision")
+
+internal suspend fun refreshWidgets(context: Context) {
+    val widget = FamilyWidget()
+    val revision = UUID.randomUUID().toString()
+    for (id in GlanceAppWidgetManager(context).getGlanceIds(FamilyWidget::class.java)) {
+        // Only a revision marker enters Glance preferences; never credentials
+        // or the actual snapshot. Active composition observes this state.
+        updateAppWidgetState(context, id) { it[refreshRevision] = revision }
+        widget.update(context, id)
+    }
+}
 
 class FamilyWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = FamilyWidget()
@@ -33,8 +53,11 @@ class FamilyWidgetReceiver : GlanceAppWidgetReceiver() {
 class FamilyWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val display = WidgetStore.display(context)
-        provideContent { Content(display) }
+        provideContent {
+            val revision = currentState<Preferences>()[refreshRevision]
+            val display = remember(revision) { WidgetStore.display(context) }
+            Content(display)
+        }
     }
     @Composable private fun Content(display: WidgetStore.Display) {
         val snapshot = display.snapshot

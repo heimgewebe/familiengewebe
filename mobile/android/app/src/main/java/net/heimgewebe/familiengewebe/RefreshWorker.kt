@@ -1,7 +1,6 @@
 package net.heimgewebe.familiengewebe
 
 import android.content.Context
-import androidx.glance.appwidget.updateAll
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.ExistingWorkPolicy
@@ -81,7 +80,7 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 WidgetStore.finish(applicationContext, attempt, raw, status)
             }
         }
-        FamilyWidget().updateAll(applicationContext)
+        refreshWidgets(applicationContext)
         return Result.success()
     }
 }

@@ -83,3 +83,24 @@ jobs:
           path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7
+  ios-widget:
+    runs-on: macos-15
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Test shared Swift data contract
+        working-directory: mobile/ios
+        run: swift test
+      - name: Build native iPad app and embedded WidgetKit extension
+        working-directory: mobile/ios
+        run: |
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.44.1/xcodegen.zip
+          echo "a2e905fb68446e9bb4008cdfe2e13e3f176d0cbcca828b71770f8e53fca91b73  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP/family-xcodegen"
+          generator="$(find "$RUNNER_TEMP/family-xcodegen" -type f -name xcodegen -print -quit)"
+          test -x "$generator"
+          "$generator" generate --spec project.yml
+          xcodebuild -project Familiengewebe.xcodeproj -scheme Familiengewebe -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$RUNNER_TEMP/family-derived" CODE_SIGNING_ALLOWED=NO build
+          test -d "$RUNNER_TEMP/family-derived/Build/Products/Debug-iphonesimulator/Familiengewebe.app/PlugIns/FamilienWidget.appex"

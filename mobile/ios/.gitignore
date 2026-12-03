@@ -1,0 +1,5 @@
+.build/
+DerivedData/
+Familiengewebe.xcodeproj/
+*.xcuserstate
+xcuserdata/
