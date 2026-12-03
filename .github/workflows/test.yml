@@ -60,6 +60,17 @@ jobs:
           test -x "$bindir/initdb"
           printf '%s\n' "$bindir" >> "$GITHUB_PATH"
       - run: python -m tests.planner_postgres_probe
+      - name: Install exact Restic test binary
+        run: |
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/restic.bz2" https://github.com/restic/restic/releases/download/v0.18.1/restic_0.18.1_linux_amd64.bz2
+          echo "680838f19d67151adba227e1570cdd8af12c19cf1735783ed1ba928bc41f363d  $RUNNER_TEMP/restic.bz2" | sha256sum -c -
+          bunzip2 "$RUNNER_TEMP/restic.bz2"
+          chmod 0755 "$RUNNER_TEMP/restic"
+          printf '%s\n' "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Encrypted stream and independent PostgreSQL restore
+        run: |
+          restic version
+          python -m tests.planner_restic_probe
   production-compose:
     runs-on: ubuntu-latest
     timeout-minutes: 12
