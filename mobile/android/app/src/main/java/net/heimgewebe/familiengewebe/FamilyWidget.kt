@@ -44,14 +44,14 @@ class FamilyWidget : GlanceAppWidget() {
             Text("Familiengewebe", style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Bold,
                 color = ColorProvider(Color(0xFF20352A))))
             if (snapshot == null) {
-                Text(display.status, style = TextStyle(fontSize = 12.sp))
+                Text(display.status, style = TextStyle(fontSize = 12.sp, color = ColorProvider(Color(0xFF20352A))))
             } else {
                 val time = DateTimeFormatter.ofPattern("dd.MM. HH:mm")
                     .withZone(ZoneId.of("Europe/Berlin")).format(Instant.ofEpochMilli(display.fetchedAt))
                 Text("Stand: " + time + if (snapshot.incomplete) " · unvollständig" else "",
                     style = TextStyle(fontSize = 10.sp, color = ColorProvider(Color(0xFF42564A))))
                 Text("Termine " + snapshot.events.size + " · Aufgaben " + snapshot.tasks.size +
-                    " · Einkauf " + snapshot.shopping.size, maxLines = 1, style = TextStyle(fontSize = 11.sp))
+                    " · Einkauf " + snapshot.shopping.size, maxLines = 1, style = TextStyle(fontSize = 11.sp, color = ColorProvider(Color(0xFF20352A))))
                 if (tall) {
                     Section("Termine", snapshot.events.take(2))
                     Section("Aufgaben", snapshot.tasks.take(2))
@@ -65,7 +65,7 @@ class FamilyWidget : GlanceAppWidget() {
         }
     }
     @Composable private fun Section(label: String, values: List<String>) {
-        Text(label, style = TextStyle(fontWeight = FontWeight.Bold, fontSize = 11.sp))
+        Text(label, style = TextStyle(fontWeight = FontWeight.Bold, fontSize = 11.sp, color = ColorProvider(Color(0xFF20352A))))
         Text(if (values.isEmpty()) "–" else values.joinToString("\n"), maxLines = 2,
             style = TextStyle(fontSize = 11.sp))
     }

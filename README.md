@@ -9,7 +9,7 @@ nicht die Anwendung oder ihre Daten. Kein obligatorischer Yuvomi-Dienst.
 Entwicklungsschnitt mit Django 5.2 LTS: Haushalte und Mitglieder, gemeinsame
 und private Ganztags-, Uhrzeit- und Serientermine, Aufgaben, Einkaufsartikel, revisionsgebundenes
 Abhaken, responsive Tages-, Wochen- und Monatsübersicht und gemeinsamer Widget-Snapshot (JSON) sowie authentifizierter ICS-Zeitraumexport.
-[Private Produktionskonfiguration (Kandidat)](docs/production.md); noch kein produktiver Betrieb, keine nativen Widgets,
+[Private Produktionskonfiguration (Kandidat)](docs/production.md); noch kein produktiver Betrieb, keine abgenommenen nativen Widgets,
 NABU-Laufzeitintegration. [Lesender CalDAV-Gerätezugang](docs/caldav.md) ist als integrierter Kandidat vorbereitet; native Client-Abnahme steht aus. [Native Widgets](docs/native-widgets.md): gemeinsamer Gerätezugang und Android-Glance-Kandidat; Geräteabnahme und iPad-Integration offen.
 
 ### Lokal mit synthetischen Daten

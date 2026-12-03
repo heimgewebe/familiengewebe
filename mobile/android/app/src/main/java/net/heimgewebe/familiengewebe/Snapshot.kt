@@ -21,6 +21,9 @@ internal fun endpoint(value: String): URI {
 internal fun validLogin(value: String) = Regex("device-[0-9a-f]{32}").matches(value)
 internal fun validSecret(value: String) = Regex("[A-Za-z0-9_-]{43}").matches(value)
 
+private fun String.takeCodePoints(limit: Int): String =
+    substring(0, offsetByCodePoints(0, minOf(limit, codePointCount(0, length))))
+
 internal data class Snapshot(val events: List<String>, val tasks: List<String>,
                              val shopping: List<String>, val incomplete: Boolean) {
     companion object {
@@ -33,9 +36,9 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
             fun group(key: String, format: (JSONObject) -> String): List<String> {
                 val rows = root.getJSONObject(key).getJSONArray("items")
                 require(rows.length() <= 50)
-                return (0 until rows.length()).map { format(rows.getJSONObject(it)).take(250) }
+                return (0 until rows.length()).map { format(rows.getJSONObject(it)).takeCodePoints(250) }
             }
-            fun title(row: JSONObject) = row.getString("title").also { require(it.length <= 200) }
+            fun title(row: JSONObject) = row.getString("title").also { require(it.codePointCount(0, it.length) <= 200) }
                 .replace(Regex("[\\r\\n\\t]"), " ")
             val events = group("events") { row ->
                 val whenText = if (row.getBoolean("all_day")) row.getString("start").take(10)
@@ -44,7 +47,7 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
             }
             val tasks = group("tasks") { title(it) }
             val shopping = group("shopping") { row ->
-                val quantity = row.getString("quantity").take(100)
+                val quantity = row.getString("quantity").takeCodePoints(100)
                 if (quantity.isBlank()) title(row) else title(row) + " · " + quantity
             }
             val incomplete = listOf("events", "tasks", "shopping").any {

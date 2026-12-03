@@ -32,6 +32,7 @@ exakten Ablaufzeit bei OS-Suspendierung.
 
 Build aus mobile/android: JDK 17, Android SDK 35, Gradle 8.11.1:
 `gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug`.
+CI stellt den Debug-APK als kurzlebiges Artefakt für Geräteproben bereit.
 Der Debug-Build ist ausschließlich zur Geräteprobe bestimmt; echte
 Signierung/Updatekontinuität und Installationsabnahme separat.
 Keine produktiven Schlüssel im Repository oder im CI.

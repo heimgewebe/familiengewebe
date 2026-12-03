@@ -31,4 +31,14 @@ class SnapshotTest {
         assertTrue(parsed.incomplete)
         assertThrows(Exception::class.java) { Snapshot.parse(raw.replace("\"schema_version\":1", "\"schema_version\":2")) }
     }
+    @Test fun supplementaryUnicodeDoesNotInvalidateSupportedSnapshot() {
+        val title = "a".repeat(199) + "📅"
+        val parsed = Snapshot.parse(raw.replace("Termin", title))
+        assertTrue(parsed.events.single().endsWith(title))
+        assertEquals(1, parsed.tasks.size)
+        assertEquals(1, parsed.shopping.size)
+        val quantity = "b".repeat(99) + "🧺"
+        val withQuantity = Snapshot.parse(raw.replace("2 l", quantity))
+        assertTrue(withQuantity.shopping.single().endsWith(quantity))
+    }
 }
