@@ -71,30 +71,74 @@ der interaktiven, nicht protokollierten Eingabe.
 
 ## Backup und Wiederherstellung
 
-Ein logischer Custom-Format-Dump wird im bestehenden privaten Backup-Staging
-erzeugt, bevor das verschlüsselte Off-host-Backup startet. Die Shell, die die
-Datei schreibt, muss Zugriff auf das private Staging besitzen; `umask 077`.
-Nicht in Git/Task-Logs schreiben.
+Die vorhandene verschlüsselte Restic-Infrastruktur ist die Backup-Autorität.
+Mit Restic 0.18.1 ist der direkte Custom-Format-Dump per
+`backup --stdin-from-command` erprobt. Anders als ein
+einfacher stdin-Pipe-Aufruf prüft Restic dabei auch den Exitstatus des
+Dump-Kommandos: ein teilweise ausgegebener, dann fehlgeschlagener Dump
+erzeugt keinen neuen Snapshot. Keine Klartext-Dump-Datei im Staging.
+
+Vor der produktiven Einbindung den bereits autorisierten Off-host-Zugriff
+und das vorhandene Restic-Repository im tatsächlichen Ausführungskontext
+prüfen. Keine neuen Repository-Passwörter, SSH-Schlüssel oder separaten
+Backup-Dienste einführen. Die bestehende SSH-Identität und der vorhandene
+Restic-Dienstkontext müssen zusammen nutzbar sein; dies ist noch nicht live
+abgenommen. Folgender Befehlsaufbau setzt einen bereits autorisierten
+SSH- und Restic-Kontext sowie den tatsächlich installierten Checkout voraus
+(den Beispielpfad /opt/familiengewebe vor Ausführung verifizieren):
 
 ```sh
-docker compose -p familiengewebe --env-file /etc/familiengewebe/runtime.env exec -T db \
-  pg_dump -U familiengewebe -Fc familiengewebe > /privates/staging/familiengewebe.dump
+restic backup --stdin-from-command --stdin-filename familiengewebe.dump \
+  --host commonserver --tag familiengewebe-postgres --tag "revision:$RELEASE_SHA" -- \
+  ssh -o BatchMode=yes -o ConnectTimeout=15 commonserver \
+  'sudo -n docker compose --project-directory /opt/familiengewebe -p familiengewebe --env-file /etc/familiengewebe/runtime.env exec -T db pg_dump -U familiengewebe -Fc --no-owner --no-acl familiengewebe'
 ```
+
+Ein erfolgreicher Exitstatus, exakte Snapshot-ID, Host/Tag, Zeitpunkt und
+Release-Revision gehören zum Backup-Nachweis. Nicht lediglich einen alten
+Snapshot als neuen Erfolg interpretieren. Die private Laufzeitkonfiguration
+und Wiederaufbauinformationen ebenfalls über den vorhandenen verschlüsselten
+Recovery-Pfad sichern; der PostgreSQL-Dump enthält diese nicht. Vor
+Produktionsfreigabe die Aufbewahrung der separaten Host/Tag-Gruppe in die
+bestehende Retention einordnen; niemals fremde Snapshots pauschal löschen.
 
 Den Dump **nicht** über die laufende Produktionsdatenbank restaurieren.
 Eine getrennte, leere PostgreSQL-Instanz mit kompatibler Major-Version
-bereitstellen, den Dump mit `pg_restore --exit-on-error --no-owner --no-acl`
-einspielen und Migrationen der zugehörigen Release-Revision prüfen.
-Die wiederhergestellte Datenbank muss vor jeder erneuten Freigabe mit
-`python manage.py invalidate_restored_access --confirm-restored-database`
-bearbeitet werden. Dies löscht sämtliche wiederhergestellten Sitzungen und
-widerruft alle noch aktiven CalDAV- und Widget-Gerätezugänge atomar. Erst danach Geräte
-neu anmelden; niemals alte Zugangsdaten aus einer Sicherung reaktivieren.
-Die gerätebezogenen Lesekopien sind unabhängig davon spätestens bei der nächsten Berechtigungsprüfung zu verwerfen.
+bereitstellen. Exakte zuvor geprüfte Snapshot-ID verwenden; beide
+Pipeline-Exitstatus auswerten, nicht `latest` oder lediglich die
+letzte erfolgreiche Teiloperation:
 
-Der Restore ist erst erfolgreich nach unabhängigem Datenabgleich und
-frischer authentifizierter Nutzeranmeldung. Die Backup-Infrastruktur und
-das off-host Restore sind noch nicht installiert oder abgenommen.
+```bash
+set -euo pipefail
+restic dump "$SNAPSHOT_ID" /familiengewebe.dump | \
+  pg_restore --exit-on-error --no-owner --no-acl --dbname=family_restored
+```
+
+Die PostgreSQL-Umgebung muss ausdrücklich an die isolierte Instanz gebunden
+sein. Migrationen der zugehörigen Release-Revision prüfen. Die
+wiederhergestellte Datenbank muss vor jeder erneuten Freigabe mit
+`python manage.py invalidate_restored_access --confirm-restored-database`
+bearbeitet werden. Dies löscht sämtliche wiederhergestellten Sitzungen
+und widerruft alle noch aktiven CalDAV- und Widget-Gerätezugänge atomar.
+Erst danach Geräte neu anmelden; niemals alte Zugangsdaten aus einer
+Sicherung reaktivieren. Gerätebezogene Lesekopien sind unabhängig davon
+spätestens bei der nächsten Berechtigungsprüfung zu verwerfen.
+
+Der reproduzierbare Regressionstest
+`nix develop --command python -m tests.planner_restic_probe`
+benötigt Restic 0.18.1 auf PATH. Er legt ausschließlich temporäre
+synthetische PostgreSQL-Cluster und ein eigenes verschlüsseltes Testrepository
+an. Er prüft Abbruch ohne Snapshot, Integrität, Löschung des ursprünglichen
+Clusters, Restore aus der exakten Snapshot-ID, Datenvollständigkeit,
+Invalidierung beider Gerätezugangsarten und alter Sitzungen sowie neue
+Anmeldung und Widget-Abruf. Keine produktiven Daten, Schlüssel oder
+Repository-Mutationen. Der Test läuft auch in der bestehenden PostgreSQL-CI.
+
+Der produktive Restore ist erst erfolgreich nach unabhängigem off-host
+Readback, Datenabgleich und frischer authentifizierter Nutzeranmeldung.
+Der synthetische Test ersetzt weder den echten Backup-Transport vom
+Commonserver noch die unabhängige Verfügbarkeit der Recovery-Konfiguration
+und des Backupmediums. Beides bleibt vor Freigabe abzunehmen.
 
 ## Synthetische Prüfung
 
