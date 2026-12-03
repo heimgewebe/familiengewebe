@@ -1,0 +1,68 @@
+package net.heimgewebe.familiengewebe
+
+import android.app.Activity
+import android.os.Bundle
+import android.text.InputType
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import androidx.glance.appwidget.updateAll
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+class MainActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val pad = (20 * resources.displayMetrics.density).toInt()
+            setPadding(pad, pad, pad, pad)
+        }
+        fun text(value: String) = TextView(this).apply { text = value; textSize = 16f; column.addView(this) }
+        fun edit(hint: String, type: Int) = EditText(this).apply {
+            this.hint = hint
+            inputType = type
+            isSingleLine = true
+            importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO
+            setSaveEnabled(false)
+            column.addView(this)
+        }
+        fun button(label: String, handler: () -> Unit) = Button(this).apply {
+            text = label; setOnClickListener { handler() }; column.addView(this)
+        }
+        text("Familiengewebe · native Widgets")
+        val status = text(if (WidgetStore.configured(this)) "Gerätezugang gespeichert" else "Nicht verbunden")
+        text("Im Familiengewebe unter Gerätezugänge → Native Widgets anmelden. Nur gemeinsame Daten erscheinen auf dem Startbildschirm.")
+        val url = edit("HTTPS-Widget-URL", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        val login = edit("Gerätebenutzer", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+        val secret = edit("Gerätepasswort", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        button("Verbinden") {
+            try {
+                WidgetStore.configure(this, url.text.toString(), login.text.toString().trim(), secret.text.toString())
+                url.text.clear(); login.text.clear(); secret.text.clear()
+                status.text = "Gerätezugang gespeichert – Aktualisierung angefordert"
+                val app = applicationContext
+                CoroutineScope(Dispatchers.Main).launch { FamilyWidget().updateAll(app) }
+                Refresh.schedule(this)
+            } catch (_: Exception) {
+                Toast.makeText(this, "Ungültige Zugangsdaten oder URL", Toast.LENGTH_LONG).show()
+            }
+        }
+        button("Jetzt aktualisieren") { Refresh.now(this); status.text = "Aktualisierung angefordert" }
+        button("Gerätezugang lokal entfernen") {
+            WidgetStore.disconnect(this)
+            Refresh.cancel(this)
+            status.text = "Nicht verbunden. Zugang bei Bedarf auch auf dem Server widerrufen."
+            val app = applicationContext
+            CoroutineScope(Dispatchers.Main).launch { FamilyWidget().updateAll(app) }
+        }
+        text("Widget über die Widget-Auswahl des Android-Startbildschirms hinzufügen. Hintergrundaktualisierungen werden vom Betriebssystem geplant; die Anzeige nennt den letzten Abrufzeitpunkt.")
+        setContentView(ScrollView(this).apply { addView(column) })
+    }
+}

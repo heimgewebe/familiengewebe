@@ -1,0 +1,100 @@
+from base64 import b64encode
+from datetime import date
+from io import StringIO
+
+from django.contrib.auth import get_user_model
+from django.core.management import call_command
+from django.test import TestCase
+from django.urls import reverse
+
+from .calendar_devices import authenticate_device, issue_device, revoke_device
+from .models import CalendarDevice, Event, Household, Membership, ShoppingItem, Task
+
+
+class WidgetAccessTests(TestCase):
+    def setUp(self):
+        User = get_user_model()
+        self.a = User.objects.create_user(username="a")
+        self.b = User.objects.create_user(username="b")
+        self.h = Household.objects.create(name="Family")
+        self.ma = Membership.objects.create(user=self.a, household=self.h)
+        self.mb = Membership.objects.create(user=self.b, household=self.h)
+        self.other = Membership.objects.create(user=self.a, household=Household.objects.create(name="Other"))
+        self.path = reverse("widget_snapshot")
+        self.login, self.secret = issue_device(self.a, self.ma.pk, "Widget", scope="widget")
+
+    def get(self, login=None, secret=None, **kw):
+        raw = b64encode(f"{login or self.login}:{secret or self.secret}".encode()).decode()
+        return self.client.get(self.path, {"from": "2027-01-02", "days": "7", **kw},
+                               secure=True, HTTP_AUTHORIZATION="Basic " + raw)
+
+    def test_exact_shared_projection(self):
+        for owner, visibility, title in [(self.ma, "shared", "Own shared"),
+                                          (self.mb, "shared", "Other member shared"),
+                                          (self.ma, "private", "Own private"),
+                                          (self.mb, "private", "Other private"),
+                                          (self.other, "shared", "Foreign household")]:
+            Event.objects.create(owner=owner, visibility=visibility, title=title,
+                                 start=date(2027, 1, 2), end=date(2027, 1, 3))
+            Task.objects.create(owner=owner, visibility=visibility, title=title)
+            ShoppingItem.objects.create(owner=owner, visibility=visibility, title=title)
+        Task.objects.create(owner=self.ma, title="Completed task", done=True)
+        ShoppingItem.objects.create(owner=self.ma, title="Completed purchase", done=True)
+        response = self.get()
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(response.json()["schema_version"], 1)
+        for group in ("events", "tasks", "shopping"):
+            self.assertEqual({row["title"] for row in response.json()[group]["items"]},
+                             {"Own shared", "Other member shared"})
+        self.client.force_login(self.a)
+        web = self.client.get(reverse("snapshot", args=[self.h.pk]),
+                              {"from": "2027-01-02", "days": "7"}, secure=True)
+        self.assertEqual(web.json(), response.json())
+        self.assertEqual(self.get(household=str(self.other.household_id)).status_code, 400)
+        self.assertEqual(self.get(days="365").status_code, 400)
+        self.assertEqual(self.get(scope="private").status_code, 400)
+
+    def test_no_session_or_caldav_fallback(self):
+        login, secret = issue_device(self.a, self.ma.pk, "DAV")
+        self.assertEqual(self.get(login, secret).status_code, 401)
+        self.assertIsNone(authenticate_device(self.login, self.secret))
+        self.assertEqual(authenticate_device(login, secret), self.ma)
+        self.client.force_login(self.a)
+        for header in ("", "Basic %%%", "Basic " + "x"*300, "Bearer " + self.secret):
+            response = self.client.get(self.path, secure=True, HTTP_AUTHORIZATION=header)
+            self.assertEqual(response.status_code, 401)
+            self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual(self.get(secret="x"*43).status_code, 401)
+        self.assertEqual(self.client.post(self.path, secure=True).status_code, 405)
+
+    def test_revocation_and_restore(self):
+        self.assertEqual(self.get().status_code, 200)
+        self.ma.active = False
+        self.ma.save(update_fields=["active"])
+        self.assertEqual(self.get().status_code, 401)
+        self.ma.active = True
+        self.ma.save(update_fields=["active"])
+        self.a.is_active = False
+        self.a.save(update_fields=["is_active"])
+        self.assertEqual(self.get().status_code, 401)
+        self.a.is_active = True
+        self.a.save(update_fields=["is_active"])
+        revoke_device(self.a, self.login)
+        self.assertEqual(self.get().status_code, 401)
+        login, secret = issue_device(self.a, self.ma.pk, "New widget", scope="widget")
+        self.assertEqual(self.get(login, secret).status_code, 200)
+        call_command("invalidate_restored_access", confirm_restored_database=True, stdout=StringIO())
+        self.assertEqual(self.get(login, secret).status_code, 401)
+
+    def test_enrollment_selects_immutable_scope(self):
+        self.client.force_login(self.a)
+        path = reverse("calendar_devices", args=[self.h.pk])
+        response = self.client.post(path, {"action": "issue", "scope": "widget", "label": "Phone"}, secure=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.path)
+        login, secret = response.context["device_login"], response.context["device_password"]
+        self.assertEqual(self.get(login, secret).status_code, 200)
+        self.assertIsNone(authenticate_device(login, secret))
+        self.assertEqual(CalendarDevice.objects.get(pk=login[7:]).scope, "widget")
+        self.assertEqual(self.client.post(path, {"action": "issue", "scope": "private", "label": "Bad"}, secure=True).status_code, 400)

@@ -15,15 +15,17 @@ def calendar_devices(request, household_id):
     if request.method == "POST":
         action = request.POST.get("action")
         if action == "issue":
+            scope = request.POST.get("scope", CalendarDevice.Scope.CALDAV)
             try:
-                login, secret = issue_device(request.user, member.pk, request.POST.get("label"))
+                login, secret = issue_device(request.user, member.pk, request.POST.get("label"), scope=scope)
             except ValueError:
-                return HttpResponse("Bitte einen Gerätenamen (maximal 100 Zeichen) angeben.", status=400)
+                return HttpResponse("Bitte einen gültigen Gerätenamen (maximal 100 Zeichen) und Zugriffstyp angeben.", status=400)
             except PermissionError:
                 raise Http404 from None
             return render(request, "planner/device_issued.html", {
                 "household": member.household, "device_login": login, "device_password": secret,
-                "dav_url": request.build_absolute_uri("/dav/" + login + "/shared/"),
+                "is_widget": scope == CalendarDevice.Scope.WIDGET,
+                "dav_url": request.build_absolute_uri("/api/v1/widget/snapshot/" if scope == CalendarDevice.Scope.WIDGET else "/dav/" + login + "/shared/"),
             })
         if action == "revoke":
             from uuid import UUID
