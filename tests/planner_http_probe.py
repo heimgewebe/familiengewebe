@@ -14,7 +14,7 @@ from uuid import uuid4
 from urllib.request import build_opener, HTTPCookieProcessor, ProxyHandler, Request
 
 
-def serve():
+def serve(port=0):
     import django
     from django.core.wsgi import get_wsgi_application
     from django.contrib.staticfiles.handlers import StaticFilesHandler
@@ -25,7 +25,7 @@ def serve():
             pass
 
     django.setup()
-    with make_server("127.0.0.1", 0, StaticFilesHandler(get_wsgi_application()),
+    with make_server("127.0.0.1", port, StaticFilesHandler(get_wsgi_application()),
                      handler_class=Quiet) as server:
         print(server.server_port, flush=True)
         server.serve_forever()
@@ -161,7 +161,7 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--serve"]:
-        serve()
+    if sys.argv[1:2] == ["--serve"]:
+        serve(int(sys.argv[2]) if len(sys.argv) == 3 else 0)
     else:
         main()

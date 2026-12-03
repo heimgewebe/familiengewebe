@@ -1,12 +1,13 @@
 from django.urls import path
-from django.contrib.auth import views as auth
-from . import views, import_views, device_views, widget_views
+from . import views, import_views, device_views, widget_views, pwa_views
 from .login import PrivateLoginView
 
 urlpatterns = [
     path("login/", PrivateLoginView.as_view(template_name="planner/login.html"), name="login"),
-    path("logout/", auth.LogoutView.as_view(), name="logout"),
+    path("logout/", pwa_views.PrivateLogoutView.as_view(), name="logout"),
     path("", views.home, name="home"),
+    path("offline/", pwa_views.offline_page, name="offline"),
+    path("service-worker.js", pwa_views.service_worker, name="service_worker"),
     path("h/<uuid:household_id>/", views.dashboard, name="dashboard"),
     path("h/<uuid:household_id>/add/<str:kind>/", views.add, name="add"),
     path("h/<uuid:household_id>/mark/<str:kind>/<uuid:item_id>/", views.mark, name="mark"),

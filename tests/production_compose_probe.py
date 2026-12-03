@@ -113,6 +113,16 @@ def main():
             wait_ready()
             assert request("/login/", host="other.invalid")[0] == 421
             assert request("/static/planner/planner.css")[0] == 200
+            status, headers, body = request("/service-worker.js")
+            assert status == 200 and b"__PWA_ASSET_VERSION__" not in body
+            assert ("service-worker-allowed", "/") in [(k.lower(), v) for k,v in headers]
+            assert request("/offline/")[0] == 200
+            assert request("/static/planner/offline.js")[0] == 200
+            manifest_status, _, manifest = request("/static/planner/manifest.webmanifest")
+            assert manifest_status == 200 and json.loads(manifest)["display"] == "standalone"
+            for size in (192, 512):
+                icon_status, _, icon = request(f"/static/planner/icon-{size}.png")
+                assert icon_status == 200 and icon.startswith(b"\x89PNG\r\n\x1a\n")
             assert request("/login/", extra={"X-Forwarded-Proto": "http",
                     "X-Forwarded-SSL": "off", "X-Forwarded-Protocol": "http"})[0] == 200
             seed = (
@@ -141,6 +151,14 @@ def main():
             assert request(path, a)[0] == 200
             assert b"Synthetic compose household" in request(path, a)[2]
             assert request(path)[0] == 302
+            snapshot_path = f"/api/v1/h/{household}/snapshot/?from=2027-01-02&days=7"
+            status, headers, body = request(snapshot_path, cookies=a)
+            assert status == 200
+            binding = next(v for k,v in headers if k.lower() == "x-familiengewebe-offline-binding")
+            assert re.fullmatch(r"[0-9a-f]{64}", binding)
+            assert binding.encode() in request(path, a)[2]
+            assert b"Private synthetic DAV event" not in body
+            assert request(snapshot_path)[0] == 302
             device_path = path + "calendar/devices/"
             status, headers, body = request(device_path, a, {
                 "action": "issue", "label": "Synthetic tablet",
