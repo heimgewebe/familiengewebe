@@ -32,10 +32,26 @@ if(mode==="--with-import"){
   assert(await ev("document.documentElement.scrollWidth <= innerWidth"));
   await ev("document.querySelector('form:has([name=token])').requestSubmit()");
   await wait("document.body.innerText.includes('Import abgeschlossen')");
+  // Exercise explicit shared selection through the real multipart UI.
+  await nav(home+"calendar/import/");
+  await wait("!!document.querySelector('#calendar')");
+  const sharedRoot=await cdp("DOM.getDocument");
+  const sharedNode=await cdp("DOM.querySelector",{nodeId:sharedRoot.root.nodeId,selector:"#calendar"});
+  await cdp("DOM.setFileInputFiles",{nodeId:sharedNode.nodeId,files:[join(dirname(file),"shared-calendar.ics")]});
+  assert(await ev("document.querySelector('[name=visibility][value=private]').checked"));
+  await ev("document.querySelector('[name=visibility][value=shared]').click();document.querySelector('form[enctype]').requestSubmit()");
+  await wait("!!document.querySelector('[name=token]')&&document.body.innerText.includes('Browser shared import')");
+  assert(await ev("document.querySelector('main').innerText.includes('Gemeinsam – alle Haushaltsmitglieder')"));
+  await ev("document.querySelector('form:has([name=token])').requestSubmit()");
+  await wait("document.body.innerText.includes('Import abgeschlossen')");
 }
 
 await nav(home+"?from=2027-01-02");
 await wait("document.body.innerText.includes('Browser synthetic event')");
+if(mode==="--with-import"){
+  assert(await ev("document.querySelector('.week').innerText.includes('Browser synthetic import')"));
+  assert(await ev("document.querySelector('.week').innerText.includes('Browser shared import')"));
+}
 assert(await ev("document.documentElement.scrollWidth<=innerWidth"));
 await cdp("Emulation.setDeviceMetricsOverride",{width:1280,height:800,deviceScaleFactor:1,mobile:false});
 assert(await ev("document.documentElement.scrollWidth<=innerWidth"));
@@ -120,6 +136,10 @@ await login("browser-b");
 await nav(home+"?from=2027-01-02");
 assert(!(await ev("document.body.innerText.includes('Browser synthetic event')")));
 assert(!(await ev("document.body.innerText.includes('Browser synthetic import')")));
+if(mode==="--with-import"){
+  assert(await ev("document.querySelector('.week').innerText.includes('Browser shared import')"));
+  console.log("PASS actual browser private/shared ICS import and second-member visibility");
+}
 if(offlineMode==="--with-offline") { await nav("/offline/"); await wait("document.querySelector('#offline-status').innerText.includes('Keine gültigen')"); console.log("PASS logout and second-session offline exclusion"); }
 console.log("PASS actual Chrome mobile/desktop login, event creation, private calendar, logout and second-member exclusion");
 }finally{

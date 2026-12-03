@@ -30,6 +30,10 @@ def main():
         connections.close_all()
         fixture=root/"calendar.ics"
         fixture.write_bytes(b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Synthetic Probe//EN\r\nBEGIN:VEVENT\r\nUID:browser-probe@example.invalid\r\nSUMMARY:Browser synthetic import\r\nDTSTAMP:20261202T100000Z\r\nDTSTART;VALUE=DATE:20270102\r\nDTEND;VALUE=DATE:20270103\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        # Distinct source UID: both visibility choices must succeed independently.
+        (root/"shared-calendar.ics").write_bytes(
+            fixture.read_bytes().replace(b"browser-probe@example.invalid", b"browser-shared-probe@example.invalid")
+            .replace(b"Browser synthetic import", b"Browser shared import"))
         script=Path(__file__).with_name("planner_browser_probe.mjs")
         app=None
         chrome=None
