@@ -17,7 +17,7 @@ class PwaTests(TestCase):
 
     def test_public_shell_never_contains_session_data(self):
         self.client.force_login(self.a)
-        page = self.client.get(reverse("offline"))
+        page = self.client.get(reverse("offline"), secure=True)
         self.assertEqual(page.status_code, 200)
         self.assertNotContains(page, self.h.name)
         self.assertNotContains(page, "csrfmiddlewaretoken")
@@ -25,7 +25,7 @@ class PwaTests(TestCase):
         self.assertEqual(page["Cache-Control"], "no-store")
         self.assertIn("script-src 'self'", page["Content-Security-Policy"])
         self.assertIn("worker-src 'self'", page["Content-Security-Policy"])
-        worker = self.client.get(reverse("service_worker"))
+        worker = self.client.get(reverse("service_worker"), secure=True)
         self.assertEqual(worker.status_code, 200)
         self.assertEqual(worker["Service-Worker-Allowed"], "/")
         self.assertEqual(worker["Cache-Control"], "no-store")
@@ -33,25 +33,25 @@ class PwaTests(TestCase):
         self.assertNotContains(worker, "__PWA_ASSET_VERSION__")
         self.assertNotContains(worker, self.client.session.session_key)
         anonymous = self.client_class()
-        self.assertEqual(anonymous.get(reverse("offline")).content, page.content)
-        self.assertEqual(anonymous.get(reverse("service_worker")).content, worker.content)
+        self.assertEqual(anonymous.get(reverse("offline"), secure=True).content, page.content)
+        self.assertEqual(anonymous.get(reverse("service_worker"), secure=True).content, worker.content)
 
     def test_session_binding_and_logout(self):
-        self.assertEqual(self.client.get(self.snapshot).status_code, 302)
+        self.assertEqual(self.client.get(self.snapshot, secure=True).status_code, 302)
         self.client.force_login(self.a)
-        response = self.client.get(self.snapshot)
+        response = self.client.get(self.snapshot, secure=True)
         self.assertEqual(response.status_code, 200)
         binding = response["X-Familiengewebe-Offline-Binding"]
         self.assertRegex(binding, r"^[0-9a-f]{64}$")
         self.assertNotEqual(binding, self.client.session.session_key)
-        self.assertContains(self.client.get(reverse("dashboard", args=[self.h.pk])),
+        self.assertContains(self.client.get(reverse("dashboard", args=[self.h.pk]), secure=True),
                             'data-offline-binding="' + binding + '"')
-        self.assertEqual(self.client.get(self.snapshot)["X-Familiengewebe-Offline-Binding"], binding)
-        result = self.client.post(reverse("logout"))
+        self.assertEqual(self.client.get(self.snapshot, secure=True)["X-Familiengewebe-Offline-Binding"], binding)
+        result = self.client.post(reverse("logout"), secure=True)
         self.assertEqual(result.status_code, 302)
         self.assertEqual(result["Clear-Site-Data"], '"storage"')
-        self.assertEqual(self.client.get(self.snapshot).status_code, 302)
+        self.assertEqual(self.client.get(self.snapshot, secure=True).status_code, 302)
         self.client.force_login(self.b)
-        self.assertNotEqual(self.client.get(self.snapshot)["X-Familiengewebe-Offline-Binding"], binding)
+        self.assertNotEqual(self.client.get(self.snapshot, secure=True)["X-Familiengewebe-Offline-Binding"], binding)
         Membership.objects.filter(user=self.b, household=self.h).update(active=False)
-        self.assertEqual(self.client.get(self.snapshot).status_code, 404)
+        self.assertEqual(self.client.get(self.snapshot, secure=True).status_code, 404)

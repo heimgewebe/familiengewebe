@@ -89,6 +89,11 @@ def main():
                     time.sleep(.05)
                 assert runner.returncode==0
         finally:
+            # CDP Browser.close shuts down Chrome and its profile writers.
+            # Give that graceful shutdown time before falling back to termination.
+            if chrome and chrome.poll() is None:
+                try: chrome.wait(timeout=10)
+                except subprocess.TimeoutExpired: pass
             for proc in (runner,chrome,app):
                 if proc and proc.poll() is None:
                     proc.terminate()

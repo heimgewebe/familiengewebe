@@ -122,4 +122,8 @@ assert(!(await ev("document.body.innerText.includes('Browser synthetic event')")
 assert(!(await ev("document.body.innerText.includes('Browser synthetic import')")));
 if(offlineMode==="--with-offline") { await nav("/offline/"); await wait("document.querySelector('#offline-status').innerText.includes('Keine gültigen')"); console.log("PASS logout and second-session offline exclusion"); }
 console.log("PASS actual Chrome mobile/desktop login, event creation, private calendar, logout and second-member exclusion");
-}finally{ws.close();}
+}finally{
+  // Ask the browser to flush and close its own profile before the parent removes it.
+  try { await cdp("Browser.close"); } catch { /* Chrome may close the socket before acknowledging. */ }
+  ws.close();
+}
