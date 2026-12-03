@@ -37,6 +37,7 @@ TEMPLATES = [{"BACKEND": "django.template.backends.django.DjangoTemplates",
               "APP_DIRS": True, "OPTIONS": {"context_processors": [
                   "django.template.context_processors.request",
                   "django.contrib.auth.context_processors.auth",
+                  "familiengewebe.planner.pwa_views.offline_context",
               ]}}]
 if LOCAL:
     path = os.environ.get("FAMILIENGEWEBE_PLANNER_DB")

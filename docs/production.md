@@ -88,9 +88,9 @@ einspielen und Migrationen der zugehörigen Release-Revision prüfen.
 Die wiederhergestellte Datenbank muss vor jeder erneuten Freigabe mit
 `python manage.py invalidate_restored_access --confirm-restored-database`
 bearbeitet werden. Dies löscht sämtliche wiederhergestellten Sitzungen und
-widerruft alle noch aktiven CalDAV-Gerätezugänge atomar. Erst danach Geräte
+widerruft alle noch aktiven CalDAV- und Widget-Gerätezugänge atomar. Erst danach Geräte
 neu anmelden; niemals alte Zugangsdaten aus einer Sicherung reaktivieren.
-Keine persistenten Widget-Gerätecredentials vorhanden.
+Die gerätebezogenen Lesekopien sind unabhängig davon spätestens bei der nächsten Berechtigungsprüfung zu verwerfen.
 
 Der Restore ist erst erfolgreich nach unabhängigem Datenabgleich und
 frischer authentifizierter Nutzeranmeldung. Die Backup-Infrastruktur und

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-const [debug,base,home,file,phrase,mode]=process.argv.slice(2);
+import {existsSync,unlinkSync,writeFileSync} from "node:fs";
+import {dirname,join} from "node:path";
+const [debug,base,home,file,phrase,mode,offlineMode]=process.argv.slice(2);
 const pages=await (await fetch("http://127.0.0.1:"+debug+"/json/list")).json();
 const ws=new WebSocket(pages.find(p=>p.type==="page").webSocketDebuggerUrl);
 await new Promise((ok,fail)=>{ws.addEventListener("open",ok,{once:true});ws.addEventListener("error",fail,{once:true});});
@@ -37,11 +39,91 @@ await wait("document.body.innerText.includes('Browser synthetic event')");
 assert(await ev("document.documentElement.scrollWidth<=innerWidth"));
 await cdp("Emulation.setDeviceMetricsOverride",{width:1280,height:800,deviceScaleFactor:1,mobile:false});
 assert(await ev("document.documentElement.scrollWidth<=innerWidth"));
+if(offlineMode==="--with-offline"){
+  const META="familiengewebe.offline.v1.session",DATA="familiengewebe.offline.v1.snapshot";
+  await wait("navigator.serviceWorker.controller !== null && !document.querySelector('#offline-save').disabled");
+  assert(await ev("localStorage.getItem("+JSON.stringify(DATA)+")===null"));
+  // The shell itself can be opened before explicit data enrollment.
+  await nav("/offline/");
+  await wait("document.querySelector('#offline-status').innerText.includes('Keine gültigen')");
+  await nav(home+"?from=2027-01-02");
+  await wait("!document.querySelector('#offline-save').disabled");
+  await ev("document.querySelector('#offline-save').click()");
+  await wait("document.querySelector('#offline-status').innerText.includes('24 Stunden gespeichert')");
+  const saved=await ev("JSON.parse(localStorage.getItem("+JSON.stringify(DATA)+"))");
+  assert(saved.projection.events.some(v=>v.includes("Offline shared event")));
+  assert(saved.projection.tasks.includes("Offline shared task"));
+  assert(saved.projection.shopping.includes("Offline shared milk"));
+  assert(!JSON.stringify(saved).includes("Offline private"));
+  assert(!JSON.stringify(saved).includes("Browser synthetic event"));
+  const cached=await ev("(async()=>{const keys=await caches.keys();return (await Promise.all(keys.map(async key=>(await (await caches.open(key)).keys()).map(r=>new URL(r.url).pathname)))).flat()})()");
+  assert(cached.includes("/offline/"));
+  assert(cached.every(p=>p==="/offline/"||p.startsWith("/static/planner/")));
+  // Page-local CDP emulation does not cover the service worker network.
+  // Stop only this disposable harness HTTP process, leaving the browser live.
+  async function server(action){
+    const ack=join(dirname(file),action+".ack");
+    if(existsSync(ack))unlinkSync(ack);
+    writeFileSync(join(dirname(file),action+".request"),"");
+    for(let i=0;i<200;i++){
+      if(existsSync(ack)){unlinkSync(ack);return;}
+      await new Promise(r=>setTimeout(r,50));
+    }
+    throw Error("Synthetic server transition timed out: "+action);
+  }
+  await server("stop");
+  await cdp("Page.navigate",{url:base+home});
+  await wait("location.pathname==='/offline/' && document.body.innerText.includes('Offline shared task')");
+  assert(!(await ev("document.body.innerText.includes('Offline private')")));
+  assert(await ev("document.querySelector('#offline-status').innerText.includes('Stand:')"));
+  // Expiry removes the copy; reinstate a fresh synthetic saved copy to test logout.
+  await ev("(()=>{const key="+JSON.stringify(DATA)+";const v=JSON.parse(localStorage.getItem(key));v.savedAt=Date.now()-86400001;localStorage.setItem(key,JSON.stringify(v));document.querySelector('#offline-refresh').click()})()");
+  await wait("document.querySelector('#offline-content').hidden && localStorage.getItem("+JSON.stringify(DATA)+")===null");
+  await server("start");
+  await nav(home+"?from=2027-01-02");
+  await wait("!document.querySelector('#offline-save').disabled");
+  await ev("document.querySelector('#offline-save').click()");
+  await wait("document.querySelector('#offline-status').innerText.includes('24 Stunden gespeichert')");
+  await nav("/offline/");
+  await wait("document.body.innerText.includes('Offline shared task')");
+  await ev("document.querySelector('#offline-delete').click()");
+  await wait("localStorage.getItem("+JSON.stringify(DATA)+")===null && document.querySelector('#offline-content').hidden");
+  await nav(home+"?from=2027-01-02");
+  await wait("!document.querySelector('#offline-save').disabled");
+  await ev("document.querySelector('#offline-save').click()");
+  await wait("document.querySelector('#offline-status').innerText.includes('24 Stunden gespeichert')");
+  // A genuinely revoked membership invalidates the previously enrolled copy.
+  await nav("/offline/");
+  await wait("document.body.innerText.includes('Offline shared task')");
+  await server("revoke");
+  await ev("document.querySelector('#offline-refresh').click()");
+  await wait("localStorage.getItem("+JSON.stringify(DATA)+")===null && document.querySelector('#offline-content').hidden");
+  await server("reactivate");
+  await nav(home+"?from=2027-01-02");
+  await wait("!document.querySelector('#offline-save').disabled");
+  // Hold a genuine successful response in the page while local deletion
+  // changes the epoch. Releasing it must not repopulate the deleted copy.
+  await ev("(()=>{const original=window.fetch;window.fetch=async(...args)=>{const response=await original(...args);await new Promise(resolve=>{window.releaseOfflineResponse=resolve});return response};document.querySelector('#offline-save').click()})()");
+  await wait("typeof window.releaseOfflineResponse==='function'");
+  await ev("document.querySelector('#offline-delete').click();window.releaseOfflineResponse()");
+  await wait("!document.querySelector('#offline-save').disabled && localStorage.getItem("+JSON.stringify(DATA)+")===null");
+  await nav(home+"?from=2027-01-02");
+  await wait("!document.querySelector('#offline-save').disabled");
+  await ev("document.querySelector('#offline-save').click()");
+  await wait("document.querySelector('#offline-status').innerText.includes('24 Stunden gespeichert')");
+  console.log("PASS actual service worker offline navigation, shared-only cache, expiry, explicit deletion, revoked membership and late response exclusion");
+}
 await ev("document.querySelector('header form').requestSubmit()");
 await wait("location.pathname==='/login/'");
+if(offlineMode==="--with-offline") assert(await ev("localStorage.getItem('familiengewebe.offline.v1.snapshot')===null"));
 await login("browser-b");
 await nav(home+"?from=2027-01-02");
 assert(!(await ev("document.body.innerText.includes('Browser synthetic event')")));
 assert(!(await ev("document.body.innerText.includes('Browser synthetic import')")));
+if(offlineMode==="--with-offline") { await nav("/offline/"); await wait("document.querySelector('#offline-status').innerText.includes('Keine gültigen')"); console.log("PASS logout and second-session offline exclusion"); }
 console.log("PASS actual Chrome mobile/desktop login, event creation, private calendar, logout and second-member exclusion");
-}finally{ws.close();}
+}finally{
+  // Ask the browser to flush and close its own profile before the parent removes it.
+  try { await cdp("Browser.close"); } catch { /* Chrome may close the socket before acknowledging. */ }
+  ws.close();
+}

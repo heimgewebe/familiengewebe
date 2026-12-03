@@ -1,0 +1,25 @@
+{
+  "name": "Familiengewebe",
+  "short_name": "Familiengewebe",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "lang": "de",
+  "background_color": "#f6f5f0",
+  "theme_color": "#28674e",
+  "icons": [
+    {
+      "src": "/static/planner/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/static/planner/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

@@ -11,6 +11,7 @@ from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm
 from .services import membership, visible, calendar, create_entry, completion, update_event, OperationConflict
 from .calendar_core import expand
 from .ical_export import serialize_calendar
+from .pwa_views import offline_binding
 
 
 def private_responses(get_response):
@@ -19,6 +20,7 @@ def private_responses(get_response):
         response["Cache-Control"] = "no-store"
         response["Content-Security-Policy"] = (
             "default-src 'none'; style-src 'self'; img-src 'self'; "
+            "script-src 'self'; worker-src 'self'; manifest-src 'self'; "
             "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'")
         return response
     return middleware
@@ -166,7 +168,10 @@ def _project(rows, fields):
 def snapshot(request, household_id):
     """Shared-only versioned projection for the authenticated web UI."""
     member = membership(request.user, household_id)
-    return shared_snapshot(request, member)
+    response = shared_snapshot(request, member)
+    if response.status_code == 200:
+        response["X-Familiengewebe-Offline-Binding"] = offline_binding(request)
+    return response
 
 
 def shared_snapshot(request, member):

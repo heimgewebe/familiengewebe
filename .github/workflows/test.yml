@@ -31,6 +31,13 @@ jobs:
           python manage.py test familiengewebe.planner
           python -m tests.planner_http_probe
           python -m tests.planner_migration_probe
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: matrix.python == '3.13'
+        with:
+          node-version: '24'
+      - name: Real browser private and offline flow
+        if: matrix.python == '3.13'
+        run: python -m tests.planner_browser_probe --with-import --with-offline
   postgres:
     runs-on: ubuntu-latest
     timeout-minutes: 8
