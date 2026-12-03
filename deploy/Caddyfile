@@ -17,6 +17,9 @@
         handle {
             reverse_proxy unix//run/familiengewebe/gunicorn.sock {
                 header_up -Forwarded
+                header_up -X-Script-Name
+                header_up -X-Remote-User
+                header_up -Remote-User
                 header_up -X-Forwarded-SSL
                 header_up -X-Forwarded-Protocol
                 header_up -X-Forwarded-Host

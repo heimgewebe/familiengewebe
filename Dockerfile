@@ -13,7 +13,7 @@ RUN install -d -o 10001 -g 10001 -m 0700 /run/familiengewebe \
     PGDATABASE=unused PGUSER=unused PGHOST=unused \
     python manage.py collectstatic --noinput
 USER 10001:10001
-CMD ["sh", "-ec", "python manage.py migrate --noinput && exec gunicorn -c /app/gunicorn.conf.py 'django.core.wsgi:get_wsgi_application()'"]
+CMD ["sh", "-ec", "python manage.py migrate --noinput && exec gunicorn -c /app/gunicorn.conf.py familiengewebe.planner.wsgi:application"]
 
 FROM caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS proxy
 COPY --from=app /app/staticfiles /srv/static

@@ -1,0 +1,44 @@
+"""Session-authenticated, CSRF-protected enrollment; credential displayed once."""
+from django.contrib.auth.decorators import login_required
+from django.http import HttpResponse, Http404
+from django.shortcuts import render, redirect, get_object_or_404
+from django.views.decorators.http import require_http_methods
+from .calendar_devices import issue_device, revoke_device
+from .models import CalendarDevice
+from .services import membership
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def calendar_devices(request, household_id):
+    member = membership(request.user, household_id)
+    if request.method == "POST":
+        action = request.POST.get("action")
+        if action == "issue":
+            try:
+                login, secret = issue_device(request.user, member.pk, request.POST.get("label"))
+            except ValueError:
+                return HttpResponse("Bitte einen Gerätenamen (maximal 100 Zeichen) angeben.", status=400)
+            except PermissionError:
+                raise Http404 from None
+            return render(request, "planner/device_issued.html", {
+                "household": member.household, "device_login": login, "device_password": secret,
+                "dav_url": request.build_absolute_uri("/dav/" + login + "/shared/"),
+            })
+        if action == "revoke":
+            from uuid import UUID
+            try:
+                device_id = UUID(request.POST.get("device_id", ""))
+            except ValueError:
+                raise Http404 from None
+            row = get_object_or_404(CalendarDevice, pk=device_id, member=member)
+            try:
+                revoke_device(request.user, "device-" + row.pk.hex)
+            except PermissionError:
+                raise Http404 from None
+            return redirect("calendar_devices", household_id=household_id)
+        return HttpResponse("Ungültige Aktion", status=400)
+    return render(request, "planner/devices.html", {
+        "household": member.household,
+        "devices": CalendarDevice.objects.filter(member=member).order_by("-created_at"),
+    })

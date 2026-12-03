@@ -52,6 +52,7 @@ class Event(Owned):
     cancelled_dates = models.JSONField(default=list, blank=True)
     removed = models.BooleanField(default=False)
     series_end = models.DateField(editable=False, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
 
     def calculate_series_end(self):
         from .calendar_core import series_end_date
@@ -67,6 +68,8 @@ class Event(Owned):
             self.series_end = self.calculate_series_end()
             if fields is not None:
                 kwargs["update_fields"] = set(fields) | {"series_end"}
+        if kwargs.get("update_fields"):
+            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"updated_at"}
         return super().save(*args, **kwargs)
 
     def clean(self):
@@ -131,3 +134,15 @@ class CreationReceipt(models.Model):
             models.CheckConstraint(condition=Q(kind__in=["event", "task", "shopping"]),
                                    name="valid_create_kind"),
         ]
+
+
+class CalendarDevice(models.Model):
+    """One revocable, shared-read-only capability for exactly one membership."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    member = models.ForeignKey(Membership, on_delete=models.PROTECT)
+    label = models.CharField(max_length=100)
+    secret_digest = models.CharField(max_length=64, editable=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+    revoked_at = models.DateTimeField(null=True, editable=False)
+
+    # Scope is deliberately fixed by the service: never private or write.

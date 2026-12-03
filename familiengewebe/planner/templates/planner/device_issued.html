@@ -1,0 +1,6 @@
+{% extends "planner/base.html" %}{% block content %}
+<h1>Kalendergerät eingerichtet</h1><p>Diese Zugangsdaten werden nur jetzt angezeigt. Im Kalenderprogramm als CalDAV-Konto eintragen; nicht weitergeben.</p>
+<dl><dt>Kalender-URL</dt><dd><code>{{ dav_url }}</code></dd><dt>Benutzername</dt><dd><code>{{ device_login }}</code></dd><dt>Gerätepasswort</dt><dd><code>{{ device_password }}</code></dd></dl>
+<p>Der Zugriff ist nur lesend und auf gemeinsame Termine begrenzt.</p>
+<p><a href="{% url 'calendar_devices' household.id %}">Zur Geräteübersicht</a></p>
+{% endblock %}

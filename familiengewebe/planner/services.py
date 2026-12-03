@@ -4,6 +4,7 @@ import json
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import transaction
 from django.db.models import Q, F
+from django.utils import timezone
 from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from .models import Membership, Event, Task, ShoppingItem, Owned, CreationReceipt
@@ -117,7 +118,7 @@ def update_event(member, item_id, revision, changes):
         values = {**current, **{k: changes[k] for k in date_fields if k in changes}}
         changes = {**changes, "series_end": series_end_date(values["start"], values["end"],
                    values["frequency"], values["repeat_count"])}
-    if rows.filter(revision=revision).update(**changes, revision=F("revision") + 1):
+    if rows.filter(revision=revision).update(**changes, revision=F("revision") + 1, updated_at=timezone.now()):
         return True
     if not rows.exists():
         raise Http404
