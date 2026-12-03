@@ -1,0 +1,82 @@
+# Only loopback HTTP, for an already authorized TLS ingress with a dedicated
+# private hostname. Never route a public listener to this service.
+services:
+  db:
+    image: postgres:17.11@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
+    environment:
+      POSTGRES_DB: familiengewebe
+      POSTGRES_USER: familiengewebe
+      POSTGRES_PASSWORD: ${FAMILIENGEWEBE_DB_PASSWORD:?private database password required}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [data]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "familiengewebe", "-d", "familiengewebe"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    mem_limit: 384m
+    cpus: 0.5
+
+  app:
+    build:
+      context: .
+      target: app
+    environment:
+      FAMILIENGEWEBE_LOCAL_DEMO: "0"
+      FAMILIENGEWEBE_SECRET_KEY: ${FAMILIENGEWEBE_SECRET_KEY:?private Django secret required}
+      FAMILIENGEWEBE_HOSTS: ${FAMILIENGEWEBE_HOST:?dedicated private TLS hostname required}
+      FAMILIENGEWEBE_STATIC_ROOT: /app/staticfiles
+      PGHOST: db
+      PGDATABASE: familiengewebe
+      PGUSER: familiengewebe
+      PGPASSWORD: ${FAMILIENGEWEBE_DB_PASSWORD:?private database password required}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - socket:/run/familiengewebe
+    networks: [data]
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    healthcheck:
+      test: ["CMD-SHELL", "test -S /run/familiengewebe/gunicorn.sock"]
+      interval: 3s
+      timeout: 2s
+      retries: 20
+    restart: unless-stopped
+    mem_limit: 384m
+    cpus: 0.5
+
+  proxy:
+    build:
+      context: .
+      target: proxy
+    environment:
+      FAMILIENGEWEBE_HOST: ${FAMILIENGEWEBE_HOST:?dedicated private TLS hostname required}
+    depends_on:
+      app:
+        condition: service_healthy
+    volumes:
+      - socket:/run/familiengewebe:ro
+    ports:
+      - "127.0.0.1:${FAMILIENGEWEBE_PORT:?dedicated unused loopback port required}:8080"
+    networks: [front]
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+      - /config:uid=10001,gid=10001,mode=0700,size=16m
+      - /data:uid=10001,gid=10001,mode=0700,size=16m
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.25
+
+volumes:
+  pgdata:
+  socket:
+networks:
+  data:
+    internal: true
+  front:

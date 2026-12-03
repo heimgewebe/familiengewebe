@@ -3,6 +3,7 @@
   "required_checks": [
     "test (3.11)",
     "test (3.13)",
-    "postgres"
+    "postgres",
+    "production-compose"
   ]
 }

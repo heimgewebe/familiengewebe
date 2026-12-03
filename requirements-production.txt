@@ -1,0 +1,4 @@
+-r requirements-test.txt
+psycopg[binary]==3.3.4
+gunicorn==23.0.0
+packaging==25.0

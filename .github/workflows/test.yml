@@ -53,3 +53,11 @@ jobs:
           test -x "$bindir/initdb"
           printf '%s\n' "$bindir" >> "$GITHUB_PATH"
       - run: python -m tests.planner_postgres_probe
+  production-compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -m tests.production_compose_probe
