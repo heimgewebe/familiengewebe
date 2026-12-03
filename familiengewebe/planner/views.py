@@ -164,8 +164,13 @@ def _project(rows, fields):
 @login_required
 @require_GET
 def snapshot(request, household_id):
-    """Shared-only versioned projection; NOT a native widget or NABU login flow."""
+    """Shared-only versioned projection for the authenticated web UI."""
     member = membership(request.user, household_id)
+    return shared_snapshot(request, member)
+
+
+def shared_snapshot(request, member):
+    """One bounded shared-only projection for web and device clients."""
     try:
         start, end = _window(request, snapshot=True)
         invalid = []

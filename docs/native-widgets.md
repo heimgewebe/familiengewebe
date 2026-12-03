@@ -1,0 +1,64 @@
+# Native Widgets
+
+Ein gemeinsamer Gerätezugangsdienst für Android und iPad; keine neue
+Datenautorität. Im Haushalt unter Gerätezugänge ausdrücklich Native Widgets
+auswählen. Die beim Anlegen einmalig gezeigte HTTPS-URL, der Gerätebenutzer und
+das Gerätepasswort gehören ausschließlich in die native App.
+
+`GET /api/v1/widget/snapshot/` mit HTTP Basic Auth über vertrauenswürdiges HTTPS.
+Das Credential bindet den Haushalt; kein Benutzer- oder Haushaltsparameter,
+kein Sitzungs-Cookie-Fallback. Dieselbe begrenzte gemeinsame Projektion wie
+die Webansicht: Termine, offene Aufgaben und Einkäufe, inklusive
+Truncation-/Invaliditätskennzeichen. Unterstützte Abfrageparameter from
+(ISO-Datum), days (1/7/31); standardmäßig die nächsten sieben Tage.
+CalDAV-Zugangsdaten funktionieren hier nicht und Widget-Zugangsdaten
+funktionieren nicht am DAV-Endpunkt. Beim Restore invalidiert der bestehende
+Befehl beide Credential-Arten.
+
+## Android
+
+Tatsächlicher Glance-AppWidgetReceiver, Kotlin, Android 8+.
+Einrichtung in der App, Platzierung über die Widget-Auswahl des Launchers.
+30-minütige WorkManager-Aktualisierung (nicht garantiert; Android plant),
+manuelle Aktualisierung und lokales Entfernen in der App. Darstellung mit
+Abrufzeit, begrenzten Einträgen und Unvollständigkeitsanzeige. Kein
+Zugriff auf persönliche Daten, keine Hintergrundschreiboperationen.
+Kein Klartext-HTTP, keine automatischen Redirects mit Zugangsdaten.
+Gerätezustand ausschließlich im App-Sandbox-noBackup-Verzeichnis;
+nach Widerruf bzw. fehlgeschlagenem Abruf wird die Anzeige beim nächsten
+Update geleert. Bereits gerenderte Launcher-Daten kann der Server nicht
+sofort entfernen; das Abrufdatum bleibt sichtbar. Keine Garantie einer
+exakten Ablaufzeit bei OS-Suspendierung.
+
+Build aus mobile/android: JDK 17, Android SDK 35, Gradle 8.11.1:
+`gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug`.
+CI stellt den Debug-APK als kurzlebiges Artefakt für Geräteproben bereit.
+Der Debug-Build ist ausschließlich zur Geräteprobe bestimmt; echte
+Signierung/Updatekontinuität und Installationsabnahme separat.
+Keine produktiven Schlüssel im Repository oder im CI.
+
+## iPad
+
+Native SwiftUI-App und WidgetKit-Erweiterung mit demselben Datenvertrag.
+Gerätezugang wird vor Speicherung über den echten HTTPS-Endpunkt geprüft.
+App und Extension nutzen eine gemeinsame systemeigene Keychain-Gruppe;
+das Credential ist nicht synchronisierbar und an dieses Gerät gebunden.
+Keine separaten Schlüssel, App-Group-Dateien oder Cloud-Synchronisierung.
+WidgetKit-Timeline mit kleinen, mittleren, großen und extragroßen
+Startbildschirm-Widgets, Abrufzeit, Unvollständigkeit und einem expliziten
+Ablaufeintrag nach einer Stunde. Refresh nach 30 Minuten angefordert;
+iPadOS entscheidet über tatsächliche Aktualisierung. Widerruf greift bei
+nächster Abfrage; lokal bereits gerenderte Einträge lassen sich nicht vom
+Server augenblicklich entfernen. Keine personenbezogenen Vorschau-Daten.
+
+Build auf macOS mit Xcode, XcodeGen 2.44.1 und iOS-17+-SDK:
+`cd mobile/ios && swift test && xcodegen generate --spec project.yml`.
+Simulator-Build mit `xcodebuild -project Familiengewebe.xcodeproj -scheme Familiengewebe -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`.
+
+Für das tatsächliche iPad müssen App und Widget mit derselben autorisierten
+Apple-Entwickleridentität und gemeinsamer Keychain-Berechtigung signiert
+und installiert werden. Keine Apple-Zertifikate, Team-IDs oder Profile
+werden für den Simulator-Build erzeugt oder im Repo gespeichert. Eine
+erfolgreiche Kompilierung beweist noch keine Geräteinstallation, Keychain-
+Freigabe auf Hardware oder Widget-Aktualisierung im echten Launcher.
+PWA-Verknüpfungen ersetzen keine nativen Widgets.

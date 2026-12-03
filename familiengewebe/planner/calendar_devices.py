@@ -1,4 +1,4 @@
-"""Revocable device access; fixed scope: shared calendar, read only."""
+"""Revocable device access; distinct, immutable shared-read scopes."""
 import hashlib
 import hmac
 import re
@@ -13,8 +13,8 @@ LOGIN = re.compile(r"device-([0-9a-f]{32})", re.ASCII)
 SECRET = re.compile(r"[A-Za-z0-9_-]{43}", re.ASCII)
 
 
-def _digest(secret):
-    return hashlib.sha256(b"familiengewebe:caldav:shared-read:v1\0" + secret.encode("ascii")).hexdigest()
+def _digest(secret, scope):
+    return hashlib.sha256(("familiengewebe:" + scope + ":shared-read:v1\0").encode("ascii") + secret.encode("ascii")).hexdigest()
 
 
 def _id(login):
@@ -23,12 +23,14 @@ def _id(login):
 
 
 @transaction.atomic
-def issue_device(actor, membership_id, label):
+def issue_device(actor, membership_id, label, *, scope=CalendarDevice.Scope.CALDAV):
     """Issue only for the authenticated actor's active membership; return secret once."""
     if not actor.is_authenticated or not actor.is_active:
         raise PermissionError("active membership required")
     if not isinstance(label, str) or not label.strip() or len(label) > 100:
         raise ValueError("invalid device label")
+    if scope not in CalendarDevice.Scope.values:
+        raise ValueError("invalid device scope")
     member = Membership.objects.select_for_update().filter(
         pk=membership_id, user_id=actor.pk, active=True, user__is_active=True
     ).first()
@@ -36,25 +38,25 @@ def issue_device(actor, membership_id, label):
         raise PermissionError("active membership required")
     secret = secrets.token_urlsafe(32)
     row = CalendarDevice.objects.create(member=member, label=label.strip(),
-                                        secret_digest=_digest(secret))
+                                        scope=scope, secret_digest=_digest(secret, scope))
     return "device-" + row.pk.hex, secret
 
 
-def active_device(login):
+def active_device(login, *, scope=CalendarDevice.Scope.CALDAV):
     pk = _id(login)
-    if pk is None:
+    if pk is None or scope not in CalendarDevice.Scope.values:
         return None
     return CalendarDevice.objects.select_related("member").filter(
-        pk=pk, revoked_at__isnull=True, member__active=True, member__user__is_active=True
+        pk=pk, scope=scope, revoked_at__isnull=True, member__active=True, member__user__is_active=True
     ).first()
 
 
-def authenticate_device(login, secret):
-    if not isinstance(secret, str) or not SECRET.fullmatch(secret):
+def authenticate_device(login, secret, *, scope=CalendarDevice.Scope.CALDAV):
+    if scope not in CalendarDevice.Scope.values or not isinstance(secret, str) or not SECRET.fullmatch(secret):
         return None
-    row = active_device(login)
+    row = active_device(login, scope=scope)
     expected = row.secret_digest if row is not None else "0" * 64
-    matched = hmac.compare_digest(expected, _digest(secret))
+    matched = hmac.compare_digest(expected, _digest(secret, scope))
     return row.member if matched and row is not None else None
 
 

@@ -138,6 +138,11 @@ class CreationReceipt(models.Model):
 
 class CalendarDevice(models.Model):
     """One revocable, shared-read-only capability for exactly one membership."""
+    class Scope(models.TextChoices):
+        CALDAV = "caldav", "Kalender (CalDAV)"
+        WIDGET = "widget", "Widgets (gemeinsame Termine, Aufgaben, Einkauf)"
+
+    scope = models.CharField(max_length=6, choices=Scope.choices, default=Scope.CALDAV, editable=False)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     member = models.ForeignKey(Membership, on_delete=models.PROTECT)
     label = models.CharField(max_length=100)
@@ -145,4 +150,6 @@ class CalendarDevice(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     revoked_at = models.DateTimeField(null=True, editable=False)
 
-    # Scope is deliberately fixed by the service: never private or write.
+    class Meta:
+        constraints = [models.CheckConstraint(condition=Q(scope__in=["caldav", "widget"]),
+                                              name="device_valid_scope")]

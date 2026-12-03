@@ -8,6 +8,7 @@ from html import unescape
 from http.client import HTTPConnection
 from http.cookies import SimpleCookie
 import os
+import json
 import re
 from pathlib import Path
 import secrets
@@ -116,7 +117,7 @@ def main():
                     "X-Forwarded-SSL": "off", "X-Forwarded-Protocol": "http"})[0] == 200
             seed = (
                 "from django.contrib.auth import get_user_model;"
-                "from familiengewebe.planner.models import Household,Membership,Event;"
+                "from familiengewebe.planner.models import Household,Membership,Event,Task,ShoppingItem;"
                 "h=Household.objects.create(name='Synthetic compose household');"
                 f"a=get_user_model().objects.create_user(username='probe-a',password={PASSWORD!r});"
                 f"b=get_user_model().objects.create_user(username='probe-b',password={PASSWORD!r});"
@@ -126,7 +127,11 @@ def main():
                 "mo=Membership.objects.create(user=b,household=other);"
                 "Event.objects.create(owner=ma,title='Shared synthetic DAV event',start='2027-01-02',end='2027-01-03');"
                 "Event.objects.create(owner=ma,title='Private synthetic DAV event',visibility='private',start='2027-01-02',end='2027-01-03');"
-                "Event.objects.create(owner=mo,title='Other household DAV event',start='2027-01-02',end='2027-01-03');print(h.pk)"
+                "Event.objects.create(owner=mo,title='Other household DAV event',start='2027-01-02',end='2027-01-03');"
+                "Task.objects.create(owner=ma,title='Shared synthetic task');"
+                "Task.objects.create(owner=ma,title='Private synthetic task',visibility='private');"
+                "ShoppingItem.objects.create(owner=ma,title='Shared synthetic purchase');"
+                "ShoppingItem.objects.create(owner=mo,title='Foreign synthetic purchase');print(h.pk)"
             )
             out = compose("exec", "-T", "app", "python", "manage.py", "shell",
                           "-c", seed, capture_output=True, text=True)
@@ -169,10 +174,32 @@ def main():
             assert request(href, extra={**dav_auth, "If-None-Match": etag})[0] == 304
             assert request(href, extra=dav_auth, method="DELETE")[0] == 405
             print("PASS mounted DAV discovery, read-only shared scope, no session fallback, conditional GET", flush=True)
+            widget_path = "/api/v1/widget/snapshot/?from=2027-01-02&days=7"
+            status, _, body = request(device_path, a, {
+                "action": "issue", "scope": "widget", "label": "Synthetic phone",
+                "csrfmiddlewaretoken": a["csrftoken"]})
+            assert status == 200
+            widget_url, widget_login, widget_secret = [unescape(value) for value in re.findall(
+                r"<code>([^<]+)</code>", body.decode("utf-8"))]
+            assert widget_url == "https://" + HOST + "/api/v1/widget/snapshot/"
+            widget_auth = {"Authorization": "Basic " + b64encode(
+                (widget_login + ":" + widget_secret).encode()).decode()}
+            status, headers, body = request(widget_path, extra=widget_auth)
+            assert status == 200 and ("cache-control", "no-store") in [(k.lower(), v) for k,v in headers]
+            widget = json.loads(body)
+            assert widget["schema_version"] == 1
+            assert [row["title"] for row in widget["events"]["items"]] == ["Shared synthetic DAV event"]
+            assert [row["title"] for row in widget["tasks"]["items"]] == ["Shared synthetic task"]
+            assert [row["title"] for row in widget["shopping"]["items"]] == ["Shared synthetic purchase"]
+            assert request(widget_path, cookies=a)[0] == 401
+            assert request(widget_path, extra=dav_auth)[0] == 401
+            assert request(href, extra=widget_auth)[0] in (401, 403, 404)
+            print("PASS widget enrollment, shared snapshot, no cookie or DAV-scope fallback", flush=True)
             compose("restart", "app", "proxy")
             wait_ready()
             assert b"Synthetic compose household" in request(path, login("probe-b"))[2]
             assert request(href, extra=dav_auth)[0] == 200
+            assert request(widget_path, extra=widget_auth)[0] == 200
             # Dump/restore in a separate database of this synthetic cluster.
             # Off-host recovery remains a separate production prerequisite.
             archive = root / "probe.dump"
@@ -184,6 +211,9 @@ def main():
             assert request(device_path, a, {"action": "revoke", "device_id": device_login[7:],
                     "csrfmiddlewaretoken": a["csrftoken"]})[0] == 302
             assert request(href, extra=dav_auth)[0] in (401, 403, 404)
+            assert request(device_path, a, {"action": "revoke", "device_id": widget_login[7:],
+                    "csrfmiddlewaretoken": a["csrftoken"]})[0] == 302
+            assert request(widget_path, extra=widget_auth)[0] == 401
             compose("exec", "-T", "db", "createdb", "-U", "familiengewebe", "recovery_probe")
             with archive.open("rb") as stream:
                 compose("exec", "-T", "db", "pg_restore", "-U", "familiengewebe",
@@ -193,7 +223,7 @@ def main():
             compose("exec", "-T", "-e", "PGDATABASE=recovery_probe", "app",
                     "python", "manage.py", "shell", "-c",
                     "from familiengewebe.planner.models import CalendarDevice;"
-                    "assert CalendarDevice.objects.filter(revoked_at__isnull=True).count()==1",
+                    "assert CalendarDevice.objects.filter(revoked_at__isnull=True).count()==2",
                     capture_output=True, text=True)
             compose("exec", "-T", "-e", "PGDATABASE=recovery_probe", "app",
                     "python", "manage.py", "invalidate_restored_access", "--confirm-restored-database")
@@ -210,7 +240,7 @@ def main():
                           capture_output=True, text=True)
             assert out.returncode == 0
             print("PASS compose boot, exact host, static, scheme normalization, "
-                  "secure cookies, CSRF, login, persistence, DAV, logical restore and restored-access invalidation")
+                  "secure cookies, CSRF, login, persistence, DAV, widget access, logical restore and restored-access invalidation")
         finally:
             compose("down", "--volumes", "--remove-orphans")
 
