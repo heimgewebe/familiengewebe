@@ -1,0 +1,9 @@
+{% extends "planner/base.html" %}{% block content %}
+<p><a href="{% url 'dashboard' household.id %}">Zurück zum Kalender</a></p>
+<h1>Kalendergeräte</h1>
+<p>Ein Gerät erhält ausschließlich lesenden Zugriff auf die gemeinsamen Termine. Persönliche Termine, Aufgaben und Einkaufslisten bleiben ausgeschlossen.</p>
+<section class="panel"><h2>Gerät hinzufügen</h2>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="issue"><label for="label">Gerätename</label> <input id="label" name="label" required maxlength="100"><button>Gerätezugang erstellen</button></form></section>
+<section class="panel"><h2>Meine Geräte</h2>{% for device in devices %}<article><p>{{ device.label }} · {{ device.created_at|date:"j. M Y H:i" }}{% if device.revoked_at %} · Widerrufen{% endif %}</p>{% if not device.revoked_at %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="revoke"><input type="hidden" name="device_id" value="{{ device.id }}"><button>Gerätezugang widerrufen</button></form>{% endif %}</article>{% empty %}<p>Noch keine Geräte.</p>{% endfor %}</section>
+<p>Ein Widerruf verhindert zukünftige Serverzugriffe; bereits synchronisierte Daten müssen auf dem Gerät selbst gelöscht werden.</p>
+{% endblock %}

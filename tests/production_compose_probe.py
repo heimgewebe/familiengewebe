@@ -3,9 +3,12 @@
 Run on a disposable Docker-capable runner (or isolated operator scope).
 The randomly named project and its volumes are always removed.
 """
+from base64 import b64encode
+from html import unescape
 from http.client import HTTPConnection
 from http.cookies import SimpleCookie
 import os
+import re
 from pathlib import Path
 import secrets
 import socket
@@ -13,6 +16,7 @@ import subprocess
 import tempfile
 import time
 from urllib.parse import urlencode
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "familiengewebe-probe.invalid"
@@ -47,7 +51,7 @@ def main():
             return subprocess.run(prefix + list(args), cwd=ROOT, env=env,
                                   check=True, timeout=600, **kwargs)
 
-        def request(path, cookies=None, data=None, extra=None, host=HOST):
+        def request(path, cookies=None, data=None, extra=None, host=HOST, *, method=None, raw=None):
             headers = {"Host": host, **(extra or {})}
             if cookies:
                 headers["Cookie"] = "; ".join(f"{k}={v}" for k, v in cookies.items())
@@ -58,8 +62,8 @@ def main():
                 data = urlencode(data).encode()
             conn = HTTPConnection("127.0.0.1", port, timeout=8)
             try:
-                conn.request("POST" if data is not None else "GET",
-                             path, body=data, headers=headers)
+                conn.request(method or ("POST" if data is not None else "GET"),
+                             path, body=raw if raw is not None else data, headers=headers)
                 response = conn.getresponse()
                 body = response.read(1024 * 1024)
                 return response.status, response.getheaders(), body
@@ -112,12 +116,17 @@ def main():
                     "X-Forwarded-SSL": "off", "X-Forwarded-Protocol": "http"})[0] == 200
             seed = (
                 "from django.contrib.auth import get_user_model;"
-                "from familiengewebe.planner.models import Household,Membership;"
+                "from familiengewebe.planner.models import Household,Membership,Event;"
                 "h=Household.objects.create(name='Synthetic compose household');"
                 f"a=get_user_model().objects.create_user(username='probe-a',password={PASSWORD!r});"
                 f"b=get_user_model().objects.create_user(username='probe-b',password={PASSWORD!r});"
-                "Membership.objects.create(user=a,household=h);"
-                "Membership.objects.create(user=b,household=h);print(h.pk)"
+                "ma=Membership.objects.create(user=a,household=h);"
+                "Membership.objects.create(user=b,household=h);"
+                "other=Household.objects.create(name='Other synthetic household');"
+                "mo=Membership.objects.create(user=b,household=other);"
+                "Event.objects.create(owner=ma,title='Shared synthetic DAV event',start='2027-01-02',end='2027-01-03');"
+                "Event.objects.create(owner=ma,title='Private synthetic DAV event',visibility='private',start='2027-01-02',end='2027-01-03');"
+                "Event.objects.create(owner=mo,title='Other household DAV event',start='2027-01-02',end='2027-01-03');print(h.pk)"
             )
             out = compose("exec", "-T", "app", "python", "manage.py", "shell",
                           "-c", seed, capture_output=True, text=True)
@@ -127,9 +136,43 @@ def main():
             assert request(path, a)[0] == 200
             assert b"Synthetic compose household" in request(path, a)[2]
             assert request(path)[0] == 302
+            device_path = path + "calendar/devices/"
+            status, headers, body = request(device_path, a, {
+                "action": "issue", "label": "Synthetic tablet",
+                "csrfmiddlewaretoken": a["csrftoken"]})
+            assert status == 200 and ("cache-control", "no-store") in [(k.lower(), v) for k,v in headers]
+            dav_url, device_login, device_secret = [unescape(value) for value in re.findall(
+                r"<code>([^<]+)</code>", body.decode("utf-8"))]
+            dav_path = "/dav/" + device_login + "/shared/"
+            assert dav_url == "https://" + HOST + dav_path
+            assert device_secret.encode() not in request(device_path, a)[2]
+            dav_auth = {"Authorization": "Basic " + b64encode(
+                (device_login + ":" + device_secret).encode()).decode()}
+            assert request("/.well-known/caldav")[0] == 301
+            propfind = b'<D:propfind xmlns:D="DAV:"><D:prop><D:current-user-principal/></D:prop></D:propfind>'
+            status, _, body = request("/dav/", extra={**dav_auth, "Depth": "0",
+                "Content-Type": "application/xml"}, method="PROPFIND", raw=propfind)
+            assert status == 207 and ("/dav/" + device_login + "/").encode() in body
+            query = b'<C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav"><D:prop><D:getetag/><C:calendar-data/></D:prop><C:filter><C:comp-filter name="VCALENDAR"><C:comp-filter name="VEVENT"/></C:comp-filter></C:filter></C:calendar-query>'
+            status, _, body = request(dav_path, extra={**dav_auth, "Depth": "1",
+                "Content-Type": "application/xml"}, method="REPORT", raw=query)
+            assert status == 207 and b"Shared synthetic DAV event" in body
+            assert b"Private synthetic DAV event" not in body and b"Other household DAV event" not in body
+            href = next(node.text for node in ElementTree.fromstring(body).iter("{DAV:}href")
+                        if node.text and node.text.endswith(".ics"))
+            assert href.startswith(dav_path)
+            assert request(href, cookies=a)[0] in (401, 403, 404)
+            status, headers, body = request(href, extra={**dav_auth, "X-Script-Name": "/wrong",
+                                                        "X-Remote-User": "other"})
+            assert status == 200 and b"Shared synthetic DAV event" in body
+            etag = next(value for key,value in headers if key.lower() == "etag")
+            assert request(href, extra={**dav_auth, "If-None-Match": etag})[0] == 304
+            assert request(href, extra=dav_auth, method="DELETE")[0] == 405
+            print("PASS mounted DAV discovery, read-only shared scope, no session fallback, conditional GET", flush=True)
             compose("restart", "app", "proxy")
             wait_ready()
             assert b"Synthetic compose household" in request(path, login("probe-b"))[2]
+            assert request(href, extra=dav_auth)[0] == 200
             # Dump/restore in a separate database of this synthetic cluster.
             # Off-host recovery remains a separate production prerequisite.
             archive = root / "probe.dump"
@@ -137,22 +180,37 @@ def main():
                 compose("exec", "-T", "db", "pg_dump", "-U", "familiengewebe",
                         "-Fc", "familiengewebe", stdout=stream)
             assert archive.stat().st_size > 0
+            # The older dump contains a valid credential which is revoked now.
+            assert request(device_path, a, {"action": "revoke", "device_id": device_login[7:],
+                    "csrfmiddlewaretoken": a["csrftoken"]})[0] == 302
+            assert request(href, extra=dav_auth)[0] in (401, 403, 404)
             compose("exec", "-T", "db", "createdb", "-U", "familiengewebe", "recovery_probe")
             with archive.open("rb") as stream:
                 compose("exec", "-T", "db", "pg_restore", "-U", "familiengewebe",
                         "--exit-on-error", "--no-owner", "--no-acl",
                         "-d", "recovery_probe", stdin=stream)
+            # Verify the older snapshot really contains the formerly valid device.
+            compose("exec", "-T", "-e", "PGDATABASE=recovery_probe", "app",
+                    "python", "manage.py", "shell", "-c",
+                    "from familiengewebe.planner.models import CalendarDevice;"
+                    "assert CalendarDevice.objects.filter(revoked_at__isnull=True).count()==1",
+                    capture_output=True, text=True)
+            compose("exec", "-T", "-e", "PGDATABASE=recovery_probe", "app",
+                    "python", "manage.py", "invalidate_restored_access", "--confirm-restored-database")
             # Verify restored data via Django in a fresh process. No real data.
             out = compose("exec", "-T", "-e", "PGDATABASE=recovery_probe", "app",
                           "python", "manage.py", "shell", "-c",
-                          "from familiengewebe.planner.models import Household;"
+                          "from familiengewebe.planner.models import Household,CalendarDevice;"
                           "assert Household.objects.filter(name='Synthetic compose household').count()==1;"
                           "from django.contrib.auth import get_user_model;"
-                          "assert get_user_model().objects.filter(username__in=['probe-a','probe-b']).count()==2",
+                          "assert get_user_model().objects.filter(username__in=['probe-a','probe-b']).count()==2;"
+                          "from django.contrib.sessions.models import Session;"
+                          "assert not Session.objects.exists();"
+                          "assert not CalendarDevice.objects.filter(revoked_at__isnull=True).exists()",
                           capture_output=True, text=True)
             assert out.returncode == 0
             print("PASS compose boot, exact host, static, scheme normalization, "
-                  "secure cookies, CSRF, login, persistence, logical restore")
+                  "secure cookies, CSRF, login, persistence, DAV, logical restore and restored-access invalidation")
         finally:
             compose("down", "--volumes", "--remove-orphans")
 

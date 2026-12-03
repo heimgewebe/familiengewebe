@@ -7,3 +7,5 @@ timeout = 30
 graceful_timeout = 25
 secure_scheme_headers = {"X-FORWARDED-PROTO": "https"}
 accesslog = None
+# The application owns the DAV mount; clients cannot override WSGI paths.
+forwarder_headers = ""

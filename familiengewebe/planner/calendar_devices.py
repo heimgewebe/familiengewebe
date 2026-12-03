@@ -1,0 +1,79 @@
+"""Revocable device access; fixed scope: shared calendar, read only."""
+import hashlib
+import hmac
+import re
+import secrets
+from uuid import UUID
+
+from django.db import transaction
+from django.utils import timezone
+from .models import CalendarDevice, Membership
+
+LOGIN = re.compile(r"device-([0-9a-f]{32})", re.ASCII)
+SECRET = re.compile(r"[A-Za-z0-9_-]{43}", re.ASCII)
+
+
+def _digest(secret):
+    return hashlib.sha256(b"familiengewebe:caldav:shared-read:v1\0" + secret.encode("ascii")).hexdigest()
+
+
+def _id(login):
+    match = LOGIN.fullmatch(login) if isinstance(login, str) else None
+    return UUID(hex=match[1]) if match else None
+
+
+@transaction.atomic
+def issue_device(actor, membership_id, label):
+    """Issue only for the authenticated actor's active membership; return secret once."""
+    if not actor.is_authenticated or not actor.is_active:
+        raise PermissionError("active membership required")
+    if not isinstance(label, str) or not label.strip() or len(label) > 100:
+        raise ValueError("invalid device label")
+    member = Membership.objects.select_for_update().filter(
+        pk=membership_id, user_id=actor.pk, active=True, user__is_active=True
+    ).first()
+    if member is None:
+        raise PermissionError("active membership required")
+    secret = secrets.token_urlsafe(32)
+    row = CalendarDevice.objects.create(member=member, label=label.strip(),
+                                        secret_digest=_digest(secret))
+    return "device-" + row.pk.hex, secret
+
+
+def active_device(login):
+    pk = _id(login)
+    if pk is None:
+        return None
+    return CalendarDevice.objects.select_related("member").filter(
+        pk=pk, revoked_at__isnull=True, member__active=True, member__user__is_active=True
+    ).first()
+
+
+def authenticate_device(login, secret):
+    if not isinstance(secret, str) or not SECRET.fullmatch(secret):
+        return None
+    row = active_device(login)
+    expected = row.secret_digest if row is not None else "0" * 64
+    matched = hmac.compare_digest(expected, _digest(secret))
+    return row.member if matched and row is not None else None
+
+
+def device_membership(login):
+    row = active_device(login)
+    return row.member if row is not None else None
+
+
+@transaction.atomic
+def revoke_device(actor, login):
+    """The owner can revoke even after membership deactivation. No re-enable operation."""
+    if not actor.is_authenticated or not actor.is_active or _id(login) is None:
+        raise PermissionError("device owner required")
+    row = CalendarDevice.objects.select_for_update().filter(
+        pk=_id(login), member__user_id=actor.pk
+    ).first()
+    if row is None:
+        raise PermissionError("device owner required")
+    if row.revoked_at is None:
+        row.revoked_at = timezone.now()
+        row.save(update_fields=["revoked_at"])
+    return row.revoked_at

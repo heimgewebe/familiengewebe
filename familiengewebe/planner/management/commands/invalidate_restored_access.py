@@ -1,0 +1,21 @@
+"""Run on an isolated restored database before reopening any user access."""
+from django.contrib.sessions.models import Session
+from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
+from django.utils import timezone
+from familiengewebe.planner.models import CalendarDevice
+
+
+class Command(BaseCommand):
+    help = "Invalidate all recovered sessions and device access before restore admission."
+
+    def add_arguments(self, parser):
+        parser.add_argument("--confirm-restored-database", action="store_true")
+
+    def handle(self, *args, **options):
+        if not options["confirm_restored_database"]:
+            raise CommandError("Run only against an isolated restored database; explicit confirmation required.")
+        with transaction.atomic():
+            sessions, _ = Session.objects.all().delete()
+            devices = CalendarDevice.objects.filter(revoked_at__isnull=True).update(revoked_at=timezone.now())
+        self.stdout.write(f"Invalidated restored sessions={sessions}, devices={devices}")

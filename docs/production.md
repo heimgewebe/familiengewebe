@@ -85,13 +85,12 @@ Den Dump **nicht** über die laufende Produktionsdatenbank restaurieren.
 Eine getrennte, leere PostgreSQL-Instanz mit kompatibler Major-Version
 bereitstellen, den Dump mit `pg_restore --exit-on-error --no-owner --no-acl`
 einspielen und Migrationen der zugehörigen Release-Revision prüfen.
-Vor neuer Nutzerfreigabe alle wiederhergestellten Django-Sitzungen löschen
-(`python manage.py shell` mit
-`from django.contrib.sessions.models import Session; Session.objects.all().delete()`).
-Ein späteres Gerätecredential-Modell muss beim Restore ebenfalls alte
-Credentials vollständig invalidieren oder einen unabhängig erhaltenen
-Revocation-Epoch respektieren. Der aktuelle Stand besitzt keine persistenten
-CalDAV-/Widget-Gerätecredentials.
+Die wiederhergestellte Datenbank muss vor jeder erneuten Freigabe mit
+`python manage.py invalidate_restored_access --confirm-restored-database`
+bearbeitet werden. Dies löscht sämtliche wiederhergestellten Sitzungen und
+widerruft alle noch aktiven CalDAV-Gerätezugänge atomar. Erst danach Geräte
+neu anmelden; niemals alte Zugangsdaten aus einer Sicherung reaktivieren.
+Keine persistenten Widget-Gerätecredentials vorhanden.
 
 Der Restore ist erst erfolgreich nach unabhängigem Datenabgleich und
 frischer authentifizierter Nutzeranmeldung. Die Backup-Infrastruktur und
@@ -110,3 +109,12 @@ CSRF, Anmeldung, Neustart und einen logischen Restore in eine zweite
 Datenbank. Er löscht ausschließlich sein eigenes Probe-Projekt.
 Dieser lokale HTTP-Backend-Test simuliert die extern terminierte HTTPS-
 Anfrage; er beweist keinen echten TLS-Eingang und keine externe Recovery.
+
+## CalDAV
+
+Der gleiche Gunicorn-Prozess bedient `/dav/` und `/.well-known/caldav`. Anmeldung über
+Kalendergeräte in der Haushaltsansicht; nur gemeinsame Termine, ausschließlich lesend.
+Der private TLS-Hostname bleibt zwingend. Keine öffentliche Freigabe oder DAV-Mirror.
+Radicale ist eine separat bezogene GPLv3-Laufzeitabhängigkeit; kein kombiniertes Image
+öffentlich verteilen, bevor die Lizenzpflichten des Gesamtwerks geklärt sind. Native
+Apple-Kalender-/DAVx5-Abnahme und unabhängiger produktiver Restore bleiben erforderlich.

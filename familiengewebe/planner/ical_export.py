@@ -5,14 +5,14 @@ from icalendar import Calendar, Event
 MAX_EXPORT_EVENTS = 5000
 
 
-def serialize_calendar(occurrences):
+def serialize_calendar(occurrences, *, stamp=None):
     if len(occurrences) > MAX_EXPORT_EVENTS:
         raise ValueError("Zu viele Termine; bitte kleineren Zeitraum wählen.")
     calendar = Calendar()
     calendar.add("prodid", "-//Heimgewebe//Familiengewebe//DE")
     calendar.add("version", "2.0")
     calendar.add("calscale", "GREGORIAN")
-    stamp = datetime.now(timezone.utc)
+    stamp = stamp if stamp is not None else datetime.now(timezone.utc)
     for occurrence in occurrences:
         event = Event()
         # Stable across repeated exports. Recurrences are materialized as

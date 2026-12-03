@@ -10,7 +10,7 @@ Entwicklungsschnitt mit Django 5.2 LTS: Haushalte und Mitglieder, gemeinsame
 und private Ganztags-, Uhrzeit- und Serientermine, Aufgaben, Einkaufsartikel, revisionsgebundenes
 Abhaken, responsive Tages-, Wochen- und Monatsübersicht und gemeinsamer Widget-Snapshot (JSON) sowie authentifizierter ICS-Zeitraumexport.
 [Private Produktionskonfiguration (Kandidat)](docs/production.md); noch kein produktiver Betrieb, keine nativen Widgets,
-NABU-Laufzeitintegration oder externe Synchronisation.
+NABU-Laufzeitintegration. [Lesender CalDAV-Gerätezugang](docs/caldav.md) ist als integrierter Kandidat vorbereitet; native Client-Abnahme steht aus.
 
 ### Lokal mit synthetischen Daten
 
@@ -29,6 +29,8 @@ Nur lokale Testdaten. Die Entwicklungs-Sitzung wird bei neuem Prozess ohne
 explizit konfigurierte private Signaturbasis ungültig. `--insecure` dient
 ausschließlich lokaler statischer Auslieferung im Django-Entwicklungsserver.
 Keine Freigabe über LAN/Internet, keinen Reverse Proxy für diese Demo.
+Der Django-Demoserver ist nicht der DAV-Endpunkt; dafür die dokumentierte
+isolierte WSGI-/Compose-Probe verwenden.
 
 Tests in der Nix-Entwicklungsumgebung:
 
