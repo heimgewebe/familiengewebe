@@ -22,6 +22,12 @@ class LoginBudgetTests(SimpleTestCase):
         self.assertTrue(limit.admit("alice"))
         self.assertEqual(len(limit.attempts), 1)
 
+    def test_whitespace_variants_share_login_budget(self):
+        limit = LoginBudget(per_login=1, total=30)
+        self.assertTrue(limit.admit("alice"))
+        for variant in ("alice ", " alice", "\talice\n", "ＡＬＩＣＥ", "\u00a0alice\u00a0"):
+            self.assertFalse(limit.admit(variant), repr(variant))
+
     def test_threads_share_a_budget(self):
         limit = LoginBudget(per_login=6, total=30)
         with ThreadPoolExecutor(max_workers=8) as pool:

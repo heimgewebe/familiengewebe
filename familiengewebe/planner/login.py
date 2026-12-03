@@ -26,7 +26,7 @@ class LoginBudget:
 
     def admit(self, username):
         # Keep no plaintext identifier and never trust client IP headers.
-        key = sha256(normalize("NFKC", username).casefold().encode(
+        key = sha256(normalize("NFKC", username.strip()).casefold().encode(
             "utf-8", errors="replace")).digest()
         with self.lock:
             now = self.clock()
