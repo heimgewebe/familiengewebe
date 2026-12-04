@@ -127,7 +127,9 @@
             queue.expiresAt > queue.enabledAt + MAX_AGE ||
             !Array.isArray(queue.items) || queue.items.length > MAX_QUEUE ||
             !queue.items.every(item => item && ["pending","conflict","invalid"].includes(item.status) &&
-                item.operation && UUID.test(item.operation.operation_id))) return null;
+                item.operation && UUID.test(item.operation.operation_id) &&
+                (item.targetTitle === undefined || (typeof item.targetTitle === "string" &&
+                    Array.from(item.targetTitle).length <= 200)))) return null;
         return queue;
     }
     function storeQueue(value, queue) {
@@ -178,10 +180,13 @@
         form.append(wrapper);
         return input;
     }
-    function enqueue(value, operation) {
+    function enqueue(value, operation, targetTitle) {
         return queueChange(value, queue => {
             if (operation.item_id && pendingTarget(queue, operation)) throw Error("target pending");
-            queue.items.push({status:"pending", operation:{...operation, operation_id:crypto.randomUUID()}});
+            // The title was already in the shared projection. Keep it with
+            // the local entry, never send it as a mutation field.
+            queue.items.push({status:"pending", targetTitle,
+                operation:{...operation, operation_id:crypto.randomUUID()}});
         });
     }
     function createForm(value, kind) {
@@ -231,15 +236,26 @@
                 } catch (_) { message("Offline-Bearbeitung nicht verfügbar."); }
             }));
         } else {
-            panel.append(element("p", queue.items.length + " ausstehende oder zu klärende Änderungen. Nicht synchronisierte Änderungen verfallen spätestens mit der Offline-Frist."));
+            const deadline = new Intl.DateTimeFormat("de-DE", {
+                dateStyle:"short", timeStyle:"short", timeZone:"Europe/Berlin"
+            }).format(new Date(queue.expiresAt));
+            const expiry = element("p", queue.items.length + " ausstehende oder zu klärende Änderungen. " +
+                "Nicht synchronisierte Änderungen verfallen am " + deadline + " (Berlin).");
+            expiry.id = "offline-queue-expiry";
+            expiry.dataset.expiresAt = String(queue.expiresAt);
+            panel.append(expiry);
             const list = element("ul");
             list.id = "offline-queue";
             for (const item of queue.items) {
                 const op = item.operation;
-                const description = op.fields?.title || op.title ||
+                const description = op.fields?.title ||
+                    (op.action === "rename" && item.targetTitle ? item.targetTitle + " → " + op.title : null) ||
+                    item.targetTitle || op.title ||
                     (typeof op.item_id === "string" ? op.item_id.slice(0,8) : "");
+                const category = {event:"Termin", task:"Aufgabe", shopping:"Einkauf"}[op.kind] || "Eintrag";
+                const action = {create:"anlegen", completion:op.done ? "erledigen" : "öffnen", rename:"umbenennen"}[op.action] || "ändern";
                 const label = {pending:"Ausstehend", conflict:"Konflikt – aktuellen Stand prüfen", invalid:"Ungültig"}[item.status];
-                const row = element("li", label + " · " + op.kind + " · " + description + " ");
+                const row = element("li", label + " · " + category + " " + action + " · " + description + " ");
                 row.append(button("Verwerfen", () => queueChange(value, q => {
                     q.items = q.items.filter(entry => entry.operation.operation_id !== op.operation_id);
                 })));
@@ -347,11 +363,11 @@
                         submit.type = "submit"; form.append(submit);
                         form.addEventListener("submit", event => {
                             event.preventDefault();
-                            if (name.value.trim()) enqueue(value, {...identity, action:"rename", title:name.value});
+                            if (name.value.trim()) enqueue(value, {...identity, action:"rename", title:name.value}, target.title);
                         });
                         item.append(form);
                     } else item.append(button("Offline erledigen", () =>
-                        enqueue(value, {...identity, action:"completion", done:true})));
+                        enqueue(value, {...identity, action:"completion", done:true}, target.title)));
                 }
                 list.append(item);
             }

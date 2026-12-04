@@ -96,10 +96,13 @@ if(offlineMode==="--with-offline"){
   const QUEUE="familiengewebe.offline.v1.queue";
   await ev("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Offline-Bearbeitung aktivieren').click()");
   await wait("document.querySelector('[data-offline-create=task]')!==null");
+  const queueExpiry=await ev("JSON.parse(localStorage.getItem('"+QUEUE+"')).expiresAt");
+  assert(await ev("document.querySelector('#offline-queue-expiry').dataset.expiresAt === "+JSON.stringify(String(queueExpiry))+" && document.querySelector('#offline-queue-expiry').textContent.includes('verfallen am')"));
   await ev("(()=>{const form=document.querySelector('[data-offline-create=task]');form.querySelector('[name=title]').value='Offline queued synthetic task';form.requestSubmit()})()");
   await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===1 && document.body.innerText.includes('Offline queued synthetic task')");
   await ev("Array.from(document.querySelectorAll('li')).find(li=>li.firstChild?.textContent.includes('Offline shared task') && li.querySelector('button')).querySelector('button').click()");
   await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===2 && document.querySelector('[data-offline-create=shopping]')!==null");
+  assert(await ev("document.querySelector('#offline-queue').innerText.includes('Aufgabe erledigen · Offline shared task')"));
   await ev("(()=>{const form=document.querySelector('[data-offline-create=shopping]');form.querySelector('[name=title]').value='Offline queued synthetic shopping';form.querySelector('[name=quantity]').value='2';form.requestSubmit()})()");
   await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===3 && document.querySelector('[data-offline-create=event]')!==null");
   await ev("(()=>{const form=document.querySelector('[data-offline-create=event]');form.querySelector('[name=title]').value='Offline queued synthetic event';form.querySelector('[name=end]').value="+JSON.stringify(saved.projection.to)+";form.requestSubmit()})()");
@@ -120,6 +123,8 @@ if(offlineMode==="--with-offline"){
   await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===1 && document.body.innerText.includes('Konflikt') && document.body.innerText.includes('Offline queued synthetic task')");
   assert(await ev("JSON.parse(localStorage.getItem('"+DATA+"')).projection.tasks.filter(t=>t==='Offline queued synthetic task').length===1"));
   assert(await ev("JSON.parse(localStorage.getItem('"+DATA+"')).projection.tasks.includes('Offline shared task')"));
+  assert(await ev("document.querySelector('#offline-queue').innerText.includes('Konflikt – aktuellen Stand prüfen · Aufgabe erledigen · Offline shared task')"));
+  assert(await ev("document.querySelector('#offline-queue-expiry').dataset.expiresAt === "+JSON.stringify(String(queueExpiry))+" && JSON.parse(localStorage.getItem('"+QUEUE+"')).expiresAt === "+queueExpiry));
   const synced=await ev("JSON.parse(localStorage.getItem('"+DATA+"')).projection");
   assert(synced.events.some(t=>t.includes("Offline queued synthetic event")));
   assert(synced.events.some(t=>t.includes("Offline renamed synthetic event")));

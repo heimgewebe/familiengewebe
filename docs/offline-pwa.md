@@ -46,7 +46,9 @@ Unterstützt: gemeinsame Aufgaben und Einkäufe anlegen/erledigen, gemeinsame
 Ganztagstermine anlegen und den Titel eigener gemeinsamer Terminserien ändern.
 Weitere Änderungen (z. B. Serienstruktur, Uhrzeiten, Löschen, private Einträge)
 bleiben online. Die lokalen Daten enthalten dafür minimale gemeinsame
-Ziel-IDs, Revisionen und einen Eigentümer-Bearbeitungshinweis, keine
+Ziel-IDs, Revisionen und einen Eigentümer-Bearbeitungshinweis; die Queue
+behält bei Änderungen den bereits gemeinsam sichtbaren Titel für den Abgleich.
+Keine
 zusätzlichen Identitäten oder Authentifizierungsdaten. Die Widget-Projektion
 bleibt unverändert.
 
@@ -61,7 +63,9 @@ können nicht zurückgerufen werden. Der Server bestätigt jede Operations-ID
 atomar mit der Änderung; erneute Übermittlung nach verlorener Antwort ist
 idempotent. Veraltete Revisionen, nicht mehr freigegebene Ziele und ungültige
 Operationen erscheinen als zu klärende Einträge, niemals als automatische
-Überschreibung. Konflikte nach aktuellem Abruf bewusst verwerfen und bei
+Überschreibung. Die Queue zeigt Aktion, Titel und ihre tatsächliche feste
+Ablaufzeit (Berlin), auch nach Aktualisierung des Snapshots. Konflikte nach
+aktuellem Abruf bewusst verwerfen und bei
 Bedarf mit aktueller Revision erneut anlegen. Ein temporärer Netz-/Serverfehler
 behält ausstehende Einträge bis zur Frist. Die erneute Verbindung oder
 „Verbindung prüfen“ startet die Wiedergabe mit frischem CSRF-Token aus der
