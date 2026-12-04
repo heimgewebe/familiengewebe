@@ -10,7 +10,7 @@ StateDirectory=familiengewebe-tailnet
 StateDirectoryMode=0700
 RuntimeDirectory=familiengewebe-tailnet
 RuntimeDirectoryMode=0700
-ExecStart=/usr/sbin/tailscaled --tun=userspace-networking --state=/var/lib/familiengewebe-tailnet/tailscaled.state --socket=/run/familiengewebe-tailnet/tailscaled.sock --port=0
+ExecStart=/usr/sbin/tailscaled --tun=userspace-networking --statedir=/var/lib/familiengewebe-tailnet --state=/var/lib/familiengewebe-tailnet/tailscaled.state --socket=/run/familiengewebe-tailnet/tailscaled.sock --port=0
 Restart=on-failure
 RestartSec=5s
 
