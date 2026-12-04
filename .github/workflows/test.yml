@@ -95,6 +95,51 @@ jobs:
           echo "f397b287023acdba1e9f6fc5ea72d22dd63669d59ed4a289a29b1a76eee151c6  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
           "$RUNNER_TEMP/gradle-8.11.1/bin/gradle" --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - name: Verify release signing admission and disposable certificate
+        working-directory: mobile/android
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          gradle="$RUNNER_TEMP/gradle-8.11.1/bin/gradle"
+          unset FAMILIENGEWEBE_ANDROID_SIGNING_FILE
+          if "$gradle" --no-daemon :app:assembleRelease > "$RUNNER_TEMP/family-unsigned.log" 2>&1; then
+            echo "Release without signing material unexpectedly succeeded"
+            exit 1
+          fi
+          grep -F 'Release signing requires FAMILIENGEWEBE_ANDROID_SIGNING_FILE' "$RUNNER_TEMP/family-unsigned.log"
+          test -z "$(find app/build/outputs/apk/release -name '*.apk' -print -quit 2>/dev/null || true)"
+          umask 077
+          signing_dir="$(mktemp -d "$RUNNER_TEMP/family-signing.XXXXXX")"
+          trap 'rm -rf -- "$signing_dir"' EXIT
+          # Disposable CI-only material. Never upload this key or its release APK.
+          export FAMILY_CI_TEST_PASSWORD=synthetic-ci-only
+          keytool -genkeypair -storetype PKCS12 -keystore "$signing_dir/test.p12" \
+            -storepass:env FAMILY_CI_TEST_PASSWORD -keypass:env FAMILY_CI_TEST_PASSWORD \
+            -alias disposable -keyalg RSA -keysize 2048 -validity 1 -dname 'CN=Disposable CI test'
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=disposable\nkeyPassword=%s\n' \
+            "$signing_dir/test.p12" "$FAMILY_CI_TEST_PASSWORD" "$FAMILY_CI_TEST_PASSWORD" > "$signing_dir/release-signing.properties"
+          export FAMILIENGEWEBE_ANDROID_SIGNING_FILE="$signing_dir/release-signing.properties"
+          chmod 0644 "$FAMILIENGEWEBE_ANDROID_SIGNING_FILE"
+          if "$gradle" --no-daemon :app:assembleRelease > "$RUNNER_TEMP/family-permissions.log" 2>&1; then
+            echo "Release with readable signing properties unexpectedly succeeded"
+            exit 1
+          fi
+          grep -F 'Android signing files must not be accessible to group or other users' "$RUNNER_TEMP/family-permissions.log"
+          chmod 0600 "$FAMILIENGEWEBE_ANDROID_SIGNING_FILE" "$signing_dir/test.p12"
+          "$gradle" --no-daemon --no-configuration-cache --no-build-cache :app:assembleRelease
+          apk=app/build/outputs/apk/release/app-release.apk
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          expected="$(keytool -exportcert -keystore "$signing_dir/test.p12" -alias disposable -storepass:env FAMILY_CI_TEST_PASSWORD | sha256sum | cut -d' ' -f1)"
+          "$tools/apksigner" verify --verbose --print-certs "$apk" > "$signing_dir/apk-cert.txt"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $expected" "$signing_dir/apk-cert.txt"
+          "$tools/aapt" dump badging "$apk" > "$signing_dir/apk-info.txt"
+          grep -F "package: name='net.heimgewebe.familiengewebe'" "$signing_dir/apk-info.txt"
+          if grep -Fq 'application-debuggable' "$signing_dir/apk-info.txt"; then
+            echo "Release APK is debuggable"
+            exit 1
+          fi
+          rm -- "$apk"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: familiengewebe-android-debug
