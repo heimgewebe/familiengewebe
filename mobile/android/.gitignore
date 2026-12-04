@@ -5,3 +5,6 @@ app/build/
 local.properties
 *.jks
 *.keystore
+*.p12
+*.pfx
+release-signing.properties

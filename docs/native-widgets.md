@@ -32,10 +32,41 @@ exakten Ablaufzeit bei OS-Suspendierung.
 
 Build aus mobile/android: JDK 17, Android SDK 35, Gradle 8.11.1:
 `gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug`.
-CI stellt den Debug-APK als kurzlebiges Artefakt für Geräteproben bereit.
-Der Debug-Build ist ausschließlich zur Geräteprobe bestimmt; echte
-Signierung/Updatekontinuität und Installationsabnahme separat.
-Keine produktiven Schlüssel im Repository oder im CI.
+CI stellt den Debug-APK als kurzlebiges Artefakt für synthetische
+Geräteproben bereit. Der Debug-Build ist ausschließlich zur Geräteprobe
+bestimmt; keine produktiven Zugänge in einem Debug-Build einrichten.
+
+### Dauerhaft signiertes Android-Release
+
+Den regulären Release-Build nur mit einer dauerhaft wiederverwendbaren,
+autorisierten Signieridentität erstellen. Der Build verlangt explizit die
+Umgebungsvariable `FAMILIENGEWEBE_ANDROID_SIGNING_FILE` mit einem absoluten
+Pfad zu einer privaten Properties-Datei außerhalb des Repositorys. Die
+Datei und der darin referenzierte Keystore dürfen für Gruppe und andere
+Benutzer nicht lesbar oder zugänglich sein (z. B. Modus 0600). Die vier
+Properties sind `storeFile` (absoluter Pfad zum Keystore außerhalb des
+Repositorys), `storePassword`, `keyAlias` und `keyPassword`.
+Werte nur in der geschützten lokalen Datei bereitstellen, nicht im Git,
+Chat, in Task-Argumenten oder CI.
+
+```sh
+gradle --no-daemon --no-configuration-cache --no-build-cache :app:assembleRelease
+apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+```
+
+Ohne Signierkonfiguration oder bei ungeschützten Dateien muss die
+Release-Erstellung fehlschlagen. CI prüft die Negativfälle und verifiziert
+ein echtes Release-APK anhand eines ausschließlich temporären Testschlüssels;
+das Test-Release und der Schlüssel werden nicht veröffentlicht. Vor dem
+ersten produktiven Release den echten Schlüssel samt notwendiger
+Wiederherstellungsdaten in die vorhandene verschlüsselte unabhängige
+Recovery aufnehmen und die Wiederherstellung verifizieren. Den APK-Hash,
+Git-Revision, Version und erwarteten öffentlichen Zertifikatfingerabdruck
+vor Installation festhalten. Bei Updates denselben Signierschlüssel,
+dieselbe applicationId und eine höhere versionCode verwenden. Ein
+abweichend signierter Debug-Build ist kein produktiver Update-Vorgänger.
+Die Geräteinstallation und tatsächliche Widget-Aktualisierung bleiben
+separate Abnahmen nach der produktiven Server-/Recovery-Freigabe.
 
 ## iPad
 
