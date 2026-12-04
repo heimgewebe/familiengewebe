@@ -119,7 +119,7 @@ class ShoppingItem(Owned):
 
 
 class CreationReceipt(models.Model):
-    """Stable create-operation identity. No copied user payload or response body."""
+    """Stable create/offline-update identity. No copied payload or response body."""
     member = models.ForeignKey(Membership, on_delete=models.PROTECT)
     operation_id = models.UUIDField()
     kind = models.CharField(max_length=8)

@@ -1,4 +1,4 @@
-# Installierbare PWA und bewusst begrenzter Offline-Modus
+# Installierbare PWA und begrenzte Offline-Synchronisation
 
 Die vorhandene Webanwendung kann unter ihrem privaten vertrauenswürdigen
 HTTPS-Hostname als Startbildschirm-App eingerichtet werden. Manifest,
@@ -9,7 +9,7 @@ bestehenden Server bereitgestellt. Kein weiterer Dienst.
 speichern“ klicken. Es wird jeweils eine Lesekopie des zuletzt ausgewählten Haushalts gehalten.
 Nur gemeinsame Termine der nächsten sieben Tage, offene
 gemeinsame Aufgaben und Einkäufe werden als begrenzte Lesekopie gespeichert.
-Keine privaten Einträge, Zugangsdaten, Sitzungs-Cookies, ICS-Dateien, Formulare
+Keine privaten Einträge, Zugangsdaten, Sitzungs-Cookies, ICS-Dateien
 oder authentifizierten HTML-Seiten im Offline-Cache. Der CacheStorage enthält
 nur statische unpersonalisierte Hüllendateien; das explizit freigegebene
 minimal projizierte Datenabbild liegt im Browser-Origin-Speicher.
@@ -36,9 +36,40 @@ Offline kann der Server die lokale Lesekopie nicht sofort widerrufen;
 die Anzeige nennt den Abrufzeitpunkt. Browser-/OS-Suspendierung,
 Speicherverdrängung, lokale Uhr oder externe Gerätebackups sind nicht
 vollständig kontrollierbar. Ein Neuaufruf prüft Gültigkeit und Sitzung
-vor Anzeige bei vorhandener Verbindung. Kein Offline-Schreiben oder
-automatisches Konflikt-Replay in diesem Schnitt. Native Widgets bleiben
-separat; die PWA ersetzt sie nicht.
+vor Anzeige bei vorhandener Verbindung. Native Widgets bleiben separat;
+die PWA ersetzt sie nicht.
+
+## Offline-Änderungen
+
+In der Offline-Ansicht zusätzlich „Offline-Bearbeitung aktivieren“ wählen.
+Unterstützt: gemeinsame Aufgaben und Einkäufe anlegen/erledigen, gemeinsame
+Ganztagstermine anlegen und den Titel eigener gemeinsamer Terminserien ändern.
+Weitere Änderungen (z. B. Serienstruktur, Uhrzeiten, Löschen, private Einträge)
+bleiben online. Die lokalen Daten enthalten dafür minimale gemeinsame
+Ziel-IDs, Revisionen und einen Eigentümer-Bearbeitungshinweis; die Queue
+behält bei Änderungen den bereits gemeinsam sichtbaren Titel für den Abgleich.
+Keine
+zusätzlichen Identitäten oder Authentifizierungsdaten. Die Widget-Projektion
+bleibt unverändert.
+
+Die Queue ist an Sitzung, Haushalt, lokale Epoche und die ursprüngliche
+24-Stunden-Frist gebunden (50 Operationen, maximal 64 KiB). Web Locks
+serialisieren lokale Änderungen und Wiedergabe über Tabs; ohne Web Locks
+bleibt die Lesekopie nutzbar. Andere Haushalte überschreiben keine gültige
+Queue mit ausstehenden Operationen. Die Queue ist kein Backup: nach Ablauf,
+Abmeldung, lokalem Löschen oder abgewiesener Sitzungs-/Mitgliedschaftsprüfung
+werden Änderungen verworfen; bereits autorisiert abgesendete HTTP-Anfragen
+können nicht zurückgerufen werden. Der Server bestätigt jede Operations-ID
+atomar mit der Änderung; erneute Übermittlung nach verlorener Antwort ist
+idempotent. Veraltete Revisionen, nicht mehr freigegebene Ziele und ungültige
+Operationen erscheinen als zu klärende Einträge, niemals als automatische
+Überschreibung. Die Queue zeigt Aktion, Titel und ihre tatsächliche feste
+Ablaufzeit (Berlin), auch nach Aktualisierung des Snapshots. Konflikte nach
+aktuellem Abruf bewusst verwerfen und bei
+Bedarf mit aktueller Revision erneut anlegen. Ein temporärer Netz-/Serverfehler
+behält ausstehende Einträge bis zur Frist. Die erneute Verbindung oder
+„Verbindung prüfen“ startet die Wiedergabe mit frischem CSRF-Token aus der
+bestehenden Sitzung; kein Token wird in der Queue gespeichert.
 
 ## Abnahme
 

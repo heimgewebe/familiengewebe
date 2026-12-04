@@ -72,7 +72,7 @@ def main():
                 while runner.poll() is None:
                     if time.monotonic() > deadline:
                         raise RuntimeError("Browser probe timed out")
-                    for action in ("stop","start","revoke","reactivate"):
+                    for action in ("stop","start","bump","revoke","reactivate"):
                         marker=root/(action+".request")
                         if marker.exists():
                             marker.unlink()
@@ -84,10 +84,16 @@ def main():
                                 assert app is None
                                 app,actual=start_server(port)
                                 assert actual==port
+                            elif action == "bump":
+                                count=Task.objects.filter(owner__household=h, title="Offline shared task").update(revision=2)
+                                assert count==1
+                                connections.close_all()
                             else:
                                 assert app is not None
                                 count=Membership.objects.filter(user__username="browser-a", household=h).update(active=action=="reactivate")
                                 assert count==1
+                                if action == "reactivate":
+                                    assert not Task.objects.filter(owner__household=h, title="Revoked queued synthetic task").exists()
                                 connections.close_all()
                             (root/(action+".ack")).touch()
                     time.sleep(.05)

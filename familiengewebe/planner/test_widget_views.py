@@ -51,6 +51,8 @@ class WidgetAccessTests(TestCase):
         web = self.client.get(reverse("snapshot", args=[self.h.pk]),
                               {"from": "2027-01-02", "days": "7"}, secure=True)
         self.assertEqual(web.json(), response.json())
+        self.assertNotIn("X-Familiengewebe-Offline-Editable", response)
+        self.assertEqual(web["X-Familiengewebe-Offline-Editable"], str(Event.objects.get(owner=self.ma, title="Own shared").pk))
         self.assertEqual(self.get(household=str(self.other.household_id)).status_code, 400)
         self.assertEqual(self.get(days="365").status_code, 400)
         self.assertEqual(self.get(scope="private").status_code, 400)
