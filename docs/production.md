@@ -26,6 +26,62 @@ Keine Datenbankports, kein Yuvomi, keine Änderung an Commonthing.
   Ein einzelner Gunicorn-Worker teilt die Grenze über seine Threads; Neustart
   setzt sie zurück. Keine zusätzliche Datenbank oder Netzwerkidentität.
 
+## Separater privater Tailscale-Eingang (Debian-Host)
+
+Wenn der vorhandene Tailscale-Hostname auch öffentliche Funnel-Dienste trägt,
+darf Familiengewebe nicht lediglich einen anderen Port auf diesem Hostnamen
+verwenden: Browser-Cookies sind nicht portgebunden. Ein eigener vertrauenswürdiger
+privater Hostname ist erforderlich. Wenn kein passender bestehender TLS-Eingang
+verfügbar ist, kann `deploy/familiengewebe-tailnet.service` auf einem Debian-Host
+mit Tailscale unter den angegebenen Paketpfaden genutzt werden.
+
+Die Unit startet einen separaten Userspace-Knoten mit DynamicUser, persistentem
+StateDirectory und eigenem Socket. Sie nutzt weder ein zusätzliches TUN-Interface
+noch einen öffentlichen HTTP-Port. Den primären Tailscale-Daemon nicht umstellen
+und keine Funnel- oder ACL-Regeln für bestehende Dienste ändern.
+
+Vor Installation die Unit gegen die tatsächliche Paketversion prüfen,
+bestehende Unit-/State-/Socket-Pfade und laufende Dienste kontrollieren.
+Nur bei einer echten Erstinstallation und fehlendem Ziel die geprüfte Unit
+root-owned unter `/etc/systemd/system/familiengewebe-tailnet.service` installieren.
+`systemd-analyze verify` vor `daemon-reload` und `enable --now` verwenden.
+Bei vorhandener Unit den exakten Inhalt prüfen, nicht blind überschreiben.
+
+Der Kontoinhaber meldet ausschließlich diese separate Identität interaktiv an:
+
+```sh
+sudo tailscale --socket=/run/familiengewebe-tailnet/tailscaled.sock up \
+  --hostname=familiengewebe --accept-dns=false --accept-routes=false
+```
+
+Den tatsächlich zugewiesenen privaten DNS-Namen prüfen; der gewünschte
+Name ist keine Garantie gegen Namenskollisionen. Er muss exakt mit
+`FAMILIENGEWEBE_HOST` in der privaten Laufzeitkonfiguration übereinstimmen.
+Danach am separaten Socket einen Tailnet-only-Serve-Eingang einrichten,
+bei geeigneter Tailscale-Version beispielsweise:
+
+```sh
+sudo tailscale --socket=/run/familiengewebe-tailnet/tailscaled.sock serve \
+  --bg --https=443 http://127.0.0.1:18083
+```
+
+Den tatsächlichen Loopback-Port vorher abgleichen. Nie Funnel aktivieren.
+Die Serve-Konfiguration muss den privaten Host und ausschließlich den
+Familiengewebe-Loopback-Backend zeigen. Vom zweiten autorisierten Gerät
+HTTPS ohne Zertifikatsausnahme, Login-HTTP-Status, Hostbindung und
+Secure-Cookie-Verhalten prüfen. Unberechtigten Zugriff ausschließen.
+Den Hauptdaemon und seine bisherigen Serve/Funnel-Zuordnungen vor und
+nach der Einrichtung vergleichen. Keine echten Familieninformationen,
+bevor auch unabhängiger Backup-/Restore-Nachweis vorliegt.
+
+Der persistente Tailscale-State kann private Identitätsdaten enthalten.
+Ausschließlich verschlüsselt im autorisierten Recovery-Pfad sichern,
+niemals in Git, Chat oder Klartext-Staging. Bei Host-Recovery die alte
+Identität nicht gleichzeitig betreiben; falls nötig neue Identität
+regulär anmelden und den tatsächlichen DNS-Namen erneut abnehmen.
+Eine Dienst-Neustartprobe muss den gleichen privaten Namen, die
+Serve-Konfiguration und den HTTPS-Nutzerweg erhalten.
+
 ## Installation des geprüften Release
 
 Aus einem unveränderten Checkout der freigegebenen Main-Revision arbeiten.
