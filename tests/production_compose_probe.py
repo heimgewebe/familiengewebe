@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 import secrets
 import socket
+import shutil
 import subprocess
 import tempfile
 import time
@@ -30,11 +31,41 @@ def free_port():
         return sock.getsockname()[1]
 
 
+def restrictive_build_context(directory):
+    """Reproduce a root-owned checkout created with umask 077.
+
+    Copy only tracked build inputs, not local configuration or test data.
+    Docker COPY preserves input modes, so a normal CI checkout misses this
+    production failure unless the build itself uses restrictive modes.
+    """
+    context = directory / "context"
+    context.mkdir(mode=0o700)
+    inputs = subprocess.check_output([
+        "git", "ls-files", "-z", "--", "compose.yaml", "Dockerfile",
+        ".dockerignore", "requirements-test.txt", "requirements-production.txt",
+        "manage.py", "familiengewebe", "deploy/gunicorn.conf.py", "deploy/Caddyfile",
+    ], cwd=ROOT).split(b"\0")
+    for raw_path in filter(None, inputs):
+        relative = Path(os.fsdecode(raw_path))
+        source = ROOT / relative
+        assert source.is_file() and not source.is_symlink(), relative
+        destination = context / relative
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, destination)
+        destination.chmod(0o700 if source.stat().st_mode & 0o111 else 0o600)
+    for directory_path, _, _ in os.walk(context):
+        Path(directory_path).chmod(0o700)
+    assert (context / "manage.py").stat().st_mode & 0o077 == 0
+    assert (context / "familiengewebe").stat().st_mode & 0o777 == 0o700
+    return context
+
+
 def main():
     port = free_port()
     project = "familyprobe" + secrets.token_hex(8)
     with tempfile.TemporaryDirectory(prefix="family-compose-") as directory:
         root = Path(directory)
+        context = restrictive_build_context(root)
         envfile = root / "probe.env"
         envfile.write_text(
             f"FAMILIENGEWEBE_HOST={HOST}\nFAMILIENGEWEBE_PORT={port}\n"
@@ -46,10 +77,10 @@ def main():
         env = {k: v for k, v in os.environ.items()
                if not k.startswith(("COMPOSE_", "FAMILIENGEWEBE_", "PG"))}
         prefix = ["docker", "compose", "--project-name", project,
-                  "--env-file", str(envfile), "-f", str(ROOT / "compose.yaml")]
+                  "--env-file", str(envfile), "-f", str(context / "compose.yaml")]
 
         def compose(*args, **kwargs):
-            return subprocess.run(prefix + list(args), cwd=ROOT, env=env,
+            return subprocess.run(prefix + list(args), cwd=context, env=env,
                                   check=True, timeout=600, **kwargs)
 
         def request(path, cookies=None, data=None, extra=None, host=HOST, *, method=None, raw=None):
