@@ -85,14 +85,16 @@ def create_entry(member, form):
     return row.pk
 
 
-def completion(member, model, item_id, revision, done):
+def completion(member, model, item_id, revision, done, *, shared_only=False):
     if model not in (Task, ShoppingItem) or type(done) is not bool or revision < 1:
         raise ValueError("Invalid completion")
-    rows = visible(model, member).filter(id=item_id)
+    rows = visible(model, member, shared_only=shared_only).filter(id=item_id)
     # Keep revision on the outer UPDATE target. A joined Django update can
     # place it inside a snapshot-based PK subquery; PostgreSQL may then
     # update a row after a concurrent commit without rechecking the version.
     target = model.objects.filter(pk=item_id, revision=revision, pk__in=rows.values("pk"))
+    if shared_only:
+        target = target.filter(visibility=Owned.Visibility.SHARED)
     if target.update(done=done, revision=F("revision") + 1):
         return True
     if not rows.exists():
@@ -100,7 +102,7 @@ def completion(member, model, item_id, revision, done):
     return False
 
 
-def update_event(member, item_id, revision, changes):
+def update_event(member, item_id, revision, changes, *, shared_only=False):
     """Only the owner edits definitions; all edits check the target revision."""
     if not 1 <= revision < 2147483647:
         raise ValueError("Invalid revision")
@@ -108,6 +110,8 @@ def update_event(member, item_id, revision, changes):
                        "zone", "frequency", "repeat_count", "cancelled_dates", "removed"}:
         raise ValueError("Invalid event change")
     rows = Event.objects.filter(pk=item_id, owner=member, removed=False)
+    if shared_only:
+        rows = rows.filter(visibility=Owned.Visibility.SHARED)
     date_fields = {"start", "end", "frequency", "repeat_count"}
     if date_fields & set(changes):
         current = rows.filter(revision=revision).values(*sorted(date_fields)).first()

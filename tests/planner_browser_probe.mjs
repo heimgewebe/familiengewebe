@@ -92,9 +92,45 @@ if(offlineMode==="--with-offline"){
   await wait("location.pathname==='/offline/' && document.body.innerText.includes('Offline shared task')");
   assert(!(await ev("document.body.innerText.includes('Offline private')")));
   assert(await ev("document.querySelector('#offline-status').innerText.includes('Stand:')"));
-  // Expiry removes the copy; reinstate a fresh synthetic saved copy to test logout.
+  // Explicit editing opt-in, actual offline mutation, persistent queue and replay.
+  const QUEUE="familiengewebe.offline.v1.queue";
+  await ev("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Offline-Bearbeitung aktivieren').click()");
+  await wait("document.querySelector('[data-offline-create=task]')!==null");
+  await ev("(()=>{const form=document.querySelector('[data-offline-create=task]');form.querySelector('[name=title]').value='Offline queued synthetic task';form.requestSubmit()})()");
+  await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===1 && document.body.innerText.includes('Offline queued synthetic task')");
+  await ev("Array.from(document.querySelectorAll('li')).find(li=>li.firstChild?.textContent.includes('Offline shared task') && li.querySelector('button')).querySelector('button').click()");
+  await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===2 && document.querySelector('[data-offline-create=shopping]')!==null");
+  await ev("(()=>{const form=document.querySelector('[data-offline-create=shopping]');form.querySelector('[name=title]').value='Offline queued synthetic shopping';form.querySelector('[name=quantity]').value='2';form.requestSubmit()})()");
+  await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===3 && document.querySelector('[data-offline-create=event]')!==null");
+  await ev("(()=>{const form=document.querySelector('[data-offline-create=event]');form.querySelector('[name=title]').value='Offline queued synthetic event';form.querySelector('[name=end]').value="+JSON.stringify(saved.projection.to)+";form.requestSubmit()})()");
+  await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===4 && document.querySelector('[data-offline-create=shopping]')!==null");
+  await ev("Array.from(document.querySelectorAll('li')).find(li=>li.firstChild?.textContent.includes('Offline shared milk') && li.querySelector('button')).querySelector('button').click()");
+  await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===5 && document.querySelector('[data-offline-create=event]')!==null");
+  await ev("(()=>{const form=Array.from(document.querySelectorAll('li')).find(li=>li.firstChild?.textContent.includes('Offline shared event') && li.querySelector('form')).querySelector('form');form.querySelector('[name=title]').value='Offline renamed synthetic event';form.requestSubmit()})()");
+  await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===6 && document.body.innerText.includes('Offline renamed synthetic event')");
+  await nav("/offline/");
+  await wait("document.body.innerText.includes('Offline queued synthetic task') && JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===6");
+  await server("bump");
+  await server("start");
+  // Drop the first actual successful POST response after the server committed.
+  await ev("(()=>{window.originalOfflineFetch=window.fetch;window.fetch=async(...args)=>{const response=await window.originalOfflineFetch(...args);if(!window.offlineDropped && args[1]?.method==='POST' && response.ok){window.offlineDropped=true;throw Error('synthetic lost response')}return response};document.querySelector('#offline-refresh').click()})()");
+  await wait("window.offlineDropped===true && document.body.innerText.includes('Offline queued synthetic task')");
+  assert(await ev("JSON.parse(localStorage.getItem('"+QUEUE+"')).items.length===6"));
+  await ev("window.fetch=window.originalOfflineFetch;document.querySelector('#offline-refresh').click()");
+  await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===1 && document.body.innerText.includes('Konflikt') && document.body.innerText.includes('Offline queued synthetic task')");
+  assert(await ev("JSON.parse(localStorage.getItem('"+DATA+"')).projection.tasks.filter(t=>t==='Offline queued synthetic task').length===1"));
+  assert(await ev("JSON.parse(localStorage.getItem('"+DATA+"')).projection.tasks.includes('Offline shared task')"));
+  const synced=await ev("JSON.parse(localStorage.getItem('"+DATA+"')).projection");
+  assert(synced.events.some(t=>t.includes("Offline queued synthetic event")));
+  assert(synced.events.some(t=>t.includes("Offline renamed synthetic event")));
+  assert(!synced.events.some(t=>t.includes("Offline shared event")));
+  assert(synced.shopping.includes("Offline queued synthetic shopping · 2"));
+  assert(!synced.shopping.includes("Offline shared milk"));
+  console.log("PASS actual offline creates in all categories, rename, completion, durable queue reload, lost response replay and stale revision conflict");
+  await server("stop");
+  // Expiry removes the copy and queue; reinstate a fresh synthetic saved copy to test logout.
   await ev("(()=>{const key="+JSON.stringify(DATA)+";const v=JSON.parse(localStorage.getItem(key));v.savedAt=Date.now()-86400001;localStorage.setItem(key,JSON.stringify(v));document.querySelector('#offline-refresh').click()})()");
-  await wait("document.querySelector('#offline-content').hidden && localStorage.getItem("+JSON.stringify(DATA)+")===null");
+  await wait("document.querySelector('#offline-content').hidden && localStorage.getItem("+JSON.stringify(DATA)+")===null && localStorage.getItem("+JSON.stringify(QUEUE)+")===null");
   await server("start");
   await nav(home+"?from=2027-01-02");
   await wait("!document.querySelector('#offline-save').disabled");
@@ -111,9 +147,15 @@ if(offlineMode==="--with-offline"){
   // A genuinely revoked membership invalidates the previously enrolled copy.
   await nav("/offline/");
   await wait("document.body.innerText.includes('Offline shared task')");
+  await server("stop");
+  await ev("Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Offline-Bearbeitung aktivieren').click()");
+  await wait("document.querySelector('[data-offline-create=task]')!==null");
+  await ev("(()=>{const form=document.querySelector('[data-offline-create=task]');form.querySelector('[name=title]').value='Revoked queued synthetic task';form.requestSubmit()})()");
+  await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===1 && document.body.innerText.includes('Revoked queued synthetic task')");
+  await server("start");
   await server("revoke");
   await ev("document.querySelector('#offline-refresh').click()");
-  await wait("localStorage.getItem("+JSON.stringify(DATA)+")===null && document.querySelector('#offline-content').hidden");
+  await wait("localStorage.getItem("+JSON.stringify(DATA)+")===null && localStorage.getItem("+JSON.stringify(QUEUE)+")===null && document.querySelector('#offline-content').hidden");
   await server("reactivate");
   await nav(home+"?from=2027-01-02");
   await wait("!document.querySelector('#offline-save').disabled");

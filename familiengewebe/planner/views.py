@@ -168,13 +168,13 @@ def _project(rows, fields):
 def snapshot(request, household_id):
     """Shared-only versioned projection for the authenticated web UI."""
     member = membership(request.user, household_id)
-    response = shared_snapshot(request, member)
+    response = shared_snapshot(request, member, offline_editing=True)
     if response.status_code == 200:
         response["X-Familiengewebe-Offline-Binding"] = offline_binding(request)
     return response
 
 
-def shared_snapshot(request, member):
+def shared_snapshot(request, member, *, offline_editing=False):
     """One bounded shared-only projection for web and device clients."""
     try:
         start, end = _window(request, snapshot=True)
@@ -185,10 +185,15 @@ def shared_snapshot(request, member):
     projected = _project(events, ("id", "event_id", "title", "start", "end", "start_at", "end_at", "zone", "all_day", "occurrence_date", "revision"))
     projected["invalid_count"] = len(invalid)
     projected["truncated"] = projected["truncated"] or bool(invalid)
-    return JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin",
+    response = JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin",
         "events": projected,
         "tasks": _project(visible(Task, member, shared_only=True).filter(done=False), ("id", "title", "due", "revision")),
         "shopping": _project(visible(ShoppingItem, member, shared_only=True).filter(done=False), ("id", "title", "quantity", "revision"))})
+    if offline_editing:
+        # Web-only capability hint, without changing the exact shared JSON contract.
+        response["X-Familiengewebe-Offline-Editable"] = ",".join(sorted({
+            event.event_id for event in events[:50] if event.owner_id == member.pk}))
+    return response
 
 
 @login_required
