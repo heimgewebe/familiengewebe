@@ -14,12 +14,18 @@ targets:
     type: application
     platform: iOS
     sources: [App, Shared]
+    info:
+      path: Config/App-Info.plist
+      properties:
+        CFBundleDisplayName: Familiengewebe
+        UILaunchScreen: {}
+        CFBundleURLTypes:
+          - CFBundleURLName: net.heimgewebe.familiengewebe.open
+            CFBundleURLSchemes: [familiengewebe]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: net.heimgewebe.familiengewebe
-        GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: Familiengewebe
-        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        GENERATE_INFOPLIST_FILE: NO
         CODE_SIGN_ENTITLEMENTS: Config/Shared.entitlements
     dependencies:
       - target: FamilienWidget
