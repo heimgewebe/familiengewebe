@@ -102,16 +102,17 @@ struct FamilyWidgetView: View {
             }
             if let data = entry.snapshot {
                 if isCalendar {
+                    let days = data.widgetCalendarDays
                     VStack(alignment: .leading, spacing: 6) {
-                        if let first = data.calendarDays.first, let last = data.calendarDays.last {
+                        if let first = days.first, let last = days.last {
                             Text(dateLabel(first.date, format: "d. MMM") + " – " +
                                  dateLabel(last.date, format: "d. MMM yyyy"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         if family == .systemExtraLarge {
-                            weekColumns(data.calendarDays)
+                            weekColumns(days)
                         } else {
-                            agenda(data.calendarDays)
+                            agenda(days)
                         }
                         Spacer(minLength: 0)
                         Text("Stand: " + timestamp + (data.incomplete ? " · unvollständig" : ""))
@@ -149,7 +150,7 @@ struct FamilyWidgetView: View {
 
     private func agenda(_ days: [FamilyCalendarDay]) -> some View {
         VStack(alignment: .leading, spacing: 3) {
-            ForEach(Array(days.prefix(7).enumerated()), id: \.offset) { index, day in
+            ForEach(Array(days.enumerated()), id: \.offset) { index, day in
                 HStack(spacing: 8) {
                     Text(dateLabel(day.date, format: "EE dd.MM."))
                         .font(.caption2.weight(index == 0 ? .bold : .medium))
@@ -172,14 +173,14 @@ struct FamilyWidgetView: View {
                 }
                 .padding(.vertical, 3)
                 .accessibilityElement(children: .combine)
-                if index + 1 < min(days.count, 7) { Divider() }
+                if index + 1 < days.count { Divider() }
             }
         }
     }
 
     private func weekColumns(_ days: [FamilyCalendarDay]) -> some View {
         HStack(alignment: .top, spacing: 5) {
-            ForEach(Array(days.prefix(7).enumerated()), id: \.offset) { index, day in
+            ForEach(Array(days.enumerated()), id: \.offset) { index, day in
                 VStack(alignment: .leading, spacing: 5) {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(dateLabel(day.date, format: "EE")).font(.caption2)

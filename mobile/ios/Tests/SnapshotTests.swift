@@ -41,6 +41,19 @@ final class SnapshotTests: XCTestCase {
         XCTAssertThrowsError(try SnapshotSummary.parse(wire(schema: 2)))
     }
 
+    func testWidgetCalendarWindowUsesAtMostSevenDisplayedDays() throws {
+        let original = try XCTUnwrap(try JSONSerialization.jsonObject(with: wire()) as? [String: Any])
+        for (end, sourceCount, shownCount) in [("2027-01-03", 1, 1), ("2027-01-09", 7, 7), ("2027-02-02", 31, 7)] {
+            var input = original
+            input["to_exclusive"] = end
+            let snapshot = try SnapshotSummary.parse(JSONSerialization.data(withJSONObject: input))
+            XCTAssertEqual(snapshot.calendarDays.count, sourceCount)
+            XCTAssertEqual(snapshot.widgetCalendarDays.count, shownCount)
+            XCTAssertEqual(snapshot.widgetCalendarDays.first, snapshot.calendarDays.first)
+            XCTAssertEqual(snapshot.widgetCalendarDays.last, snapshot.calendarDays.prefix(shownCount).last)
+        }
+    }
+
     func testMultiDayCalendarAndDST() throws {
         let data = try JSONSerialization.data(withJSONObject: [
             "schema_version": 1, "display_zone": "Europe/Berlin",

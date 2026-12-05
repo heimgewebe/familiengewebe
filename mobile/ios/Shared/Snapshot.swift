@@ -62,6 +62,9 @@ struct SnapshotSummary: Equatable {
     let incomplete: Bool
     let calendarDays: [FamilyCalendarDay]
 
+    // Both the widget's range label and its layouts use this same projection.
+    var widgetCalendarDays: [FamilyCalendarDay] { Array(calendarDays.prefix(7)) }
+
     init(events: [String], tasks: [String], shopping: [String], incomplete: Bool,
          calendarDays: [FamilyCalendarDay] = []) {
         self.events = events
