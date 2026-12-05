@@ -53,10 +53,11 @@ class BrowserSession:
         with self.opener.open(request, timeout=10) as response:
             return response.read().decode()
 
-    def login(self, username, phrase):
+    def login(self, username, phrase, household_path):
         self.get("/login/")
         page = self.post("/login/", {"username": username, "password": phrase})
-        assert "Probe household" in page
+        assert any(cookie.name == "sessionid" for cookie in self.cookies)
+        assert f'href="{household_path}?section=today" aria-current="page"' in page
 
 
 def main():
@@ -109,7 +110,7 @@ def main():
 
         def verify(base):
             second = BrowserSession(base)
-            second.login("probe-b", b_phrase)
+            second.login("probe-b", b_phrase, path)
             page = second.get(path + "?from=2027-01-01")
             assert "Shared event" in page and "Private event" not in page
             result = json.loads(second.get(snapshot))
@@ -119,7 +120,7 @@ def main():
 
         with server(db) as base:
             first = BrowserSession(base)
-            first.login("probe-a", a_phrase)
+            first.login("probe-a", a_phrase, path)
             assert ".week" in first.get("/static/planner/planner.css")
             first.get(path)
             for label, visibility in (("Shared", "shared"), ("Private", "private")):
@@ -134,7 +135,7 @@ def main():
 
         def retry(base):
             first = BrowserSession(base)
-            first.login("probe-a", a_phrase)
+            first.login("probe-a", a_phrase, path)
             first.get(path)
             first.post(path + "add/task/", repeated_task)
             verify(base)
