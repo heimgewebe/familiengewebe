@@ -11,3 +11,42 @@ Loopback HTTP, Authorization: Bearer <Token>. Token wird einer Identität aus de
 JSON bei Schreibzugriffen, Content-Type application/json. Anlage: kind (event, task, shopping), title, optional date (YYYY-MM-DD; bei event erforderlich). Abschluss: done (boolean). Server erzeugt ID, created_by und done. Keine freie Identitätsangabe. Keine Löschfunktion oder externe Seiteneffekte in v0. 400 bei falscher Eingabe, 401 ohne gültiges Token, 404 bei unbekanntem Eintrag, 409 wenn ein Termin abgeschlossen werden soll. Listen auf 1000 Einträge begrenzt, weitere Einträge werden bis zur Einführung von Pagination nicht angenommen.
 
 NABU darf später ausschließlich fachliche Operationen ausführen und muss den tatsächlichen authentifizierten Benutzerkontext erhalten. Der Beispielclient ist absichtlich nur für Loopback, nicht für Produktionsverkehr.
+
+## Produktiver Assistenten-Vertrag (v1)
+
+Der Fachkern stellt unter `/api/v1/assistant/` einen getrennt widerrufbaren
+Gerätezugang mit Scope `assistant` bereit. Ausgabe ausschließlich über die
+authentifizierte Geräteverwaltung; je Assistent und Mitglied ein eigener
+Zugang. Zugangsdaten ausschließlich serverseitig im vertrauenswürdigen
+Adapter verwahren; niemals an das Sprachmodell, in Git, URLs oder Logs geben.
+Private HTTPS-Verbindung, HTTP Basic. Kein Rückgriff auf Browser-Sitzungen,
+kein Haushalts- oder Benutzerparameter. Bestehende CalDAV- und Widget-Zugänge
+bleiben unverändert lesend.
+
+GET: optionale Parameter `from` (YYYY-MM-DD) und `days` (wie Widget-Snapshot).
+Antwort entspricht dem gemeinsamen Widget-Snapshot v1, inklusive
+Eintragsidentität und Revision; keine privaten oder erledigten Listeneinträge.
+
+POST: JSON, keine Query-Parameter, Cookies oder Browser-Origin. Nur explizit
+beauftragte Änderungen, keine freien Modellfelder.
+
+- Anlage: `{"action":"create","kind":"shopping","operation_id":"<UUID>","fields":{"title":"Milch","quantity":"2 Liter"}}`.
+  Aufgaben: title, optional due. Termine: title, start, end; für Uhrzeittermine
+  zusätzlich start_time, end_time und zone. Ganztägiges Enddatum exklusiv.
+  Keine Serienanlage.
+- Erledigung/Zurücksetzen: `{"action":"completion","kind":"task","operation_id":"<UUID>","item_id":"<UUID>","revision":1,"done":true}`.
+  Nur gemeinsame Aufgaben und Einkäufe. Revision aus dem aktuellen Snapshot
+  oder aus der vorherigen Abschlussquittung für eine Rücknahme.
+- 200 bestätigt operation_id und item_id; bei Erledigung/Zurücksetzen zusätzlich
+  revision und done als Ergebnis genau dieser Operation. Eine identische
+  Wiederholung liefert dieselbe Quittung, nicht den späteren Istzustand. 409 bedeutet Konflikt; keine automatische
+  Neuausführung mit geänderten Daten. Bei unklarem Transportergebnis nur
+  identische Operation wiederholen oder gezielt Zustand prüfen.
+- 400 ungültige Operation; 401 ungültiger, widerrufener oder falscher
+  Gerätezugang; 404 nicht verfügbar (auch fremde/private Einträge).
+- Keine Löschung, Terminbearbeitung, private Daten oder Administration.
+
+Der Adapter erzeugt Operationsidentitäten selbst und hält sie für sichere
+Wiederholungen fest. Familiengewebe bleibt einzige Datenautorität. Eine
+Veröffentlichung dieser Schnittstelle aktiviert noch keinen externen
+Assistenten und stellt keine produktiven Zugangsdaten aus.
