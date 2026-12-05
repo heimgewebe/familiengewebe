@@ -1,8 +1,8 @@
 {% extends "planner/base.html" %}{% block content %}
-<div class="page-heading">
-  <div><p class="eyebrow">{{ household.name }}</p>
+<div class="page-heading{% if section == "today" %} today-heading{% endif %}">
+  <div>{% if section == "today" %}<h1>{{ start|date:"l, j. F Y" }}</h1>{% else %}<p class="eyebrow">{{ household.name }}</p>
     <h1>{% if section == "tasks" %}Aufgaben{% elif section == "shopping" %}Einkauf{% elif section == "settings" %}Einstellungen{% else %}{{ heading }}{% endif %}</h1>
-    {% if section == "today" %}<p class="subheading">{{ start|date:"l, j. F Y" }}</p>{% endif %}
+    {% endif %}
   </div>
   {% if section == "today" or section == "calendar" or not section %}<a class="button primary" href="?{{ nav_query }}&amp;create=event#new-event">+ Termin</a>{% endif %}
 </div>

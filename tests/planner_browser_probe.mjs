@@ -11,13 +11,23 @@ function cdp(method,params={}){return new Promise((ok,fail)=>{const id=++seq,tim
 async function ev(expression){const r=await cdp("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error("Browser evaluation failed");return r.result.value;}
 async function wait(expr){for(let i=0;i<100;i++){try{if(await ev(expr))return;}catch{}await new Promise(r=>setTimeout(r,100));}console.log("DOM diagnostic", await ev("JSON.stringify({path:location.pathname,title:document.title,body:document.body.innerText.slice(0,800),form:!!document.querySelector(\"main form\")})"));throw Error("Browser assertion timed out: "+expr);}
 async function nav(path){await cdp("Page.navigate",{url:base+path});await wait("document.readyState==='complete' && location.pathname==="+JSON.stringify(path.split("?")[0]));}
-async function login(user){await nav("/login/");await wait("!!document.querySelector('[name=username]')");await ev("document.querySelector('[name=username]').value="+JSON.stringify(user)+";document.querySelector('[name=password]').value="+JSON.stringify(phrase)+";document.querySelector('main form button').click()");await wait("document.body.textContent.includes('Synthetic Browser Household')&&!location.pathname.includes('login')");}
+async function login(user){await nav("/login/");await wait("!!document.querySelector('[name=username]')");await ev("document.querySelector('[name=username]').value="+JSON.stringify(user)+";document.querySelector('[name=password]').value="+JSON.stringify(phrase)+";document.querySelector('main form button').click()");await wait("location.pathname==="+JSON.stringify(home)+" && !!document.querySelector('.app-nav')");}
 try{
 await cdp("Page.enable"); await cdp("Network.enable"); ws.addEventListener("message",ev=>{const m=JSON.parse(ev.data);if(m.method==="Network.responseReceived"&&m.params.type==="Document"){const r=m.params.response;console.log("Document response",r.status,new URL(r.url).pathname);}});
 await cdp("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
 await login("browser-a");
 await wait("document.querySelector('.app-nav [aria-current=page]')?.innerText==='Heute'");
 assert(await ev("getComputedStyle(document.querySelector('.app-nav')).position==='fixed'"));
+for (const [width,height,mobile] of [[320,740,true],[390,844,true],[601,820,false],[760,820,false],[820,1180,true],[1180,820,false]]) {
+  await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile});
+  await wait("innerWidth==="+width);
+  assert(await ev("document.documentElement.scrollWidth<=innerWidth"));
+  assert(await ev("document.querySelector('.brand').innerText==='Familiengewebe' && !document.querySelector('.brand-mark')"));
+  assert(await ev("!!document.querySelector('.today-heading h1') && !document.querySelector('.today-heading .eyebrow') && !document.querySelector('.today-heading').innerText.includes('Unser Tag') && !!document.querySelector('.today-heading .button')"));
+  if(width>600) assert(await ev("(()=>{const b=document.querySelector('.brand').getBoundingClientRect(), n=document.querySelector('.app-nav').getBoundingClientRect(), s=document.querySelector('.settings-link').getBoundingClientRect();return b.right<=n.left && n.right<=s.left && Math.abs((b.top+b.bottom)-(n.top+n.bottom))<4 && Math.abs((s.top+s.bottom)-(n.top+n.bottom))<4})()"));
+  else assert(await ev("getComputedStyle(document.querySelector('.app-nav')).position==='fixed'"));
+}
+await cdp("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
 await nav(home+"?section=tasks");
 await wait("document.querySelector('h1').innerText==='Aufgaben'");
 await ev("(()=>{const f=document.querySelector('form[action*=\"/add/task/\"]');f.querySelector('[name=title]').value='Browser quick task';f.requestSubmit()})()");

@@ -11,14 +11,7 @@
 <body data-offline-binding="{{ offline_binding }}">
 <a class="skip-link" href="#main">Zum Inhalt</a>
 <header class="app-header">
-  <a class="brand" href="{% url 'home' %}"><span class="brand-mark" aria-hidden="true">F</span><span>Familiengewebe</span></a>
-  {% if user.is_authenticated %}
-  <div class="header-actions">
-    {% if household %}<a class="settings-link" href="{% url 'dashboard' household.id %}?section=settings" aria-label="Einstellungen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.4-2 .9L5 5.5 3.5 8l1.8 1.8v2.4L3.5 14 5 16.5l2.4-.8 2 .9L10 19h4l.6-2.4 2-.9 2.4.8 1.5-2.5-1.8-1.8V9.8L20.5 8 19 5.5l-2.4.8-2-.9L14 3z"/></svg><span>Einstellungen</span></a>{% endif %}
-    {% if not household %}<form method="post" action="{% url 'logout' %}" data-offline-logout>{% csrf_token %}<button class="quiet" type="submit">Abmelden</button></form>{% endif %}
-  </div>
-  {% endif %}
-</header>
+  <a class="brand" href="{% url 'home' %}">Familiengewebe</a>
 {% if user.is_authenticated and household %}
 <nav class="app-nav" aria-label="Hauptnavigation">
   <a href="{% url 'dashboard' household.id %}?section=today" {% if section == "today" %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m3 10 9-7 9 7v11h-7v-7h-4v7H3z"/></svg>Heute</a>
@@ -27,5 +20,13 @@
   <a href="{% url 'dashboard' household.id %}?section=shopping" {% if section == "shopping" %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 9h18l-2 12H5zM8 9l4-6 4 6M9 13v4m6-4v4"/></svg>Einkauf</a>
 </nav>
 {% endif %}
+  {% if user.is_authenticated %}
+  <div class="header-actions">
+    {% if household %}<a class="settings-link" href="{% url 'dashboard' household.id %}?section=settings" aria-label="Einstellungen"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.4-2 .9L5 5.5 3.5 8l1.8 1.8v2.4L3.5 14 5 16.5l2.4-.8 2 .9L10 19h4l.6-2.4 2-.9 2.4.8 1.5-2.5-1.8-1.8V9.8L20.5 8 19 5.5l-2.4.8-2-.9L14 3z"/></svg><span>Einstellungen</span></a>{% endif %}
+    {% if not household %}<form method="post" action="{% url 'logout' %}" data-offline-logout>{% csrf_token %}<button class="quiet" type="submit">Abmelden</button></form>{% endif %}
+  </div>
+  {% endif %}
+</header>
+
 <main id="main">{% block content %}{% endblock %}</main>
 </body></html>
