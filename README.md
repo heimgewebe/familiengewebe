@@ -48,3 +48,26 @@ python -m tests.planner_http_probe
 Der frühere lokale HTTP-Prototyp (`python -m familiengewebe`) und die
 Yuvomi-Adapterproben sind eingefrorene Vergleichsreferenzen. Sie sind keine
 Laufzeitabhängigkeit des eigenen Fachkerns.
+
+### Privater ChatGPT-MCP-Adapter
+
+Der optionale stdio-Adapter stellt ausschließlich die gemeinsamen
+Assistenten-Funktionen des Fachkerns bereit. Er verwendet keinen direkten
+Datenbankzugriff und keinen öffentlich erreichbaren HTTP-Server.
+
+Nach Deployment der Assistenten-API in der angemeldeten Geräteverwaltung
+einen separaten Assistentenzugang für ChatGPT erstellen. Zugangsdaten nur
+in einer privaten Datei mit Modus 0600 hinterlegen (nicht in Git, Chat,
+Kommandozeile oder Tunnelprofil):
+`~/.config/familiengewebe/mcp.json` mit den Schlüsseln
+`origin` (privater HTTPS-Ursprung ohne Pfad), `login` und `password`.
+Optional kann `FAMILIENGEWEBE_MCP_CONFIG` auf eine andere private Datei zeigen.
+
+`nix build .#family-mcp` erzeugt das native Programm
+`result/bin/family-mcp`. Für den vorhandenen Secure MCP Tunnel dessen
+stdio-Profil mit diesem Programm als Befehl verwenden. Nur den diesem
+Assistenten zugeordneten Tunnel verbinden; keine generischen Operator-Tools.
+Der Client erzeugt Operations-IDs selbst, gibt bei unklarem Schreibergebnis
+keinen Erfolg aus und wiederholt Schreiboperationen nicht automatisch.
+Widerruf erfolgt in Familiengewebe; Tunnel- und Plugin-Verbindung sind
+separat einzurichten. Das Profil braucht keine Familiengewebe-Zugangsdaten.
