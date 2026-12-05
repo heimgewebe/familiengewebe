@@ -1,4 +1,4 @@
-"""Native clients read the existing shared snapshot with a widget-only device credential."""
+"""Widget credentials read shared data, or additionally their owner’s private tasks."""
 import base64
 import binascii
 
@@ -33,8 +33,12 @@ def widget_snapshot(request):
     if not colon:
         return unauthorized()
     member = authenticate_device(login, secret, scope=CalendarDevice.Scope.WIDGET)
+    own_private_tasks = False
+    if member is None:
+        member = authenticate_device(login, secret, scope=CalendarDevice.Scope.PERSONAL_WIDGET)
+        own_private_tasks = member is not None
     if member is None:
         return unauthorized()
     if set(request.GET) - {"from", "days"} or any(len(v) != 1 for _, v in request.GET.lists()):
         return JsonResponse({"error": "invalid_query"}, status=400)
-    return shared_snapshot(request, member)
+    return shared_snapshot(request, member, own_private_tasks=own_private_tasks)

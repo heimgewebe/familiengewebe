@@ -1,19 +1,23 @@
 # Native Widgets
 
 Ein gemeinsamer Gerätezugangsdienst für Android und iPad; keine neue
-Datenautorität. Im Haushalt unter Gerätezugänge ausdrücklich Native Widgets
-auswählen. Die beim Anlegen einmalig gezeigte HTTPS-URL, der Gerätebenutzer und
-das Gerätepasswort gehören ausschließlich in die native App.
+Datenautorität. Im Haushalt unter Gerätezugänge Native Widgets (gemeinsam)
+oder auf einem persönlichen Gerät ausdrücklich Persönliches Widget auswählen.
+Die beim Anlegen einmalig gezeigte HTTPS-URL, der Gerätebenutzer und das
+Gerätepasswort gehören ausschließlich in die Widget-App (auch Scriptable).
 
 `GET /api/v1/widget/snapshot/` mit HTTP Basic Auth über vertrauenswürdiges HTTPS.
-Das Credential bindet den Haushalt; kein Benutzer- oder Haushaltsparameter,
-kein Sitzungs-Cookie-Fallback. Dieselbe begrenzte gemeinsame Projektion wie
-die Webansicht: Termine, offene Aufgaben und Einkäufe, inklusive
-Truncation-/Invaliditätskennzeichen. Unterstützte Abfrageparameter from
+Das Credential bindet die Mitgliedschaft; kein Benutzer- oder Haushaltsparameter,
+kein Sitzungs-Cookie-Fallback. Standard-Widgets und Web-Offline-Snapshot lesen
+die unveränderte gemeinsame Projektion. Ein separat ausgestelltes persönliches
+Widget-Credential ergänzt ausschließlich eigene offene private Aufgaben.
+Fremde private Aufgaben, private Termine und private Einkäufe bleiben ausgeschlossen.
+Beide Widget-Scopes nutzen denselben begrenzten JSON-Vertrag inklusive
+Truncation-/Invaliditätskennzeichen. Bestehende Zugangsdaten werden nicht erweitert. Unterstützte Abfrageparameter from
 (ISO-Datum), days (1/7/31); standardmäßig die nächsten sieben Tage.
 CalDAV-Zugangsdaten funktionieren hier nicht und Widget-Zugangsdaten
 funktionieren nicht am DAV-Endpunkt. Beim Restore invalidiert der bestehende
-Befehl beide Credential-Arten.
+Befehl alle Credential-Arten.
 
 ## Android
 
@@ -21,8 +25,8 @@ Tatsächlicher Glance-AppWidgetReceiver, Kotlin, Android 8+.
 Einrichtung in der App, Platzierung über die Widget-Auswahl des Launchers.
 30-minütige WorkManager-Aktualisierung (nicht garantiert; Android plant),
 manuelle Aktualisierung und lokales Entfernen in der App. Darstellung mit
-Abrufzeit, begrenzten Einträgen und Unvollständigkeitsanzeige. Kein
-Zugriff auf persönliche Daten, keine Hintergrundschreiboperationen.
+Abrufzeit, begrenzten Einträgen und Unvollständigkeitsanzeige. Persönliche
+Aufgaben nur mit ausdrücklich dafür ausgestelltem Zugang; keine Hintergrundschreiboperationen.
 Kein Klartext-HTTP, keine automatischen Redirects mit Zugangsdaten.
 Gerätezustand ausschließlich im App-Sandbox-noBackup-Verzeichnis;
 nach Widerruf bzw. fehlgeschlagenem Abruf wird die Anzeige beim nächsten
