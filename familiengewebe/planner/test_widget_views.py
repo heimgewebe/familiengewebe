@@ -1,5 +1,6 @@
 from base64 import b64encode
 import uuid
+from unittest.mock import patch
 from datetime import date
 from io import StringIO
 
@@ -208,8 +209,12 @@ class WidgetAccessTests(TestCase):
             self.assertEqual(post(create("task", title="Denied"), HTTP_AUTHORIZATION=other_auth).status_code, 401)
             self.assertEqual(client.get(path, secure=True, HTTP_AUTHORIZATION=other_auth).status_code, 401)
         self.assertEqual(client.get(path, secure=True).status_code, 401)
-        self.assertEqual(post(create("task", title="Wrong password"),
-                             HTTP_AUTHORIZATION="Basic " + b64encode(f"{login}:{'x'*43}".encode()).decode()).status_code, 401)
+        from . import calendar_devices
+        with patch.object(calendar_devices, "active_device", wraps=calendar_devices.active_device) as lookup:
+            self.assertEqual(post(create("task", title="Wrong password"),
+                                 HTTP_AUTHORIZATION="Basic " + b64encode(f"{login}:{'x'*43}".encode()).decode()).status_code, 401)
+            self.assertEqual(lookup.call_count, 1)
+            self.assertFalse(lookup.call_args.kwargs.get("lock", False))
         self.ma.active = False
         self.ma.save(update_fields=["active"])
         self.assertEqual(post(create("task", title="Inactive")).status_code, 401)
@@ -233,3 +238,43 @@ class WidgetAccessTests(TestCase):
         self.assertEqual(client.get(reverse("assistant_access"), secure=True, HTTP_AUTHORIZATION=auth).status_code, 200)
         call_command("invalidate_restored_access", confirm_restored_database=True, stdout=StringIO())
         self.assertEqual(client.get(reverse("assistant_access"), secure=True, HTTP_AUTHORIZATION=auth).status_code, 401)
+
+    def test_assistant_exact_external_contract(self):
+        path = reverse("assistant_access")
+        login, secret = issue_device(self.a, self.ma.pk, "Assistant", scope="assistant")
+        auth = "Basic " + b64encode(f"{login}:{secret}".encode()).decode()
+        client = Client(enforce_csrf_checks=True)
+        def post(raw, target=path):
+            return client.post(target, raw, content_type="application/json",
+                               secure=True, HTTP_AUTHORIZATION=auth)
+        item = ShoppingItem.objects.create(owner=self.mb, title="Shared shopping")
+        other = ShoppingItem.objects.create(owner=self.other, title="Other household shopping")
+        private = ShoppingItem.objects.create(owner=self.ma, visibility="private", title="Private shopping")
+        def completion(row, revision=1, **overrides):
+            return {"action": "completion", "kind": "shopping", "operation_id": str(uuid.uuid4()),
+                    "item_id": str(row.pk), "revision": revision, "done": True, **overrides}
+        raw = completion(item)
+        self.assertEqual(post(raw).status_code, 200)
+        item.refresh_from_db()
+        self.assertEqual((item.done, item.revision), (True, 2))
+        self.assertEqual(post(completion(item)).status_code, 409)
+        self.assertEqual(post(completion(item, revision=2, done=False)).status_code, 200)
+        item.refresh_from_db()
+        self.assertEqual((item.done, item.revision), (False, 3))
+        for row in (other, private):
+            self.assertEqual(post(completion(row)).status_code, 404)
+            row.refresh_from_db()
+            self.assertFalse(row.done)
+        for override in ({"fields": {"title": "Changed"}}, {"visibility": "private"},
+                         {"kind": "event"}, {"done": "true"}, {"extra": 1}):
+            self.assertEqual(post(completion(item, revision=3, **override)).status_code, 400)
+        for field in ("interval", "until", "notes", "created_by"):
+            raw = {"action": "create", "kind": "event", "operation_id": str(uuid.uuid4()),
+                   "fields": {"title": "Bad", "start": "2027-01-02", "end": "2027-01-03", field: "x"}}
+            self.assertEqual(post(raw).status_code, 400)
+        self.assertEqual(post(completion(item, revision=3), path+"?extra=1").status_code, 400)
+        client.cookies["sessionid"] = "synthetic"
+        self.assertEqual(post(completion(item, revision=3)).status_code, 400)
+        item.refresh_from_db()
+        self.assertEqual((item.done, item.revision), (False, 3))
+        self.assertEqual(CreationReceipt.objects.count(), 2)

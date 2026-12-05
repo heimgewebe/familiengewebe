@@ -57,10 +57,19 @@ def active_device(login, *, scope=CalendarDevice.Scope.CALDAV, lock=False):
 def authenticate_device(login, secret, *, scope=CalendarDevice.Scope.CALDAV, lock=False):
     if scope not in CalendarDevice.Scope.values or not isinstance(secret, str) or not SECRET.fullmatch(secret):
         return None
-    row = active_device(login, scope=scope, lock=lock)
+    # Invalid credentials must never acquire row locks. A valid writer
+    # rechecks the credential and active membership under the transaction's
+    # lock, so revocation/deactivation cannot race the committed mutation.
+    digest = _digest(secret, scope)
+    row = active_device(login, scope=scope)
     expected = row.secret_digest if row is not None else "0" * 64
-    matched = hmac.compare_digest(expected, _digest(secret, scope))
-    return row.member if matched and row is not None else None
+    if not hmac.compare_digest(expected, digest) or row is None:
+        return None
+    if lock:
+        row = active_device(login, scope=scope, lock=True)
+        if row is None or not hmac.compare_digest(row.secret_digest, digest):
+            return None
+    return row.member
 
 
 def device_membership(login):

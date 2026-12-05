@@ -15,6 +15,13 @@ from .offline_sync import _parse, _uuid, _create, _update, InvalidOperation, MOD
 from .services import OperationConflict
 
 
+ASSISTANT_CREATE_FIELDS = {
+    "event": {"title", "start", "end", "start_time", "end_time", "zone"},
+    "task": {"title", "due"},
+    "shopping": {"title", "quantity"},
+}
+
+
 def unauthorized():
     response = JsonResponse({"error": "device_unauthorized"}, status=401)
     response["WWW-Authenticate"] = 'Basic realm="Familiengewebe widget"'
@@ -55,6 +62,7 @@ def widget_snapshot(request):
         return JsonResponse({"error": "invalid_query"}, status=400)
     return shared_snapshot(request, member, own_private_tasks=own_private_tasks)
 
+
 @csrf_exempt
 @require_http_methods(["GET", "POST"])
 def assistant_access(request):
@@ -84,11 +92,18 @@ def assistant_access(request):
                 raise InvalidOperation
             operation = _uuid(raw.get("operation_id"))
             if action == "create":
-                # No recurrence in this first external write contract.
-                if not isinstance(raw.get("fields"), dict) or {"frequency", "repeat_count"} & set(raw["fields"]):
+                # The external capability is narrower than offline sync.
+                # A later expansion of offline fields must not expand it.
+                fields = raw.get("fields")
+                if (set(raw) != {"action", "kind", "operation_id", "fields"}
+                        or not isinstance(fields, dict)
+                        or set(fields) - ASSISTANT_CREATE_FIELDS[kind]):
                     raise InvalidOperation
                 item_id = _create(member, kind, operation, raw)
             elif action == "completion" and kind in ("task", "shopping"):
+                if (set(raw) != {"action", "kind", "operation_id", "item_id", "revision", "done"}
+                        or type(raw["done"]) is not bool):
+                    raise InvalidOperation
                 item_id = _update(member, kind, operation, raw)
             else:
                 raise InvalidOperation
