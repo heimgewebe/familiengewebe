@@ -1,4 +1,5 @@
 import uuid
+from datetime import timedelta
 from django import forms
 from .models import Event, Task, ShoppingItem
 from .calendar_core import event_zone, local_instant, occurrence_days
@@ -35,9 +36,16 @@ class EventForm(EntryForm):
                   "end": "Enddatum (bei Ganztag exklusiv)"}
         widgets = {k: forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d") for k in ("start", "end")}
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, inclusive_dates=False, **kwargs):
         super().__init__(*args, **kwargs)
+        self.inclusive_dates = inclusive_dates
+        if inclusive_dates:
+            self.fields["end"].label = "Bis (einschließlich)"
+            self.fields["end"].required = False
+            self.fields["end"].help_text = "Leer lassen für einen Termin am selben Tag."
         if not self.instance._state.adding and not self.is_bound:
+            if inclusive_dates and self.instance.start_at is None:
+                self.initial["end"] = self.instance.end - timedelta(days=1)
             if self.instance.start_at is not None:
                 zone = event_zone(self.instance.zone)
                 self.initial["start_time"] = self.instance.start_at.astimezone(zone).time()
@@ -52,6 +60,15 @@ class EventForm(EntryForm):
         self.instance.start_at = self.instance.end_at = None
         start, end = data.get("start"), data.get("end")
         first, last = data.get("start_time"), data.get("end_time")
+        if self.inclusive_dates and start is not None and not self.has_error("end"):
+            end = end or start
+            if first is None and last is None:
+                try:
+                    end += timedelta(days=1)
+                except OverflowError:
+                    self.add_error("end", "Ungültiges Enddatum.")
+                    return data
+            data["end"] = end
         if start is None or end is None:
             return data
         try:
@@ -82,7 +99,8 @@ class TaskForm(EntryForm):
         model = Task
         fields = ["title", "visibility", "due"]
         labels = {"title": "Aufgabe", "visibility": "Sichtbarkeit", "due": "Frist"}
-        widgets = {"due": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d")}
+        widgets = {"due": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
+                   "title": forms.TextInput(attrs={"placeholder": "Aufgabe hinzufügen …"})}
 
 
 class ShoppingForm(EntryForm):
@@ -90,6 +108,7 @@ class ShoppingForm(EntryForm):
         model = ShoppingItem
         fields = ["title", "visibility", "quantity"]
         labels = {"title": "Artikel", "visibility": "Sichtbarkeit", "quantity": "Menge"}
+        widgets = {"title": forms.TextInput(attrs={"placeholder": "Artikel hinzufügen …"})}
 
 
 class CompletionForm(forms.Form):

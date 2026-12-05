@@ -127,3 +127,18 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
     if not rows.exists():
         raise Http404
     return False
+
+def update_item(member, model, item_id, revision, changes):
+    """Edit only one's own list entry; completion remains a shared action."""
+    allowed = {Task: {"title", "visibility", "due"},
+               ShoppingItem: {"title", "visibility", "quantity"}}
+    if model not in allowed or not 1 <= revision < 2147483647:
+        raise ValueError("Invalid item change")
+    if set(changes) != allowed[model]:
+        raise ValueError("Invalid item fields")
+    rows = model.objects.filter(pk=item_id, owner=member)
+    if rows.filter(revision=revision).update(**changes, revision=F("revision") + 1):
+        return True
+    if not rows.exists():
+        raise Http404
+    return False

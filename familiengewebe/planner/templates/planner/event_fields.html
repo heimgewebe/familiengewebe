@@ -1,0 +1,13 @@
+{% if form.inclusive_dates %}<input type="hidden" name="date_semantics" value="inclusive">{% endif %}
+{{ form.non_field_errors }}{% for field in form.hidden_fields %}{{ field }}{{ field.errors }}{% endfor %}
+{% include "planner/field.html" with field=form.title %}
+<div class="form-grid">{% include "planner/field.html" with field=form.start %}{% include "planner/field.html" with field=form.end %}</div>
+<div class="form-grid">{% include "planner/field.html" with field=form.start_time %}{% include "planner/field.html" with field=form.end_time %}</div>
+<p class="muted form-note">Ohne Uhrzeiten ist der Termin ganztägig.</p>
+{% include "planner/field.html" with field=form.visibility %}
+<details class="advanced" {% if form.errors or form.frequency.value and form.frequency.value != "none" or form.zone.value and form.zone.value != "Europe/Berlin" %}open{% endif %}>
+<summary>Wiederholung und Zeitzone</summary>
+{% include "planner/field.html" with field=form.frequency %}
+{% include "planner/field.html" with field=form.repeat_count %}
+{% include "planner/field.html" with field=form.zone %}
+</details>

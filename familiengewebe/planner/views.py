@@ -8,7 +8,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 from .models import Membership, Event, Task, ShoppingItem
 from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm
-from .services import membership, visible, calendar, create_entry, completion, update_event, OperationConflict
+from .services import membership, visible, calendar, create_entry, completion, update_event, update_item, OperationConflict
 from .calendar_core import expand
 from .ical_export import serialize_calendar
 from .pwa_views import offline_binding
@@ -36,7 +36,7 @@ def _window(request, *, snapshot=False):
         if raw_days not in ("1", "7", "31"):
             raise ValueError("Invalid snapshot range")
         return start, start + timedelta(days=int(raw_days))
-    mode = request.GET.get("view", "week")
+    mode = request.GET.get("view", "day" if request.GET.get("section") == "today" else "week")
     if mode == "day":
         return start, start + timedelta(days=1), mode
     if mode == "week":
@@ -51,22 +51,32 @@ def _window(request, *, snapshot=False):
 
 
 
-def _navigation(start, mode):
-    return urlencode({"view": mode, "from": start.isoformat()})
+def _section(request):
+    section = request.GET.get("section", "")
+    if section not in ("", "today", "calendar", "tasks", "shopping", "settings"):
+        raise ValueError("Invalid section")
+    return section
 
 
-def _dashboard_url(household_id, start, mode):
-    return reverse("dashboard", kwargs={"household_id": household_id}) + "?" + _navigation(start, mode)
+def _navigation(start, mode, section=""):
+    params = {"view": mode, "from": start.isoformat()}
+    if section:
+        params["section"] = section
+    return urlencode(params)
+
+
+def _dashboard_url(household_id, start, mode, section=""):
+    return reverse("dashboard", kwargs={"household_id": household_id}) + "?" + _navigation(start, mode, section)
 
 
 def _forms(start):
-    return {"event": EventForm(auto_id="id_event_%s", initial={"start": start, "end": start + timedelta(days=1)}),
+    return {"event": EventForm(auto_id="id_event_%s", inclusive_dates=True, initial={"start": start, "end": None}),
             "task": TaskForm(auto_id="id_task_%s"), "shopping": ShoppingForm(auto_id="id_shopping_%s")}
 
 
-def _context(member, start, end, forms=None, mode="week"):
+def _context(member, start, end, forms=None, mode="week", section="", create=""):
     invalid = []
-    events = calendar(member, start, end, invalid_events=invalid)[:201]
+    events = calendar(member, start, end, invalid_events=invalid)[:201] if section in ("", "today", "calendar") else []
     days = [(start + timedelta(days=i), [e for e in events[:200]
              if e.start <= start + timedelta(days=i) < e.end]) for i in range((end-start).days)]
     # Only visible timed intervals; overlaps are hints, not person conflicts.
@@ -78,23 +88,33 @@ def _context(member, start, end, forms=None, mode="week"):
                 overlaps.update((first.id, second.id))
     previous = ((start - timedelta(days=1)).replace(day=1) if mode == "month"
                 else start - (end-start))
-    tasks = list(visible(Task, member)[:201])
-    shopping = list(visible(ShoppingItem, member)[:201])
+    tasks = list(visible(Task, member)[:201]) if section in ("", "today", "tasks") else []
+    shopping = list(visible(ShoppingItem, member)[:201]) if section in ("", "today", "shopping") else []
     return {"household": member.household, "member_id": member.pk, "start": start, "end": end,
             "previous": previous, "next": end, "last": end - timedelta(days=1), "days": days,
             "mode": mode, "heading": {"day":"Unser Tag","week":"Unsere Woche","month":"Unser Monat"}[mode],
-            "nav_query": _navigation(start, mode), "overlaps": overlaps, "month_padding": range(start.weekday()) if mode == "month" else [],
+            "nav_query": _navigation(start, mode, section), "overlaps": overlaps, "month_padding": range(start.weekday()) if mode == "month" else [],
+            "section": section, "today": timezone.localdate(), "create": create,
+            "open_tasks": [row for row in tasks[:200] if not row.done],
+            "done_tasks": [row for row in tasks[:200] if row.done],
+            "open_shopping": [row for row in shopping[:200] if not row.done],
+            "done_shopping": [row for row in shopping[:200] if row.done],
             "tasks": tasks[:200], "shopping": shopping[:200],
             "truncated": max(len(events), len(tasks), len(shopping)) > 200,
             "invalid_event_count": len(invalid),
             "repairable_events": [e for e in invalid if e.owner_id == member.pk],
-            "forms": forms or _forms(start)}
+            "forms": forms or _forms(timezone.localdate() if start <= timezone.localdate() < end else start)}
 
 
 @login_required
 @require_GET
 def home(request):
     memberships = Membership.objects.filter(user=request.user, active=True).select_related("household")
+    # Only the unambiguous single-household case skips the chooser.
+    if request.GET.get("choose") != "1":
+        first = list(memberships[:2])
+        if len(first) == 1:
+            return redirect(reverse("dashboard", args=[first[0].household_id]) + "?section=today")
     return render(request, "planner/home.html", {"memberships": memberships})
 
 
@@ -104,7 +124,7 @@ def dashboard(request, household_id):
     member = membership(request.user, household_id)
     try:
         start, end, mode = _window(request)
-        context = _context(member, start, end, mode=mode)
+        context = _context(member, start, end, mode=mode, section=_section(request), create=request.GET.get("create", ""))
     except (ValueError, OverflowError):
         return HttpResponse("Ungültiger Zeitraum", status=400)
     return render(request, "planner/dashboard.html", context)
@@ -118,20 +138,25 @@ def add(request, household_id, kind):
         start, end, mode = _window(request)
     except (ValueError, OverflowError):
         return HttpResponse("Ungültiger Zeitraum", status=400)
+    try:
+        section = _section(request)
+    except ValueError:
+        return HttpResponse("Ungültige Ansicht", status=400)
     classes = {"event": EventForm, "task": TaskForm, "shopping": ShoppingForm}
     if kind not in classes:
         raise Http404
-    form = classes[kind](request.POST, auto_id="id_" + kind + "_%s")
+    options = {"inclusive_dates": request.POST.get("date_semantics") == "inclusive"} if kind == "event" else {}
+    form = classes[kind](request.POST, auto_id="id_" + kind + "_%s", **options)
     if form.is_valid():
         try:
             create_entry(member, form)
         except OperationConflict:
             return HttpResponse("Operations-ID bereits mit anderem Inhalt verwendet. Bitte neu laden.", status=409)
-        return redirect(_dashboard_url(household_id, start, mode))
-    forms = _forms(start)
+        return redirect(_dashboard_url(household_id, start, mode, section))
+    forms = _forms(timezone.localdate() if start <= timezone.localdate() < end else start)
     forms[kind] = form
     try:
-        context = _context(member, start, end, forms, mode=mode)
+        context = _context(member, start, end, forms, mode=mode, section=section, create=kind)
     except (ValueError, OverflowError):
         return HttpResponse("Ungültiger Zeitraum", status=400)
     return render(request, "planner/dashboard.html", context, status=400)
@@ -145,6 +170,10 @@ def mark(request, household_id, kind, item_id):
         start, end, mode = _window(request)
     except (ValueError, OverflowError):
         return HttpResponse("Ungültiger Zeitraum", status=400)
+    try:
+        section = _section(request)
+    except ValueError:
+        return HttpResponse("Ungültige Ansicht", status=400)
     model = {"task": Task, "shopping": ShoppingItem}.get(kind)
     if model is None:
         raise Http404
@@ -154,7 +183,48 @@ def mark(request, household_id, kind, item_id):
     if not completion(member, model, item_id, form.cleaned_data["revision"],
                       form.cleaned_data["done"] == "true"):
         return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
-    return redirect(_dashboard_url(household_id, start, mode))
+    return redirect(_dashboard_url(household_id, start, mode, section))
+
+
+@login_required
+def item_detail(request, household_id, kind, item_id):
+    member = membership(request.user, household_id)
+    classes = {"task": (Task, TaskForm), "shopping": (ShoppingItem, ShoppingForm)}
+    if kind not in classes:
+        raise Http404
+    model, form_class = classes[kind]
+    try:
+        start, end, mode = _window(request)
+        section = _section(request)
+    except (ValueError, OverflowError):
+        return HttpResponse("Ungültige Ansicht", status=400)
+    row = get_object_or_404(model, pk=item_id, owner=member)
+    nav = _navigation(start, mode, section)
+    context = {"household": member.household, "item": row, "kind": kind,
+               "nav_query": nav, "section": section,
+               "back_url": _dashboard_url(household_id, start, mode, section)}
+    if request.method == "GET":
+        context["form"] = form_class(instance=row)
+        return render(request, "planner/item_detail.html", context)
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["GET", "POST"])
+    try:
+        revision = int(request.POST.get("revision", ""))
+        if not 1 <= revision < 2147483647:
+            raise ValueError
+    except ValueError:
+        return HttpResponse("Ungültige Revision", status=400)
+    if revision != row.revision:
+        return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
+    form = form_class(request.POST, instance=row)
+    if not form.is_valid():
+        context["form"] = form
+        return render(request, "planner/item_detail.html", context, status=400)
+    fields = ("title", "visibility", "due" if kind == "task" else "quantity")
+    if not update_item(member, model, item_id, revision,
+                       {field: getattr(form.instance, field) for field in fields}):
+        return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
+    return redirect(context["back_url"])
 
 
 def _project(rows, fields):
@@ -203,12 +273,16 @@ def event_detail(request, household_id, item_id):
         start, end, mode = _window(request)
     except (ValueError, OverflowError):
         return HttpResponse("Ungültiger Zeitraum", status=400)
-    nav = _navigation(start, mode)
+    try:
+        section = _section(request)
+    except ValueError:
+        return HttpResponse("Ungültige Ansicht", status=400)
+    nav = _navigation(start, mode, section)
     row = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
     if request.method == "GET":
         invalid = False
         try:
-            form = EventForm(instance=row)
+            form = EventForm(instance=row, inclusive_dates=True)
         except (ValueError, OverflowError):
             form = None
             invalid = True
@@ -249,7 +323,7 @@ def event_detail(request, household_id, item_id):
             return HttpResponse("Ungültiges Serienvorkommen", status=400)
         changes = {"cancelled_dates": sorted(set(row.cancelled_dates) - {day})}
     elif action == "edit":
-        form = EventForm(request.POST, instance=row)
+        form = EventForm(request.POST, instance=row, inclusive_dates=request.POST.get("date_semantics") == "inclusive")
         if not form.is_valid():
             # ModelForm mutates its instance; render occurrence list from persisted row.
             persisted = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
@@ -270,7 +344,7 @@ def event_detail(request, household_id, item_id):
     if not update_event(member, item_id, revision, changes):
         return HttpResponse("Termin wurde geändert. Bitte neu laden.", status=409)
     if action == "remove":
-        return redirect(_dashboard_url(household_id, start, mode))
+        return redirect(_dashboard_url(household_id, start, mode, section))
     return redirect(reverse("event_detail", kwargs={"household_id": household_id, "item_id": item_id}) + "?" + nav)
 
 

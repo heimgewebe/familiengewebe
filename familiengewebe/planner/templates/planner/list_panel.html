@@ -1,0 +1,8 @@
+<section class="panel list-panel" aria-label="{{ label }}">
+<div class="section-heading">{% if dedicated %}<h2>Offen</h2>{% else %}<h2><a href="?section={% if kind == 'task' %}tasks{% else %}shopping{% endif %}">{{ label }}</a></h2>{% endif %}<span class="count">{{ rows|length }} offen</span></div>
+{% include "planner/create_entry.html" %}
+<div class="entry-list">
+{% if section == "today" %}{% for item in rows|slice:":4" %}{% include "planner/item.html" %}{% empty %}<p class="empty-state">Keine offenen Einträge.</p>{% endfor %}{% if rows|length > 4 %}<p><a class="quiet-link" href="?section={% if kind == 'task' %}tasks{% else %}shopping{% endif %}">Alle {{ rows|length }} offenen Einträge →</a></p>{% endif %}{% else %}{% for item in rows %}{% include "planner/item.html" %}{% empty %}<p class="empty-state">{% if kind == "task" %}Alles erledigt. Neue Aufgaben finden hier ihren Platz.{% else %}Die Einkaufsliste ist leer.{% endif %}</p>{% endfor %}{% endif %}
+</div>
+{% if completed and section != "today" %}<details class="completed"><summary>Erledigt ({{ completed|length }})</summary>{% for item in completed %}{% include "planner/item.html" %}{% endfor %}</details>{% endif %}
+</section>

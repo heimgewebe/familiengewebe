@@ -1,3 +1,4 @@
 {% extends "planner/base.html" %}{% block content %}
-<h1>Meine Haushalte</h1>{% for member in memberships %}<p class="panel"><a href="{% url 'dashboard' member.household.id %}">{{ member.household.name }}</a></p>{% empty %}<p>Kein Haushalt freigegeben.</p>{% endfor %}
+<div class="page-heading"><div><p class="eyebrow">Familiengewebe</p><h1>Meine Haushalte</h1></div></div>
+{% for member in memberships %}<p class="panel household-card"><a href="{% url 'dashboard' member.household.id %}?section=today">{{ member.household.name }} <span aria-hidden="true">→</span></a></p>{% empty %}<p class="empty-state">Kein Haushalt freigegeben.</p>{% endfor %}
 {% endblock %}

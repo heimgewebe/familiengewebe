@@ -189,6 +189,14 @@
                 operation:{...operation, operation_id:crypto.randomUUID()}});
         });
     }
+    function shiftDate(value, days) {
+        if (!ISO_DATE.test(value)) return null;
+        const date = new Date(value + "T00:00:00Z");
+        if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0,10) !== value) return null;
+        date.setUTCDate(date.getUTCDate() + days);
+        const shifted = date.toISOString().slice(0,10);
+        return ISO_DATE.test(shifted) && !shifted.startsWith("0000-") ? shifted : null;
+    }
     function createForm(value, kind) {
         const form = element("form");
         form.dataset.offlineCreate = kind;
@@ -196,7 +204,7 @@
         titleInput.required = true;
         if (kind === "event") {
             field(form, "Beginn", "start", "date", value.projection.from).required = true;
-            field(form, "Ende (exklusiv)", "end", "date", "").required = true;
+            field(form, "Bis (einschließlich, optional)", "end", "date", "");
         } else if (kind === "task") field(form, "Frist", "due", "date", "");
         else field(form, "Menge", "quantity", "text", "", 100);
         const submit = element("button", "Offline hinzufügen");
@@ -207,8 +215,14 @@
             if (submit.disabled) return;
             const fields = Object.fromEntries(new FormData(form));
             if (!fields.title.trim()) return;
-            if (kind === "event" && fields.end <= fields.start) {
-                message("Das exklusive Enddatum muss nach dem Beginn liegen."); return;
+            if (kind === "event") {
+                const end = fields.end || fields.start;
+                const exclusive = shiftDate(end, 1);
+                if (!shiftDate(fields.start, 0) || !exclusive || end < fields.start) {
+                    message("Das Enddatum darf nicht vor dem Beginn liegen."); return;
+                }
+                // Convert only the form boundary; queued/API dates remain exclusive.
+                fields.end = exclusive;
             }
             submit.disabled = true;
             try { await enqueue(value, {action:"create", kind, fields}); }
@@ -337,8 +351,8 @@
                 if (!queueFor(current())) localStorage.removeItem(QUEUE);
             }).catch(() => message("Abgelaufene Offline-Änderungen konnten nicht gelöscht werden."));
         }
-        message("Stand: " + stamp + " · Zeitraum " + projection.from + " bis " + projection.to +
-            " (exklusiv). " + (projection.incomplete ? "Unvollständige Daten. " : "") +
+        message("Stand: " + stamp + " · Zeitraum " + projection.from + " bis " + (shiftDate(projection.to, -1) || projection.to) +
+            ". " + (projection.incomplete ? "Unvollständige Daten. " : "") +
             (detail || "Lokale Lesekopie, keine Live-Daten."));
         renderQueue(value, queue);
         for (const [key,label] of [["events","Termine"],["tasks","Aufgaben"],["shopping","Einkauf"]]) {
