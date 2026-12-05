@@ -1,4 +1,4 @@
-"""Revocable device access; distinct, immutable shared-read scopes."""
+"""Revocable device access; distinct, immutable access scopes."""
 import hashlib
 import hmac
 import re
@@ -42,19 +42,22 @@ def issue_device(actor, membership_id, label, *, scope=CalendarDevice.Scope.CALD
     return "device-" + row.pk.hex, secret
 
 
-def active_device(login, *, scope=CalendarDevice.Scope.CALDAV):
+def active_device(login, *, scope=CalendarDevice.Scope.CALDAV, lock=False):
     pk = _id(login)
     if pk is None or scope not in CalendarDevice.Scope.values:
         return None
-    return CalendarDevice.objects.select_related("member").filter(
+    rows = CalendarDevice.objects.select_related("member")
+    if lock:
+        rows = rows.select_for_update()
+    return rows.filter(
         pk=pk, scope=scope, revoked_at__isnull=True, member__active=True, member__user__is_active=True
     ).first()
 
 
-def authenticate_device(login, secret, *, scope=CalendarDevice.Scope.CALDAV):
+def authenticate_device(login, secret, *, scope=CalendarDevice.Scope.CALDAV, lock=False):
     if scope not in CalendarDevice.Scope.values or not isinstance(secret, str) or not SECRET.fullmatch(secret):
         return None
-    row = active_device(login, scope=scope)
+    row = active_device(login, scope=scope, lock=lock)
     expected = row.secret_digest if row is not None else "0" * 64
     matched = hmac.compare_digest(expected, _digest(secret, scope))
     return row.member if matched and row is not None else None

@@ -1,14 +1,15 @@
 from base64 import b64encode
+import uuid
 from datetime import date
 from io import StringIO
 
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django.test import TestCase
+from django.test import Client, TestCase
 from django.urls import reverse
 
 from .calendar_devices import authenticate_device, issue_device, revoke_device
-from .models import CalendarDevice, Event, Household, Membership, ShoppingItem, Task
+from .models import CalendarDevice, CreationReceipt, Event, Household, Membership, ShoppingItem, Task
 
 
 class WidgetAccessTests(TestCase):
@@ -149,3 +150,86 @@ class WidgetAccessTests(TestCase):
         self.assertEqual(CalendarDevice.objects.get(pk=personal_login[7:]).scope, "personal_widget")
         self.assertEqual(self.get(personal_login, personal_secret).status_code, 200)
         self.assertEqual(self.client.post(path, {"action": "issue", "scope": "private", "label": "Bad"}, secure=True).status_code, 400)
+
+    def test_assistant_scope_and_shared_mutations(self):
+        path = reverse("assistant_access")
+        login, secret = issue_device(self.a, self.ma.pk, "Assistant", scope="assistant")
+        auth = "Basic " + b64encode(f"{login}:{secret}".encode()).decode()
+        client = Client(enforce_csrf_checks=True)
+        def post(raw, **headers):
+            return client.post(path, raw, content_type="application/json", secure=True,
+                               **{"HTTP_AUTHORIZATION": auth, **headers})
+        def create(kind, **fields):
+            return {"action": "create", "kind": kind, "operation_id": str(uuid.uuid4()),
+                    "fields": fields}
+        for owner, visibility in ((self.ma, "private"), (self.mb, "private"), (self.other, "shared")):
+            Task.objects.create(owner=owner, visibility=visibility, title="Hidden")
+        for kind, model, fields in [
+            ("task", Task, {"title": "Shared task", "due": "2027-01-02"}),
+            ("shopping", ShoppingItem, {"title": "Milk", "quantity": "2"}),
+            ("event", Event, {"title": "Visit", "start": "2027-01-02", "end": "2027-01-02",
+                              "start_time": "15:00", "end_time": "16:00", "zone": "Europe/Berlin"}),
+        ]:
+            raw = create(kind, **fields)
+            first = post(raw)
+            self.assertEqual(first.status_code, 200, first.content)
+            self.assertEqual(post(raw).json(), first.json())
+            self.assertEqual(post({**raw, "fields": {**fields, "title": "Other"}}).status_code, 409)
+            row = model.objects.get(pk=first.json()["item_id"])
+            self.assertEqual((row.owner_id, row.visibility), (self.ma.pk, "shared"))
+        response = client.get(path, {"from": "2027-01-02", "days": "7"},
+                              secure=True, HTTP_AUTHORIZATION=auth)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        self.assertEqual([x["title"] for x in response.json()["tasks"]["items"]], ["Shared task"])
+        task = Task.objects.get(title="Shared task")
+        change = {"action": "completion", "kind": "task", "operation_id": str(uuid.uuid4()),
+                  "item_id": str(task.pk), "revision": 1, "done": True}
+        result = post(change)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(post(change).json(), result.json())
+        task.refresh_from_db()
+        self.assertEqual((task.done, task.revision), (True, 2))
+        self.assertEqual(post({**change, "operation_id": str(uuid.uuid4())}).status_code, 409)
+        for hidden in Task.objects.filter(title="Hidden"):
+            self.assertEqual(post({**change, "operation_id": str(uuid.uuid4()),
+                                   "item_id": str(hidden.pk)}).status_code, 404)
+        for raw in [create("task", title="Bad", visibility="private"),
+                    create("task", title="Bad", owner="other"),
+                    create("event", title="Bad", start="2027-01-02", end="2027-01-03",
+                           frequency="daily", repeat_count=2),
+                    {**change, "action": "delete"}, {**change, "action": "rename"}]:
+            self.assertEqual(post(raw).status_code, 400)
+        self.assertEqual(post(create("task", title="Origin"), HTTP_ORIGIN="https://other.invalid").status_code, 400)
+        self.assertEqual(self.get(login, secret).status_code, 401)
+        for scope in ("widget", "personal_widget", "caldav"):
+            other_login, other_secret = issue_device(self.a, self.ma.pk, scope, scope=scope)
+            other_auth = "Basic " + b64encode(f"{other_login}:{other_secret}".encode()).decode()
+            self.assertEqual(post(create("task", title="Denied"), HTTP_AUTHORIZATION=other_auth).status_code, 401)
+            self.assertEqual(client.get(path, secure=True, HTTP_AUTHORIZATION=other_auth).status_code, 401)
+        self.assertEqual(client.get(path, secure=True).status_code, 401)
+        self.assertEqual(post(create("task", title="Wrong password"),
+                             HTTP_AUTHORIZATION="Basic " + b64encode(f"{login}:{'x'*43}".encode()).decode()).status_code, 401)
+        self.ma.active = False
+        self.ma.save(update_fields=["active"])
+        self.assertEqual(post(create("task", title="Inactive")).status_code, 401)
+        self.ma.active = True
+        self.ma.save(update_fields=["active"])
+        revoke_device(self.a, login)
+        self.assertEqual(post(create("task", title="Revoked")).status_code, 401)
+        self.assertEqual(client.get(path, secure=True, HTTP_AUTHORIZATION=auth).status_code, 401)
+        self.assertEqual(CreationReceipt.objects.count(), 4)
+
+    def test_assistant_enrollment_and_restore_invalidation(self):
+        self.client.force_login(self.a)
+        response = self.client.post(reverse("calendar_devices", args=[self.h.pk]),
+                                    {"action": "issue", "scope": "assistant", "label": "NABU"}, secure=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, reverse("assistant_access"))
+        login, secret = response.context["device_login"], response.context["device_password"]
+        self.assertEqual(CalendarDevice.objects.get(pk=login[7:]).scope, "assistant")
+        auth = "Basic " + b64encode(f"{login}:{secret}".encode()).decode()
+        client = Client()
+        self.assertEqual(client.get(reverse("assistant_access"), secure=True, HTTP_AUTHORIZATION=auth).status_code, 200)
+        call_command("invalidate_restored_access", confirm_restored_database=True, stdout=StringIO())
+        self.assertEqual(client.get(reverse("assistant_access"), secure=True, HTTP_AUTHORIZATION=auth).status_code, 401)
