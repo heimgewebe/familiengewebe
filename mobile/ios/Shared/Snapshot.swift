@@ -14,6 +14,19 @@ func widgetEndpoint(_ input: String) throws -> URL {
     return url
 }
 
+// The widget launches only a fixed in-app action. Browser navigation is
+// derived from the validated endpoint, never from arbitrary incoming URLs.
+let familyWidgetOpenURL = URL(string: "familiengewebe://open")!
+
+func familyHomeURL(_ endpoint: URL) throws -> URL {
+    let checked = try widgetEndpoint(endpoint.absoluteString)
+    guard var parts = URLComponents(url: checked, resolvingAgainstBaseURL: false)
+    else { throw FamilyError.invalidEndpoint }
+    parts.path = "/"
+    guard let home = parts.url else { throw FamilyError.invalidEndpoint }
+    return home
+}
+
 struct DeviceConfiguration: Codable, Equatable {
     let url: URL
     let login: String
@@ -32,15 +45,40 @@ struct DeviceConfiguration: Codable, Equatable {
     }
 }
 
+struct FamilyCalendarItem: Equatable {
+    let title: String
+    let time: String
+}
+
+struct FamilyCalendarDay: Equatable {
+    let date: Date
+    let entries: [FamilyCalendarItem]
+}
+
 struct SnapshotSummary: Equatable {
     let events: [String]
     let tasks: [String]
     let shopping: [String]
     let incomplete: Bool
+    let calendarDays: [FamilyCalendarDay]
+
+    // Both the widget's range label and its layouts use this same projection.
+    var widgetCalendarDays: [FamilyCalendarDay] { Array(calendarDays.prefix(7)) }
+
+    init(events: [String], tasks: [String], shopping: [String], incomplete: Bool,
+         calendarDays: [FamilyCalendarDay] = []) {
+        self.events = events
+        self.tasks = tasks
+        self.shopping = shopping
+        self.incomplete = incomplete
+        self.calendarDays = calendarDays
+    }
 
     private struct Wire: Decodable {
         let schema_version: Int
         let display_zone: String
+        let from: String
+        let to_exclusive: String
         let events: Group
         let tasks: Group
         let shopping: Group
@@ -54,6 +92,7 @@ struct SnapshotSummary: Equatable {
         let title: String
         let all_day: Bool?
         let start: String?
+        let end: String?
         let start_at: String?
         let quantity: String?
     }
@@ -74,18 +113,59 @@ struct SnapshotSummary: Equatable {
         berlin.locale = Locale(identifier: "de_DE")
         berlin.timeZone = TimeZone(identifier: "Europe/Berlin")
         berlin.dateFormat = "dd.MM. HH:mm"
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Berlin")!
+        let dayFormat = DateFormatter()
+        dayFormat.calendar = calendar
+        dayFormat.locale = Locale(identifier: "en_US_POSIX")
+        dayFormat.timeZone = calendar.timeZone
+        dayFormat.dateFormat = "yyyy-MM-dd"
+        dayFormat.isLenient = false
+        func day(_ input: String?) throws -> Date {
+            guard let input, input.count == 10, let value = dayFormat.date(from: input),
+                  dayFormat.string(from: value) == input else { throw FamilyError.invalidSnapshot }
+            return value
+        }
+        let first = try day(wire.from)
+        let end = try day(wire.to_exclusive)
+        guard let count = calendar.dateComponents([.day], from: first, to: end).day,
+              [1, 7, 31].contains(count) else { throw FamilyError.invalidSnapshot }
+        let clock = DateFormatter()
+        clock.locale = Locale(identifier: "de_DE")
+        clock.timeZone = calendar.timeZone
+        clock.dateFormat = "HH:mm"
+        var dates: [Date] = []
+        var entries = Array(repeating: [FamilyCalendarItem](), count: count)
+        for offset in 0..<count {
+            guard let date = calendar.date(byAdding: .day, value: offset, to: first)
+            else { throw FamilyError.invalidSnapshot }
+            dates.append(date)
+        }
+
         let events = try wire.events.items.map { item -> String in
             guard let allDay = item.all_day else { throw FamilyError.invalidSnapshot }
-            let date: String
+            let start = try day(item.start)
+            let exclusiveEnd = try day(item.end)
+            guard exclusiveEnd > start, exclusiveEnd > first, start < end
+            else { throw FamilyError.invalidSnapshot }
+            let name = try title(item)
+            let label: String
+            let time: String
             if allDay {
-                guard let start = item.start, start.count == 10 else { throw FamilyError.invalidSnapshot }
-                date = start
+                label = dayFormat.string(from: start)
+                time = "Ganztägig"
             } else {
-                guard let start = item.start_at, let instant = iso.date(from: start) ?? isoFractional.date(from: start)
+                guard let raw = item.start_at, let instant = iso.date(from: raw) ?? isoFractional.date(from: raw),
+                      calendar.isDate(instant, inSameDayAs: start)
                 else { throw FamilyError.invalidSnapshot }
-                date = berlin.string(from: instant)
+                label = berlin.string(from: instant)
+                time = clock.string(from: instant)
             }
-            return String((date + " · " + (try title(item))).prefix(250))
+            for (index, date) in dates.enumerated() where start <= date && date < exclusiveEnd {
+                entries[index].append(FamilyCalendarItem(title: name,
+                    time: allDay || date == start ? time : "Fortsetzung"))
+            }
+            return String((label + " · " + name).prefix(250))
         }
         let tasks = try wire.tasks.items.map(title)
         let shopping = try wire.shopping.items.map { item -> String in
@@ -95,6 +175,7 @@ struct SnapshotSummary: Equatable {
             return String((quantity.isEmpty ? name : name + " · " + quantity).prefix(250))
         }
         return SnapshotSummary(events: events, tasks: tasks, shopping: shopping,
-            incomplete: groups.contains(where: { $0.truncated }) || (wire.events.invalid_count ?? 0) > 0)
+            incomplete: groups.contains(where: { $0.truncated }) || (wire.events.invalid_count ?? 0) > 0,
+            calendarDays: zip(dates, entries).map { FamilyCalendarDay(date: $0.0, entries: $0.1) })
     }
 }

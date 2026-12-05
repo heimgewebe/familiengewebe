@@ -9,17 +9,24 @@ struct FamiliengewebeApp: App {
 }
 
 struct DeviceSettingsView: View {
+    @Environment(\.openURL) private var openURL
     @State private var url = ""
     @State private var login = ""
     @State private var secret = ""
     @State private var status = "Nicht verbunden"
     @State private var busy = false
+    @State private var connected = false
 
     var body: some View {
         NavigationStack {
             Form {
+                if connected {
+                    Section {
+                        Button("Familiengewebe öffnen") { openFamily() }
+                    }
+                }
                 Section("Gerätezugang") {
-                    Text("Im Familiengewebe unter Gerätezugänge → Native Widgets anmelden. Nur gemeinsame Daten werden im Widget angezeigt.")
+                    Text("Im Familiengewebe unter Einstellungen → Kalender- und Widget-Geräte verwalten → Native Widgets einen Gerätezugang anlegen. Nur gemeinsame Daten werden im Widget angezeigt.")
                     TextField("HTTPS-Widget-URL", text: $url)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                     TextField("Gerätebenutzer", text: $login)
@@ -36,21 +43,37 @@ struct DeviceSettingsView: View {
                     Button("Gerätezugang lokal entfernen", role: .destructive) {
                         do {
                             try DeviceStore.remove()
+                            connected = false
                             WidgetCenter.shared.reloadAllTimelines()
                             status = "Nicht verbunden. Zugang bei Bedarf auch auf dem Server widerrufen."
                         } catch { status = "Gerätezugang konnte nicht entfernt werden" }
                     }
                 }
                 Section("Startbildschirm") {
-                    Text("Familiengewebe über die Widget-Auswahl des iPad hinzufügen. iPadOS plant die Hintergrundaktualisierung. Das Widget zeigt den letzten Abrufzeitpunkt.")
+                    Text("Familiengewebe über die Widget-Auswahl des iPad hinzufügen. Groß zeigt die nächsten sieben Tage als Agenda, extragroß als Wochenraster. Antippen öffnet die vollständige Web-App im Browser. iPadOS plant die Hintergrundaktualisierung.")
                 }
             }
             .disabled(busy)
             .navigationTitle("Familiengewebe")
             .onAppear {
-                status = DeviceStore.read() == nil ? "Nicht verbunden" : "Gerätezugang gespeichert"
+                connected = DeviceStore.read() != nil
+                status = connected ? "Gerätezugang gespeichert" : "Nicht verbunden"
+            }
+            .onOpenURL { incoming in
+                // No caller-supplied host, path, query or login is accepted.
+                if incoming == familyWidgetOpenURL { openFamily() }
             }
         }
+    }
+
+    private func openFamily() {
+        guard let config = DeviceStore.read(), let home = try? familyHomeURL(config.url) else {
+            connected = false
+            status = "Bitte zuerst Gerätezugang einrichten"
+            return
+        }
+        // Regular browser authentication remains independent of widget access.
+        openURL(home)
     }
 
     private func connect() {
@@ -68,6 +91,7 @@ struct DeviceSettingsView: View {
             do {
                 _ = try await FamilyClient.fetch(config)
                 try DeviceStore.save(config)
+                connected = true
                 url = ""; login = ""; secret = ""
                 WidgetCenter.shared.reloadAllTimelines()
                 status = "Verbunden – Widget-Aktualisierung angefordert"

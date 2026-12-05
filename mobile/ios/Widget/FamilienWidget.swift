@@ -9,9 +9,24 @@ struct FamilyEntry: TimelineEntry {
 
 struct FamilyProvider: TimelineProvider {
     func placeholder(in context: Context) -> FamilyEntry {
-        FamilyEntry(date: .now, snapshot: SnapshotSummary(
+        let now = Date()
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Berlin")!
+        let start = calendar.startOfDay(for: now)
+        let days = (0..<7).compactMap { offset -> FamilyCalendarDay? in
+            guard let date = calendar.date(byAdding: .day, value: offset, to: start) else { return nil }
+            let entries: [FamilyCalendarItem]
+            switch offset {
+            case 0: entries = [.init(title: "Wochenmarkt", time: "10:00"), .init(title: "Besuch", time: "15:00")]
+            case 2: entries = [.init(title: "Sport", time: "16:30")]
+            case 4: entries = [.init(title: "Ausflug", time: "Ganztägig")]
+            default: entries = []
+            }
+            return FamilyCalendarDay(date: date, entries: entries)
+        }
+        return FamilyEntry(date: now, snapshot: SnapshotSummary(
             events: ["10:00 · Beispieltermin"], tasks: ["Beispielaufgabe"],
-            shopping: ["Beispieleinkauf"], incomplete: false), status: "Vorschau")
+            shopping: ["Beispieleinkauf"], incomplete: false, calendarDays: days), status: "Vorschau")
     }
 
     func getSnapshot(in context: Context, completion: @escaping (FamilyEntry) -> Void) {
@@ -62,38 +77,137 @@ struct FamilyWidgetView: View {
         return formatter.string(from: entry.date)
     }
 
+    private var isCalendar: Bool {
+        family == .systemLarge || family == .systemExtraLarge
+    }
+
+    private func dateLabel(_ date: Date, format: String) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "de_DE")
+        formatter.timeZone = TimeZone(identifier: "Europe/Berlin")
+        formatter.dateFormat = format
+        return formatter.string(from: date)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("Familiengewebe").font(.headline)
-            if let data = entry.snapshot {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("Stand: " + timestamp + (data.incomplete ? " · unvollständig" : ""))
-                        .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
-                    Text("Termine \(data.events.count) · Aufgaben \(data.tasks.count) · Einkauf \(data.shopping.count)")
-                        .font(.caption).lineLimit(2)
-                    if family == .systemSmall {
-                        Text(data.events.first ?? data.tasks.first ?? data.shopping.first ?? "Keine gemeinsamen Einträge")
-                            .font(.caption).lineLimit(2)
-                    } else if family == .systemMedium {
-                        HStack(alignment: .top) {
-                            group("Termine", data.events, count: 1)
-                            group("Aufgaben", data.tasks, count: 1)
-                            group("Einkauf", data.shopping, count: 1)
-                        }
-                    } else {
-                        group("Termine", data.events, count: 3)
-                        group("Aufgaben", data.tasks, count: 3)
-                        group("Einkauf", data.shopping, count: 3)
-                    }
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(isCalendar ? "Familienkalender" : "Familiengewebe")
+                    .font(.headline)
+                Spacer(minLength: 0)
+                if isCalendar {
+                    Image(systemName: "arrow.up.right").font(.caption)
+                        .foregroundStyle(.secondary).accessibilityHidden(true)
                 }
-                .privacySensitive()
+            }
+            if let data = entry.snapshot {
+                if isCalendar {
+                    let days = data.widgetCalendarDays
+                    VStack(alignment: .leading, spacing: 6) {
+                        if let first = days.first, let last = days.last {
+                            Text(dateLabel(first.date, format: "d. MMM") + " – " +
+                                 dateLabel(last.date, format: "d. MMM yyyy"))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if family == .systemExtraLarge {
+                            weekColumns(days)
+                        } else {
+                            agenda(days)
+                        }
+                        Spacer(minLength: 0)
+                        Text("Stand: " + timestamp + (data.incomplete ? " · unvollständig" : ""))
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .privacySensitive()
+                } else {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Stand: " + timestamp + (data.incomplete ? " · unvollständig" : ""))
+                            .font(.caption2).foregroundStyle(.secondary).lineLimit(2)
+                        Text("Termine \(data.events.count) · Aufgaben \(data.tasks.count) · Einkauf \(data.shopping.count)")
+                            .font(.caption).lineLimit(2)
+                        if family == .systemSmall {
+                            Text(data.events.first ?? data.tasks.first ?? data.shopping.first ?? "Keine gemeinsamen Einträge")
+                                .font(.caption).lineLimit(2)
+                        } else {
+                            HStack(alignment: .top) {
+                                group("Termine", data.events, count: 1)
+                                group("Aufgaben", data.tasks, count: 1)
+                                group("Einkauf", data.shopping, count: 1)
+                            }
+                        }
+                    }
+                    .privacySensitive()
+                }
             } else {
                 Text(entry.status).font(.caption).lineLimit(3)
             }
-            Spacer(minLength: 0)
+            if !isCalendar || entry.snapshot == nil { Spacer(minLength: 0) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .containerBackground(for: .widget) { Color(uiColor: .secondarySystemBackground) }
+        .widgetURL(familyWidgetOpenURL)
+    }
+
+    private func agenda(_ days: [FamilyCalendarDay]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(Array(days.enumerated()), id: \.offset) { index, day in
+                HStack(spacing: 8) {
+                    Text(dateLabel(day.date, format: "EE dd.MM."))
+                        .font(.caption2.weight(index == 0 ? .bold : .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(index == 0 ? Color.accentColor : Color.primary)
+                        .frame(width: 72, alignment: .leading)
+                    if let first = day.entries.first {
+                        Text(first.time).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        Text(first.title).font(.caption.weight(.medium)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if day.entries.count > 1 {
+                            Text("+\(day.entries.count - 1)").font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel("Weitere Termine: \(day.entries.count - 1)")
+                        }
+                    } else {
+                        Text("Frei").font(.caption2).foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
+                    }
+                }
+                .padding(.vertical, 3)
+                .accessibilityElement(children: .combine)
+                if index + 1 < days.count { Divider() }
+            }
+        }
+    }
+
+    private func weekColumns(_ days: [FamilyCalendarDay]) -> some View {
+        HStack(alignment: .top, spacing: 5) {
+            ForEach(Array(days.enumerated()), id: \.offset) { index, day in
+                VStack(alignment: .leading, spacing: 5) {
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(dateLabel(day.date, format: "EE")).font(.caption2)
+                        Text(dateLabel(day.date, format: "d.")).font(.title2.weight(.semibold))
+                    }
+                    .foregroundStyle(index == 0 ? Color.accentColor : Color.primary)
+                    .padding(.bottom, 3)
+                    ForEach(Array(day.entries.prefix(3).enumerated()), id: \.offset) { _, item in
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.time).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            Text(item.title).font(.caption2.weight(.medium)).lineLimit(2)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(4)
+                        .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                    if day.entries.count > 3 {
+                        Text("+\(day.entries.count - 3)").font(.caption2).foregroundStyle(.secondary)
+                            .accessibilityLabel("Weitere Termine: \(day.entries.count - 3)")
+                    } else if day.entries.isEmpty {
+                        Text("–").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+        }
     }
 
     private func group(_ label: String, _ values: [String], count: Int) -> some View {
@@ -118,7 +232,7 @@ struct FamilienWidget: Widget {
             FamilyWidgetView(entry: entry)
         }
         .configurationDisplayName("Familiengewebe")
-        .description("Gemeinsame Termine, offene Aufgaben und Einkäufe")
+        .description("Kalender für die nächsten sieben Tage (groß und extragroß); gemeinsame Übersicht (klein und mittel).")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
     }
 }

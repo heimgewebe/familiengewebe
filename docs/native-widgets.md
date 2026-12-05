@@ -76,8 +76,18 @@ App und Extension nutzen eine gemeinsame systemeigene Keychain-Gruppe;
 das Credential ist nicht synchronisierbar und an dieses Gerät gebunden.
 Keine separaten Schlüssel, App-Group-Dateien oder Cloud-Synchronisierung.
 WidgetKit-Timeline mit kleinen, mittleren, großen und extragroßen
-Startbildschirm-Widgets, Abrufzeit, Unvollständigkeit und einem expliziten
-Ablaufeintrag nach einer Stunde. Refresh nach 30 Minuten angefordert;
+Startbildschirm-Widgets. Klein und mittel zeigen die gemeinsame Übersicht;
+groß zeigt die nächsten sieben Tage als kompakte Agenda, extragroß als
+Wochenraster mit bis zu drei Terminen je Tag. Mehrtagesereignisse werden
+an jedem betroffenen Tag gezeigt, weitere Einträge als Anzahl. Datumsgrenzen
+und Uhrzeiten folgen Europe/Berlin auch bei Sommerzeitwechsel.
+Antippen öffnet die vollständige Web-App im Systembrowser über den festen
+App-Link; die HTTPS-Startseite wird ausschließlich aus dem validierten
+Geräteendpunkt abgeleitet. Es werden weder Widget-Zugangsdaten noch eine
+Browser-Sitzung übertragen. Die normale Browser-Anmeldung bleibt erforderlich.
+Ohne Einrichtung öffnet sich die Geräteverwaltung.
+Abrufzeit, Unvollständigkeit und ein expliziter Ablaufeintrag nach einer Stunde
+bleiben sichtbar bzw. wirksam. Refresh nach 30 Minuten angefordert;
 iPadOS entscheidet über tatsächliche Aktualisierung. Widerruf greift bei
 nächster Abfrage; lokal bereits gerenderte Einträge lassen sich nicht vom
 Server augenblicklich entfernen. Keine personenbezogenen Vorschau-Daten.
