@@ -107,7 +107,12 @@ def assistant_access(request):
                 item_id = _update(member, kind, operation, raw)
             else:
                 raise InvalidOperation
-            return JsonResponse({"schema_version": 1, "operation_id": str(operation), "item_id": str(item_id)})
+            result = {"schema_version": 1, "operation_id": str(operation), "item_id": str(item_id)}
+            if action == "completion":
+                # The CAS increments exactly once; a receipt replay reports the
+                # original operation result, never a later item revision.
+                result.update(revision=raw["revision"] + 1, done=raw["done"])
+            return JsonResponse(result)
     except Http404:
         return JsonResponse({"error": "not_available"}, status=404)
     except OperationConflict:

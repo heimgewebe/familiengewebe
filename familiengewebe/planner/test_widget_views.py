@@ -254,11 +254,17 @@ class WidgetAccessTests(TestCase):
             return {"action": "completion", "kind": "shopping", "operation_id": str(uuid.uuid4()),
                     "item_id": str(row.pk), "revision": revision, "done": True, **overrides}
         raw = completion(item)
-        self.assertEqual(post(raw).status_code, 200)
+        result = post(raw)
+        self.assertEqual(result.status_code, 200)
+        receipt = result.json()
+        self.assertEqual((receipt['done'], receipt['revision']), (True, 2))
         item.refresh_from_db()
         self.assertEqual((item.done, item.revision), (True, 2))
         self.assertEqual(post(completion(item)).status_code, 409)
-        self.assertEqual(post(completion(item, revision=2, done=False)).status_code, 200)
+        undo = completion(item, revision=receipt['revision'], done=False)
+        self.assertEqual(post(undo).json()['revision'], 3)
+        self.assertEqual(post(raw).json(), receipt)
+        self.assertEqual(post(completion(item, revision=receipt['revision'], done=False)).status_code, 409)
         item.refresh_from_db()
         self.assertEqual((item.done, item.revision), (False, 3))
         for row in (other, private):

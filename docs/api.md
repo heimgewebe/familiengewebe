@@ -35,9 +35,11 @@ beauftragte Änderungen, keine freien Modellfelder.
   zusätzlich start_time, end_time und zone. Ganztägiges Enddatum exklusiv.
   Keine Serienanlage.
 - Erledigung/Zurücksetzen: `{"action":"completion","kind":"task","operation_id":"<UUID>","item_id":"<UUID>","revision":1,"done":true}`.
-  Nur gemeinsame Aufgaben und Einkäufe. Revision aus dem aktuellen Snapshot.
-- 200 bestätigt operation_id und item_id; dieselbe Operation mit identischem
-  Inhalt ist wiederholbar. 409 bedeutet Konflikt; keine automatische
+  Nur gemeinsame Aufgaben und Einkäufe. Revision aus dem aktuellen Snapshot
+  oder aus der vorherigen Abschlussquittung für eine Rücknahme.
+- 200 bestätigt operation_id und item_id; bei Erledigung/Zurücksetzen zusätzlich
+  revision und done als Ergebnis genau dieser Operation. Eine identische
+  Wiederholung liefert dieselbe Quittung, nicht den späteren Istzustand. 409 bedeutet Konflikt; keine automatische
   Neuausführung mit geänderten Daten. Bei unklarem Transportergebnis nur
   identische Operation wiederholen oder gezielt Zustand prüfen.
 - 400 ungültige Operation; 401 ungültiger, widerrufener oder falscher
