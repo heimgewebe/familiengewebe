@@ -22,10 +22,11 @@ def calendar_devices(request, household_id):
                 return HttpResponse("Bitte einen gültigen Gerätenamen (maximal 100 Zeichen) und Zugriffstyp angeben.", status=400)
             except PermissionError:
                 raise Http404 from None
+            is_widget = scope in (CalendarDevice.Scope.WIDGET, CalendarDevice.Scope.PERSONAL_WIDGET)
             return render(request, "planner/device_issued.html", {
                 "household": member.household, "device_login": login, "device_password": secret,
-                "is_widget": scope == CalendarDevice.Scope.WIDGET,
-                "dav_url": request.build_absolute_uri("/api/v1/widget/snapshot/" if scope == CalendarDevice.Scope.WIDGET else "/dav/" + login + "/shared/"),
+                "is_widget": is_widget, "personal_widget": scope == CalendarDevice.Scope.PERSONAL_WIDGET,
+                "dav_url": request.build_absolute_uri("/api/v1/widget/snapshot/" if is_widget else "/dav/" + login + "/shared/"),
             })
         if action == "revoke":
             from uuid import UUID
