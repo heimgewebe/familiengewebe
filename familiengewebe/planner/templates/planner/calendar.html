@@ -1,9 +1,9 @@
 {% if section != "today" %}
 <div class="calendar-controls">
   <nav class="segmented" aria-label="Kalenderansicht">
-    <a href="?{% if section %}section=calendar&amp;{% endif %}view=day&amp;from={{ start|date:'Y-m-d' }}" {% if mode == "day" %}aria-current="page"{% endif %}>Tag</a>
-    <a href="?{% if section %}section=calendar&amp;{% endif %}view=week&amp;from={{ start|date:'Y-m-d' }}" {% if mode == "week" %}aria-current="page"{% endif %}>Woche</a>
-    <a href="?{% if section %}section=calendar&amp;{% endif %}view=month&amp;from={{ start|date:'Y-m-d' }}" {% if mode == "month" %}aria-current="page"{% endif %}>Monat</a>
+    <a href="?{% if section %}section=calendar&amp;{% endif %}view=day&amp;from={{ calendar_focus|date:'Y-m-d' }}" {% if mode == "day" %}aria-current="page"{% endif %}>Tag</a>
+    <a href="?{% if section %}section=calendar&amp;{% endif %}view=week&amp;from={% if mode == "week" %}{{ start|date:'Y-m-d' }}{% else %}{{ calendar_focus|date:'Y-m-d' }}{% endif %}" {% if mode == "week" %}aria-current="page"{% endif %}>Woche</a>
+    <a href="?{% if section %}section=calendar&amp;{% endif %}view=month&amp;from={{ calendar_focus|date:'Y-m-d' }}" {% if mode == "month" %}aria-current="page"{% endif %}>Monat</a>
   </nav>
   <nav class="week-nav" aria-label="Zeitraum">
     <a class="icon-link" aria-label="Vorheriger Zeitraum" href="?{% if section %}section=calendar&amp;{% endif %}view={{ mode }}&amp;from={{ previous|date:'Y-m-d' }}">‹</a>

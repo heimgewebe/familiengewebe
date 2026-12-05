@@ -28,6 +28,20 @@ for (const [width,height,mobile] of [[320,740,true],[390,844,true],[601,820,fals
   else assert(await ev("getComputedStyle(document.querySelector('.app-nav')).position==='fixed'"));
 }
 await cdp("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
+await nav(home+"?section=calendar");
+await wait("!!document.querySelector('.calendar-week')");
+assert(await ev("document.querySelector('.calendar-week .day:first-child').classList.contains('is-today')"));
+const todayHref=await ev("document.querySelector('.calendar-week .day:first-child h2 a').getAttribute('href')");
+assert.equal(await ev("document.querySelector('.segmented a:first-child').getAttribute('href')"),todayHref);
+await ev("document.querySelector('.segmented a:last-child').click()");
+await wait("!!document.querySelector('.calendar-month')");
+assert.equal(await ev("document.querySelector('.segmented a:first-child').getAttribute('href')"),todayHref);
+await ev("document.querySelector('.segmented a:first-child').click()");
+await wait("!!document.querySelector('.calendar-day .is-today')");
+await ev("document.querySelector('.week-nav a[aria-label=\"Vorheriger Zeitraum\"]').click()");
+await wait("!!document.querySelector('.calendar-day .day:not(.is-today)')");
+await ev("document.querySelector('.week-nav .quiet-link').click()");
+await wait("!!document.querySelector('.calendar-day .is-today')");
 await nav(home+"?section=tasks");
 await wait("document.querySelector('h1').innerText==='Aufgaben'");
 await ev("(()=>{const f=document.querySelector('form[action*=\"/add/task/\"]');f.querySelector('[name=title]').value='Browser quick task';f.requestSubmit()})()");

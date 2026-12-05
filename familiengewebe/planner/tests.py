@@ -8,6 +8,7 @@ from threading import Thread
 from queue import Queue
 from time import monotonic, sleep
 from unittest import skipUnless
+from unittest.mock import patch
 from django.urls import reverse
 from .models import Household, Membership, Event, Task, ShoppingItem, CreationReceipt
 
@@ -298,6 +299,29 @@ class HouseholdTests(TestCase):
         self.assertEqual(len(self.client.get(path+"?from=2027-03-21&days=1").json()["events"]["items"]),3)
         self.assertEqual(self.client.get(path+"?from=2027-03-20&days=1").json()["events"]["items"],[])
         self.assertEqual(self.client.get(path+"?days=999").status_code,400)
+
+    @patch("familiengewebe.planner.views.timezone.localdate", return_value=date(2026, 12, 5))
+    def test_calendar_today_anchor_and_view_switches(self, _localdate):
+        today = date(2026, 12, 5)
+        url = self.home + "?section=calendar"
+        week = self.client.get(url)
+        self.assertEqual(week.context["start"], today)
+        self.assertEqual(week.context["end"], date(2026, 12, 12))
+        self.assertEqual(week.context["days"][0][0], today)
+        self.assertContains(week, 'view=day&amp;from=2026-12-05')
+        self.assertContains(week, 'view=month&amp;from=2026-12-05')
+        self.assertEqual(week.context["forms"]["event"].initial["start"], today)
+        month = self.client.get(url + "&view=month")
+        self.assertEqual(month.context["start"], date(2026, 12, 1))
+        self.assertEqual(month.context["calendar_focus"], today)
+        self.assertContains(month, 'view=week&amp;from=2026-12-05')
+        self.assertContains(month, 'view=day&amp;from=2026-12-05')
+        past = self.client.get(url + "&view=week&from=2026-11-20")
+        self.assertEqual(past.context["start"], date(2026, 11, 20))
+        self.assertEqual(past.context["calendar_focus"], date(2026, 11, 20))
+        self.assertContains(past, 'view=day&amp;from=2026-11-20')
+        self.assertEqual(self.client.get(self.home).context["start"], date(2026, 11, 30))
+        self.assertEqual(self.client.get(self.home + "?section=today").context["start"], today)
 
     def test_post_preserves_selected_calendar_view(self):
         query = "?view=month&from=2027-01-01"
