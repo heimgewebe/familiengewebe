@@ -261,6 +261,13 @@ class WidgetAccessTests(TestCase):
         item.refresh_from_db()
         self.assertEqual((item.done, item.revision), (True, 2))
         self.assertEqual(post(completion(item)).status_code, 409)
+        for override in ({"done": False}, {"revision": 2}):
+            self.assertEqual(post({**raw, **override}).status_code, 409)
+        for invalid_revision in ("1", 1.0, True, 0, 2147483647):
+            self.assertEqual(post(completion(item, revision=invalid_revision)).status_code, 400)
+        item.refresh_from_db()
+        self.assertEqual((item.done, item.revision), (True, 2))
+        self.assertEqual(CreationReceipt.objects.count(), 1)
         undo = completion(item, revision=receipt['revision'], done=False)
         self.assertEqual(post(undo).json()['revision'], 3)
         self.assertEqual(post(raw).json(), receipt)
@@ -272,12 +279,17 @@ class WidgetAccessTests(TestCase):
             row.refresh_from_db()
             self.assertFalse(row.done)
         for override in ({"fields": {"title": "Changed"}}, {"visibility": "private"},
-                         {"kind": "event"}, {"done": "true"}, {"extra": 1}):
+                         {"kind": "event"}, {"kind": "unknown"}, {"done": "true"}, {"extra": 1}):
             self.assertEqual(post(completion(item, revision=3, **override)).status_code, 400)
         for field in ("interval", "until", "notes", "created_by"):
             raw = {"action": "create", "kind": "event", "operation_id": str(uuid.uuid4()),
                    "fields": {"title": "Bad", "start": "2027-01-02", "end": "2027-01-03", field: "x"}}
             self.assertEqual(post(raw).status_code, 400)
+        from . import offline_sync
+        with patch.dict(offline_sync.MODELS, {"future_kind": ShoppingItem}):
+            self.assertEqual(post({"action": "create", "kind": "future_kind",
+                                   "operation_id": str(uuid.uuid4()),
+                                   "fields": {"title": "Bad"}}).status_code, 400)
         self.assertEqual(post(completion(item, revision=3), path+"?extra=1").status_code, 400)
         client.cookies["sessionid"] = "synthetic"
         self.assertEqual(post(completion(item, revision=3)).status_code, 400)

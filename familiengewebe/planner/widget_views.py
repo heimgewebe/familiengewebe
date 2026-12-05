@@ -11,7 +11,7 @@ from django.views.decorators.http import require_GET, require_http_methods
 from .calendar_devices import authenticate_device
 from .models import CalendarDevice
 from .views import shared_snapshot
-from .offline_sync import _parse, _uuid, _create, _update, InvalidOperation, MODELS
+from .offline_sync import _parse, _uuid, _create, _update, InvalidOperation
 from .services import OperationConflict
 
 
@@ -88,7 +88,7 @@ def assistant_access(request):
                 return unauthorized()
             raw = _parse(request)
             kind, action = raw.get("kind"), raw.get("action")
-            if not isinstance(kind, str) or kind not in MODELS:
+            if not isinstance(kind, str) or kind not in ASSISTANT_CREATE_FIELDS:
                 raise InvalidOperation
             operation = _uuid(raw.get("operation_id"))
             if action == "create":
@@ -102,7 +102,9 @@ def assistant_access(request):
                 item_id = _create(member, kind, operation, raw)
             elif action == "completion" and kind in ("task", "shopping"):
                 if (set(raw) != {"action", "kind", "operation_id", "item_id", "revision", "done"}
-                        or type(raw["done"]) is not bool):
+                        or type(raw["done"]) is not bool
+                        or type(raw["revision"]) is not int
+                        or not 1 <= raw["revision"] < 2147483647):
                     raise InvalidOperation
                 item_id = _update(member, kind, operation, raw)
             else:
