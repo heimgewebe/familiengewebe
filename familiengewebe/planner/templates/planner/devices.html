@@ -1,9 +1,9 @@
 {% extends "planner/base.html" %}{% block content %}
 <p><a href="{% url 'dashboard' household.id %}">Zurück zum Kalender</a></p>
 <h1>Gerätezugänge</h1>
-<p>CalDAV liest ausschließlich gemeinsame Termine. Ein Widget-Zugang liest zusätzlich offene gemeinsame Aufgaben und Einkäufe. Persönliche Daten und Änderungen bleiben ausgeschlossen.</p>
+<p>CalDAV liest ausschließlich gemeinsame Termine. Ein Widget-Zugang liest zusätzlich offene gemeinsame Aufgaben und Einkäufe. Ein persönlicher Widget-Zugang liest zusätzlich ausschließlich deine eigenen offenen privaten Aufgaben. Andere private Daten und Änderungen bleiben ausgeschlossen. Verwende ihn nur auf einem persönlichen Gerät.</p>
 <section class="panel"><h2>Gerät hinzufügen</h2>
-<form method="post">{% csrf_token %}<input type="hidden" name="action" value="issue"><label for="label">Gerätename</label> <input id="label" name="label" required maxlength="100"><label for="scope">Zugriff</label> <select id="scope" name="scope"><option value="caldav">Kalender (CalDAV)</option><option value="widget">Native Widgets</option></select><button>Gerätezugang erstellen</button></form></section>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="issue"><label for="label">Gerätename</label> <input id="label" name="label" required maxlength="100"><label for="scope">Zugriff</label> <select id="scope" name="scope"><option value="caldav">Kalender (CalDAV)</option><option value="widget">Native Widgets (gemeinsam)</option><option value="personal_widget">Persönliches Widget (auch eigene private Aufgaben)</option></select><button>Gerätezugang erstellen</button></form></section>
 <section class="panel"><h2>Meine Geräte</h2>{% for device in devices %}<article><p>{{ device.label }} · {{ device.get_scope_display }} · {{ device.created_at|date:"j. M Y H:i" }}{% if device.revoked_at %} · Widerrufen{% endif %}</p>{% if not device.revoked_at %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="revoke"><input type="hidden" name="device_id" value="{{ device.id }}"><button>Gerätezugang widerrufen</button></form>{% endif %}</article>{% empty %}<p>Noch keine Geräte.</p>{% endfor %}</section>
 <p>Ein Widerruf verhindert zukünftige Serverzugriffe; bereits synchronisierte Daten müssen auf dem Gerät selbst gelöscht werden.</p>
 {% endblock %}

@@ -244,8 +244,8 @@ def snapshot(request, household_id):
     return response
 
 
-def shared_snapshot(request, member, *, offline_editing=False):
-    """One bounded shared-only projection for web and device clients."""
+def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks=False):
+    """Bounded shared projection; only explicitly personal widgets add own private tasks."""
     try:
         start, end = _window(request, snapshot=True)
         invalid = []
@@ -257,7 +257,7 @@ def shared_snapshot(request, member, *, offline_editing=False):
     projected["truncated"] = projected["truncated"] or bool(invalid)
     response = JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin",
         "events": projected,
-        "tasks": _project(visible(Task, member, shared_only=True).filter(done=False), ("id", "title", "due", "revision")),
+        "tasks": _project(visible(Task, member, shared_only=not own_private_tasks).filter(done=False), ("id", "title", "due", "revision")),
         "shopping": _project(visible(ShoppingItem, member, shared_only=True).filter(done=False), ("id", "title", "quantity", "revision"))})
     if offline_editing:
         # Web-only capability hint, without changing the exact shared JSON contract.

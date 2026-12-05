@@ -137,12 +137,13 @@ class CreationReceipt(models.Model):
 
 
 class CalendarDevice(models.Model):
-    """One revocable, shared-read-only capability for exactly one membership."""
+    """One revocable read-only capability for exactly one membership."""
     class Scope(models.TextChoices):
         CALDAV = "caldav", "Kalender (CalDAV)"
         WIDGET = "widget", "Widgets (gemeinsame Termine, Aufgaben, Einkauf)"
+        PERSONAL_WIDGET = "personal_widget", "Persönliches Widget (zusätzlich eigene private Aufgaben)"
 
-    scope = models.CharField(max_length=6, choices=Scope.choices, default=Scope.CALDAV, editable=False)
+    scope = models.CharField(max_length=15, choices=Scope.choices, default=Scope.CALDAV, editable=False)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     member = models.ForeignKey(Membership, on_delete=models.PROTECT)
     label = models.CharField(max_length=100)
@@ -151,5 +152,5 @@ class CalendarDevice(models.Model):
     revoked_at = models.DateTimeField(null=True, editable=False)
 
     class Meta:
-        constraints = [models.CheckConstraint(condition=Q(scope__in=["caldav", "widget"]),
+        constraints = [models.CheckConstraint(condition=Q(scope__in=["caldav", "widget", "personal_widget"]),
                                               name="device_valid_scope")]
