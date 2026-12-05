@@ -1,16 +1,34 @@
 {% extends "planner/base.html" %}{% block content %}
-<p class="eyebrow">{{ household.name }}</p><h1>{{ heading }}</h1>
-<nav class="week-nav" aria-label="Kalenderansicht"><a href="?view=day&amp;from={{ start|date:'Y-m-d' }}" {% if mode == "day" %}aria-current="page"{% endif %}>Tag</a><a href="?view=week&amp;from={{ start|date:'Y-m-d' }}" {% if mode == "week" %}aria-current="page"{% endif %}>Woche</a><a href="?view=month&amp;from={{ start|date:'Y-m-d' }}" {% if mode == "month" %}aria-current="page"{% endif %}>Monat</a><a href="?view={{ mode }}">Heute</a></nav>
-<nav class="week-nav"><a href="?view={{ mode }}&amp;from={{ previous|date:'Y-m-d' }}">Zurück</a><span>{{ start|date:"j. M Y" }} – {{ last|date:"j. M Y" }}</span><a href="?view={{ mode }}&amp;from={{ next|date:'Y-m-d' }}">Weiter</a></nav>
-{% if invalid_event_count %}<section class="panel" role="alert"><p>{{ invalid_event_count }} ungültige Termine werden nicht angezeigt. Kalenderansicht unvollständig.</p>{% for event in repairable_events %}<p><a href="{% url 'event_detail' household.id event.pk %}?{{ nav_query }}">{{ event.title }} korrigieren oder entfernen</a></p>{% endfor %}</section>{% endif %}
-<section class="week calendar-{{ mode }}" aria-label="Kalender">{% for padding in month_padding %}<div class="calendar-padding" aria-hidden="true"></div>{% endfor %}{% for day, entries in days %}<article class="day"><h2>{{ day|date:"D, j. M" }}</h2>{% for event in entries %}<p class="event">{% if not event.all_day %}<small>{{ event.start_at|date:"H:i" }} – {{ event.end_at|date:"H:i" }}</small>{% endif %}{% if event.owner_id == member_id %}<a href="{% url 'event_detail' household.id event.event_id %}?{{ nav_query }}">{{ event.title }}</a>{% else %}{{ event.title }}{% endif %}{% if event.visibility == "private" %}<small>Privat</small>{% endif %}{% if event.id in overlaps %}<small class="overlap">Zeitüberschneidung</small>{% endif %}</p>{% empty %}<p class="muted">Frei</p>{% endfor %}</article>{% endfor %}</section>
-<section class="panel"><h2>Kalender mitnehmen</h2><p><a href="{% url 'calendar_devices' household.id %}">Kalendergeräte (CalDAV)</a></p><p><a href="{% url 'calendar_import' household.id %}">ICS-Datei importieren</a></p><p>ICS-Datei für Kalenderprogramme. Serien werden im gewählten Zeitraum als Einzeltermine exportiert; keine laufende Synchronisation.</p><p><a href="{% url 'calendar_export' household.id %}?from={{ start|date:'Y-m-d' }}&amp;days=31">Gemeinsame Termine (31 Tage)</a> · <a href="{% url 'calendar_export' household.id %}?from={{ start|date:'Y-m-d' }}&amp;days=366">Gemeinsame Termine (366 Tage)</a></p><details><summary>Export einschließlich eigener privater Termine</summary><p>Die heruntergeladene Datei enthält persönliche Daten. Nur bewusst weitergeben.</p><a href="{% url 'calendar_export' household.id %}?from={{ start|date:'Y-m-d' }}&amp;days=31&amp;scope=visible">Sichtbare Termine (31 Tage)</a></details></section>
-<section class="panel"><h2>Offline auf diesem Gerät</h2>
-<p>Nur gemeinsame Termine der nächsten sieben Tage, offene gemeinsame Aufgaben und Einkäufe speichern. Lesekopie, höchstens 24 Stunden; keine persönlichen Daten oder Offline-Änderungen. Nur auf einem eigenen vertrauenswürdigen Gerät aktivieren. Bei Abmeldung wird die Lesekopie entfernt; ein serverseitiger Widerruf greift offline erst bei erneuter Verbindung.</p>
-<p><button id="offline-save" type="button" disabled data-snapshot="{% url 'snapshot' household.id %}">Gemeinsame Daten offline speichern</button> <button id="offline-delete" type="button">Lokale Daten löschen</button></p>
-<p id="offline-status" role="status">Offline-Hülle wird vorbereitet.</p><p><a href="{% url 'offline' %}">Offline-Ansicht öffnen</a></p></section>
-{% if truncated %}<p>Weitere Einträge vorhanden. Anzeige begrenzt.</p>{% endif %}
-<div class="columns"><section class="panel"><h2>Aufgaben</h2>{% for item in tasks %}{% include "planner/item.html" with kind="task" %}{% empty %}<p>Keine Aufgaben.</p>{% endfor %}</section>
-<section class="panel"><h2>Einkauf</h2>{% for item in shopping %}{% include "planner/item.html" with kind="shopping" %}{% empty %}<p>Keine Artikel.</p>{% endfor %}</section></div>
-<section class="columns">{% for kind, form in forms.items %}<details class="panel" {% if form.errors %}open{% endif %}><summary>{% if kind == "event" %}Termin{% elif kind == "task" %}Aufgabe{% else %}Artikel{% endif %} hinzufügen</summary><form method="post" action="{% url 'add' household.id kind %}?{{ nav_query }}">{% csrf_token %}{{ form.as_p }}<button>Speichern</button></form></details>{% endfor %}</section>
+<div class="page-heading">
+  <div><p class="eyebrow">{{ household.name }}</p>
+    <h1>{% if section == "tasks" %}Aufgaben{% elif section == "shopping" %}Einkauf{% elif section == "settings" %}Einstellungen{% else %}{{ heading }}{% endif %}</h1>
+    {% if section == "today" %}<p class="subheading">{{ start|date:"l, j. F Y" }}</p>{% endif %}
+  </div>
+  {% if section == "today" or section == "calendar" or not section %}<a class="button primary" href="?{{ nav_query }}&amp;create=event#new-event">+ Termin</a>{% endif %}
+</div>
+{% if section == "today" or section == "calendar" or not section %}
+  {% include "planner/calendar.html" %}
+  {% if not section or create == "event" or forms.event.errors %}<details class="panel entry-panel" id="new-event" {% if forms.event.errors or create == "event" %}open{% endif %}>
+    <summary>Termin hinzufügen</summary>
+    {% include "planner/create_entry.html" with form=forms.event kind="event" %}
+  </details>{% endif %}
+{% endif %}
+{% if section == "today" or not section %}
+<div class="columns daily-lists">
+  {% include "planner/list_panel.html" with kind="task" rows=open_tasks completed=done_tasks form=forms.task label="Aufgaben" %}
+  {% include "planner/list_panel.html" with kind="shopping" rows=open_shopping completed=done_shopping form=forms.shopping label="Einkauf" %}
+</div>
+{% elif section == "tasks" %}
+  {% include "planner/list_panel.html" with kind="task" rows=open_tasks completed=done_tasks form=forms.task label="Aufgaben" dedicated=True %}
+{% elif section == "shopping" %}
+  {% include "planner/list_panel.html" with kind="shopping" rows=open_shopping completed=done_shopping form=forms.shopping label="Einkauf" dedicated=True %}
+{% endif %}
+{% if truncated %}<p class="notice" role="status">Weitere Einträge vorhanden. Anzeige begrenzt.</p>{% endif %}
+{% if section == "settings" %}
+  {% include "planner/settings_panel.html" %}
+{% elif not section %}
+  <details class="panel technical-settings"><summary>Geräte und Offline-Einstellungen</summary>{% include "planner/settings_panel.html" %}</details>
+{% else %}
+  <p class="offline-footer"><span id="offline-status" role="status"></span> <a href="{% url 'offline' %}">Offline-Ansicht</a></p>
+{% endif %}
 {% endblock %}

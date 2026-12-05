@@ -11,11 +11,50 @@ function cdp(method,params={}){return new Promise((ok,fail)=>{const id=++seq,tim
 async function ev(expression){const r=await cdp("Runtime.evaluate",{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error("Browser evaluation failed");return r.result.value;}
 async function wait(expr){for(let i=0;i<100;i++){try{if(await ev(expr))return;}catch{}await new Promise(r=>setTimeout(r,100));}console.log("DOM diagnostic", await ev("JSON.stringify({path:location.pathname,title:document.title,body:document.body.innerText.slice(0,800),form:!!document.querySelector(\"main form\")})"));throw Error("Browser assertion timed out: "+expr);}
 async function nav(path){await cdp("Page.navigate",{url:base+path});await wait("document.readyState==='complete' && location.pathname==="+JSON.stringify(path.split("?")[0]));}
-async function login(user){await nav("/login/");await wait("!!document.querySelector('[name=username]')");await ev("document.querySelector('[name=username]').value="+JSON.stringify(user)+";document.querySelector('[name=password]').value="+JSON.stringify(phrase)+";document.querySelector('main form button').click()");await wait("document.body.innerText.includes('Synthetic Browser Household')&&!location.pathname.includes('login')");}
+async function login(user){await nav("/login/");await wait("!!document.querySelector('[name=username]')");await ev("document.querySelector('[name=username]').value="+JSON.stringify(user)+";document.querySelector('[name=password]').value="+JSON.stringify(phrase)+";document.querySelector('main form button').click()");await wait("document.body.textContent.includes('Synthetic Browser Household')&&!location.pathname.includes('login')");}
 try{
 await cdp("Page.enable"); await cdp("Network.enable"); ws.addEventListener("message",ev=>{const m=JSON.parse(ev.data);if(m.method==="Network.responseReceived"&&m.params.type==="Document"){const r=m.params.response;console.log("Document response",r.status,new URL(r.url).pathname);}});
 await cdp("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
 await login("browser-a");
+await wait("document.querySelector('.app-nav [aria-current=page]')?.innerText==='Heute'");
+assert(await ev("getComputedStyle(document.querySelector('.app-nav')).position==='fixed'"));
+await nav(home+"?section=tasks");
+await wait("document.querySelector('h1').innerText==='Aufgaben'");
+await ev("(()=>{const f=document.querySelector('form[action*=\"/add/task/\"]');f.querySelector('[name=title]').value='Browser quick task';f.requestSubmit()})()");
+await wait("document.querySelector('[aria-label=\"Erledigen: Browser quick task\"]')!==null");
+await ev("document.querySelector('[aria-label=\"Bearbeiten: Browser quick task\"]').click()");
+await wait("document.querySelector('h1').innerText==='Aufgabe bearbeiten'");
+await ev("(()=>{const f=document.querySelector('main form');f.querySelector('[name=title]').value='Browser edited task';f.querySelector('[name=visibility]').value='private';f.requestSubmit()})()");
+await wait("!!document.querySelector('[aria-label=\"Erledigen: Browser edited task\"]')");
+await ev("document.querySelector('[aria-label=\"Erledigen: Browser edited task\"]').click()");
+await wait("!!document.querySelector('.item-done [aria-label=\"Wieder öffnen: Browser edited task\"]')");
+await ev("document.querySelector('.completed').open=true;document.querySelector('[aria-label=\"Wieder öffnen: Browser edited task\"]').click()");
+await wait("!!document.querySelector('[aria-label=\"Erledigen: Browser edited task\"]')");
+await nav(home+"?section=shopping");
+await wait("document.querySelector('h1').innerText==='Einkauf'");
+await ev("(()=>{const f=document.querySelector('form[action*=\"/add/shopping/\"]');f.querySelector('[name=title]').value='Browser quick shopping';f.requestSubmit()})()");
+await wait("!!document.querySelector('[aria-label=\"Erledigen: Browser quick shopping\"]')");
+await nav(home+"?section=calendar&view=month&from=2027-01-02");
+await wait("!!document.querySelector('.calendar-month')");
+for (const [width,height,mobile] of [[320,740,true],[390,844,true],[820,1180,true],[1180,820,false],[1280,800,false]]) {
+  await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile});
+  await wait("innerWidth==="+width);
+  assert(await ev("document.documentElement.scrollWidth<=innerWidth"));
+  assert.equal(await ev("getComputedStyle(document.querySelector('.calendar-month')).gridTemplateColumns.split(' ').length"),7);
+}
+await cdp("Emulation.setEmulatedMedia",{features:[{name:"prefers-color-scheme",value:"dark"}]});
+assert(await ev("matchMedia('(prefers-color-scheme: dark)').matches"));
+assert(await ev("document.documentElement.scrollWidth<=innerWidth"));
+await cdp("Emulation.setEmulatedMedia",{features:[]});
+await cdp("Emulation.setDeviceMetricsOverride",{width:390,height:844,deviceScaleFactor:1,mobile:true});
+await nav(home+"?section=calendar&view=day&from=2027-01-02&create=event");
+await wait("document.querySelector('#new-event').open && document.querySelector('#new-event [name=start]').value==='2027-01-02'");
+await ev("(()=>{const f=document.querySelector('#new-event form');f.querySelector('[name=title]').value='Browser inclusive event';f.querySelector('[name=visibility]').value='private';f.requestSubmit()})()");
+await wait("document.querySelector('.week').innerText.includes('Browser inclusive event')");
+await nav(home+"?section=calendar&view=day&from=2027-01-03");
+await wait("location.search.includes('2027-01-03') && !!document.querySelector('.calendar-day')");
+assert(!(await ev("document.querySelector('.week').innerText.includes('Browser inclusive event')")));
+console.log("PASS direct start, mobile navigation, quick create, edit, completion, single-day calendar form and responsive month");
 await nav(home+"?from=2027-01-02");
 await wait("!!document.querySelector('form[action*=\"/add/event/\"]')");
 await ev("(()=>{const f=document.querySelector('form[action*=\"/add/event/\"]');f.closest('details').open=true;f.querySelector('[name=title]').value='Browser synthetic event';f.querySelector('[name=visibility]').value='private';f.querySelector('[name=start]').value='2027-01-02';f.querySelector('[name=end]').value='2027-01-03';f.requestSubmit();})()");
@@ -57,13 +96,14 @@ await cdp("Emulation.setDeviceMetricsOverride",{width:1280,height:800,deviceScal
 assert(await ev("document.documentElement.scrollWidth<=innerWidth"));
 if(offlineMode==="--with-offline"){
   const META="familiengewebe.offline.v1.session",DATA="familiengewebe.offline.v1.snapshot";
-  await wait("navigator.serviceWorker.controller !== null && !document.querySelector('#offline-save').disabled");
+  await nav(home+"?section=settings");
+  await wait("location.search.includes('section=settings') && navigator.serviceWorker.controller !== null && !document.querySelector('#offline-save').disabled");
   assert(await ev("localStorage.getItem("+JSON.stringify(DATA)+")===null"));
   // The shell itself can be opened before explicit data enrollment.
   await nav("/offline/");
   await wait("document.querySelector('#offline-status').innerText.includes('Keine gültigen')");
-  await nav(home+"?from=2027-01-02");
-  await wait("!document.querySelector('#offline-save').disabled");
+  await nav(home+"?section=settings");
+  await wait("location.search.includes('section=settings') && !document.querySelector('#offline-save').disabled");
   await ev("document.querySelector('#offline-save').click()");
   await wait("document.querySelector('#offline-status').innerText.includes('24 Stunden gespeichert')");
   const saved=await ev("JSON.parse(localStorage.getItem("+JSON.stringify(DATA)+"))");
@@ -105,7 +145,7 @@ if(offlineMode==="--with-offline"){
   assert(await ev("document.querySelector('#offline-queue').innerText.includes('Aufgabe erledigen · Offline shared task')"));
   await ev("(()=>{const form=document.querySelector('[data-offline-create=shopping]');form.querySelector('[name=title]').value='Offline queued synthetic shopping';form.querySelector('[name=quantity]').value='2';form.requestSubmit()})()");
   await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===3 && document.querySelector('[data-offline-create=event]')!==null");
-  await ev("(()=>{const form=document.querySelector('[data-offline-create=event]');form.querySelector('[name=title]').value='Offline queued synthetic event';form.querySelector('[name=end]').value="+JSON.stringify(saved.projection.to)+";form.requestSubmit()})()");
+  await ev("(()=>{const form=document.querySelector('[data-offline-create=event]');form.querySelector('[name=title]').value='Offline queued synthetic event';form.querySelector('[name=end]').value="+JSON.stringify(new Date(Date.parse(saved.projection.to+"T00:00:00Z")-86400000).toISOString().slice(0,10))+";form.requestSubmit()})()");
   await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===4 && document.querySelector('[data-offline-create=shopping]')!==null");
   await ev("Array.from(document.querySelectorAll('li')).find(li=>li.firstChild?.textContent.includes('Offline shared milk') && li.querySelector('button')).querySelector('button').click()");
   await wait("JSON.parse(localStorage.getItem('"+QUEUE+"'))?.items.length===5 && document.querySelector('[data-offline-create=event]')!==null");
@@ -137,16 +177,16 @@ if(offlineMode==="--with-offline"){
   await ev("(()=>{const key="+JSON.stringify(DATA)+";const v=JSON.parse(localStorage.getItem(key));v.savedAt=Date.now()-86400001;localStorage.setItem(key,JSON.stringify(v));document.querySelector('#offline-refresh').click()})()");
   await wait("document.querySelector('#offline-content').hidden && localStorage.getItem("+JSON.stringify(DATA)+")===null && localStorage.getItem("+JSON.stringify(QUEUE)+")===null");
   await server("start");
-  await nav(home+"?from=2027-01-02");
-  await wait("!document.querySelector('#offline-save').disabled");
+  await nav(home+"?section=settings");
+  await wait("location.search.includes('section=settings') && !document.querySelector('#offline-save').disabled");
   await ev("document.querySelector('#offline-save').click()");
   await wait("document.querySelector('#offline-status').innerText.includes('24 Stunden gespeichert')");
   await nav("/offline/");
   await wait("document.body.innerText.includes('Offline shared task')");
   await ev("document.querySelector('#offline-delete').click()");
   await wait("localStorage.getItem("+JSON.stringify(DATA)+")===null && document.querySelector('#offline-content').hidden");
-  await nav(home+"?from=2027-01-02");
-  await wait("!document.querySelector('#offline-save').disabled");
+  await nav(home+"?section=settings");
+  await wait("location.search.includes('section=settings') && !document.querySelector('#offline-save').disabled");
   await ev("document.querySelector('#offline-save').click()");
   await wait("document.querySelector('#offline-status').innerText.includes('24 Stunden gespeichert')");
   // A genuinely revoked membership invalidates the previously enrolled copy.
@@ -162,21 +202,23 @@ if(offlineMode==="--with-offline"){
   await ev("document.querySelector('#offline-refresh').click()");
   await wait("localStorage.getItem("+JSON.stringify(DATA)+")===null && localStorage.getItem("+JSON.stringify(QUEUE)+")===null && document.querySelector('#offline-content').hidden");
   await server("reactivate");
-  await nav(home+"?from=2027-01-02");
-  await wait("!document.querySelector('#offline-save').disabled");
+  await nav(home+"?section=settings");
+  await wait("location.search.includes('section=settings') && !document.querySelector('#offline-save').disabled");
   // Hold a genuine successful response in the page while local deletion
   // changes the epoch. Releasing it must not repopulate the deleted copy.
   await ev("(()=>{const original=window.fetch;window.fetch=async(...args)=>{const response=await original(...args);await new Promise(resolve=>{window.releaseOfflineResponse=resolve});return response};document.querySelector('#offline-save').click()})()");
   await wait("typeof window.releaseOfflineResponse==='function'");
   await ev("document.querySelector('#offline-delete').click();window.releaseOfflineResponse()");
   await wait("!document.querySelector('#offline-save').disabled && localStorage.getItem("+JSON.stringify(DATA)+")===null");
-  await nav(home+"?from=2027-01-02");
-  await wait("!document.querySelector('#offline-save').disabled");
+  await nav(home+"?section=settings");
+  await wait("location.search.includes('section=settings') && !document.querySelector('#offline-save').disabled");
   await ev("document.querySelector('#offline-save').click()");
   await wait("document.querySelector('#offline-status').innerText.includes('24 Stunden gespeichert')");
   console.log("PASS actual service worker offline navigation, shared-only cache, expiry, explicit deletion, revoked membership and late response exclusion");
 }
-await ev("document.querySelector('header form').requestSubmit()");
+await nav(home+"?section=settings");
+await wait("!!document.querySelector('form[data-offline-logout]')");
+await ev("document.querySelector('form[data-offline-logout]').requestSubmit()");
 await wait("location.pathname==='/login/'");
 if(offlineMode==="--with-offline") assert(await ev("localStorage.getItem('familiengewebe.offline.v1.snapshot')===null"));
 await login("browser-b");

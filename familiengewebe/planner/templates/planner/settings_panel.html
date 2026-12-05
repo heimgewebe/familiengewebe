@@ -1,0 +1,17 @@
+<section class="panel settings-panel">
+<h2>Haushalt und Konto</h2><p>{{ household.name }}</p><p><a href="{% url 'home' %}?choose=1">Haushalt wechseln</a></p><form method="post" action="{% url 'logout' %}" data-offline-logout>{% csrf_token %}<button class="quiet" type="submit">Abmelden</button></form>
+</section>
+<section class="panel settings-panel"><h2>Kalender &amp; Geräte</h2>
+<p><a href="{% url 'calendar_devices' household.id %}">Kalender- und Widget-Geräte verwalten</a></p>
+<p><a href="{% url 'calendar_import' household.id %}">ICS-Datei importieren</a></p>
+<details><summary>Kalender exportieren</summary><p>ICS-Datei für Kalenderprogramme. Serien werden im gewählten Zeitraum als Einzeltermine exportiert; keine laufende Synchronisation.</p>
+<p><a href="{% url 'calendar_export' household.id %}?from={{ start|date:'Y-m-d' }}&amp;days=31">Gemeinsame Termine (31 Tage)</a> · <a href="{% url 'calendar_export' household.id %}?from={{ start|date:'Y-m-d' }}&amp;days=366">Gemeinsame Termine (366 Tage)</a></p>
+<details><summary>Export einschließlich eigener privater Termine</summary><p>Die heruntergeladene Datei enthält persönliche Daten. Nur bewusst weitergeben.</p><a href="{% url 'calendar_export' household.id %}?from={{ start|date:'Y-m-d' }}&amp;days=31&amp;scope=visible">Sichtbare Termine (31 Tage)</a></details></details>
+</section>
+<section class="panel settings-panel"><h2>Offline auf diesem Gerät</h2>
+<p>Gemeinsame Termine der nächsten sieben Tage, offene gemeinsame Aufgaben und Einkäufe für höchstens 24 Stunden speichern. Private Daten bleiben online.</p>
+<p>In der Offline-Ansicht lassen sich begrenzte Änderungen separat aktivieren. Bei erneuter Verbindung werden sie synchronisiert. Nur auf einem eigenen vertrauenswürdigen Gerät aktivieren.</p>
+<details><summary>Datenschutz und Einschränkungen</summary><p>Bei Abmeldung werden lokale Daten und ausstehende Änderungen entfernt. Ein serverseitiger Widerruf greift offline erst bei erneuter Verbindung. Offline sind nur die angebotenen gemeinsamen Einträge und Änderungen verfügbar.</p></details>
+<div class="actions"><button id="offline-save" type="button" disabled data-snapshot="{% url 'snapshot' household.id %}">Gemeinsame Daten offline speichern</button><button class="quiet" id="offline-delete" type="button">Lokale Daten löschen</button></div>
+<p id="offline-status" role="status">Offline-Hülle wird vorbereitet.</p><p><a href="{% url 'offline' %}">Offline-Ansicht öffnen</a></p>
+</section>

@@ -5,8 +5,8 @@ HTTPS-Hostname als Startbildschirm-App eingerichtet werden. Manifest,
 192/512-Pixel-Icons, eigene Offline-Seite und Service Worker werden vom
 bestehenden Server bereitgestellt. Kein weiterer Dienst.
 
-**Explizite Freigabe:** In der Haushaltsansicht auf „Gemeinsame Daten offline
-speichern“ klicken. Es wird jeweils eine Lesekopie des zuletzt ausgewählten Haushalts gehalten.
+**Explizite Freigabe:** Im Haushalt über „Einstellungen“ zu „Offline auf diesem Gerät“ wechseln
+und auf „Gemeinsame Daten offline speichern“ klicken. Es wird jeweils eine Lesekopie des zuletzt ausgewählten Haushalts gehalten.
 Nur gemeinsame Termine der nächsten sieben Tage, offene
 gemeinsame Aufgaben und Einkäufe werden als begrenzte Lesekopie gespeichert.
 Keine privaten Einträge, Zugangsdaten, Sitzungs-Cookies, ICS-Dateien
@@ -44,6 +44,8 @@ die PWA ersetzt sie nicht.
 In der Offline-Ansicht zusätzlich „Offline-Bearbeitung aktivieren“ wählen.
 Unterstützt: gemeinsame Aufgaben und Einkäufe anlegen/erledigen, gemeinsame
 Ganztagstermine anlegen und den Titel eigener gemeinsamer Terminserien ändern.
+Bei Ganztagsterminen ist das angezeigte Enddatum einschließlich; ein leeres
+Enddatum steht für einen einzelnen Tag.
 Weitere Änderungen (z. B. Serienstruktur, Uhrzeiten, Löschen, private Einträge)
 bleiben online. Die lokalen Daten enthalten dafür minimale gemeinsame
 Ziel-IDs, Revisionen und einen Eigentümer-Bearbeitungshinweis; die Queue
