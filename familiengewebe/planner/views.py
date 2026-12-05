@@ -40,7 +40,7 @@ def _window(request, *, snapshot=False):
     if mode == "day":
         return start, start + timedelta(days=1), mode
     if mode == "week":
-        if raw is None:
+        if raw is None and request.GET.get("section") != "calendar":
             start -= timedelta(days=start.weekday())
         return start, start + timedelta(days=7), mode
     if mode == "month":
@@ -90,11 +90,13 @@ def _context(member, start, end, forms=None, mode="week", section="", create="")
                 else start - (end-start))
     tasks = list(visible(Task, member)[:201]) if section in ("", "today", "tasks") else []
     shopping = list(visible(ShoppingItem, member)[:201]) if section in ("", "today", "shopping") else []
+    today = timezone.localdate()
+    calendar_focus = today if section == "calendar" and start <= today < end else start
     return {"household": member.household, "member_id": member.pk, "start": start, "end": end,
             "previous": previous, "next": end, "last": end - timedelta(days=1), "days": days,
             "mode": mode, "heading": {"day":"Unser Tag","week":"Unsere Woche","month":"Unser Monat"}[mode],
             "nav_query": _navigation(start, mode, section), "overlaps": overlaps, "month_padding": range(start.weekday()) if mode == "month" else [],
-            "section": section, "today": timezone.localdate(), "create": create,
+            "section": section, "today": today, "calendar_focus": calendar_focus, "create": create,
             "open_tasks": [row for row in tasks[:200] if not row.done],
             "done_tasks": [row for row in tasks[:200] if row.done],
             "open_shopping": [row for row in shopping[:200] if not row.done],
@@ -103,7 +105,7 @@ def _context(member, start, end, forms=None, mode="week", section="", create="")
             "truncated": max(len(events), len(tasks), len(shopping)) > 200,
             "invalid_event_count": len(invalid),
             "repairable_events": [e for e in invalid if e.owner_id == member.pk],
-            "forms": forms or _forms(timezone.localdate() if start <= timezone.localdate() < end else start)}
+            "forms": forms or _forms(calendar_focus if section == "calendar" else today if start <= today < end else start)}
 
 
 @login_required
