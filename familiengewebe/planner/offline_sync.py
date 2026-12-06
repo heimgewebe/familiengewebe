@@ -82,7 +82,10 @@ def _parse(request):
     return raw
 
 
-def _create(member, kind, operation, raw):
+def _create(member, kind, operation, raw, *, visibility=Owned.Visibility.SHARED):
+    # Visibility is a trusted caller decision, never a free payload field.
+    if visibility != Owned.Visibility.SHARED and not (kind == "event" and visibility == Owned.Visibility.PRIVATE):
+        raise InvalidOperation
     if set(raw) != {"action", "kind", "operation_id", "fields"}:
         raise InvalidOperation
     fields = raw["fields"]
@@ -95,7 +98,7 @@ def _create(member, kind, operation, raw):
                 raise InvalidOperation
         else:
             _text(value, 200)
-    form = FORMS[kind]({**fields, "visibility": Owned.Visibility.SHARED,
+    form = FORMS[kind]({**fields, "visibility": visibility,
                         "operation_id": operation})
     if not form.is_valid():
         raise InvalidOperation

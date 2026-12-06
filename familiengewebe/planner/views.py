@@ -246,15 +246,18 @@ def snapshot(request, household_id):
     return response
 
 
-def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks=False):
-    """Bounded shared projection; only explicitly personal widgets add own private tasks."""
+def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks=False, own_private_events=False):
+    """Shared projection with separately authorized, opt-in personal categories."""
     try:
         start, end = _window(request, snapshot=True)
         invalid = []
-        events = calendar(member, start, end, shared_only=True, invalid_events=invalid)
+        events = calendar(member, start, end, shared_only=not own_private_events, invalid_events=invalid)
     except (ValueError, OverflowError):
         return JsonResponse({"error": "invalid_range"}, status=400)
-    projected = _project(events, ("id", "event_id", "title", "start", "end", "start_at", "end_at", "zone", "all_day", "occurrence_date", "revision"))
+    event_fields = ("id", "event_id", "title", "start", "end", "start_at", "end_at", "zone", "all_day", "occurrence_date", "revision")
+    if own_private_events:
+        event_fields += ("visibility",)
+    projected = _project(events, event_fields)
     projected["invalid_count"] = len(invalid)
     projected["truncated"] = projected["truncated"] or bool(invalid)
     response = JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin",

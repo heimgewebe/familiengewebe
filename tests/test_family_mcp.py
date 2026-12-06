@@ -122,6 +122,27 @@ class AdapterTests(unittest.TestCase):
             with self.assertRaisesRegex(FamilyError, "Schreibergebnis unklar"):
                 self.client.create_task("Test")
 
+    def test_explicit_personal_scope_and_receipt(self):
+        with self.assertRaises(FamilyError):
+            self.client.snapshot(include_private_events=True)
+        with self.assertRaises(FamilyError):
+            self.client.create_event("Test", "2027-01-01", "2027-01-02", visibility="private")
+        self.opener.open.assert_not_called()
+        personal = FamilyClient(dict(CONFIG, scope="personal_assist"), opener=self.opener)
+        self.opener.open.return_value = Response({"schema_version": 1, **{
+            k: {"items": [], "truncated": False} for k in ("events", "tasks", "shopping")}})
+        personal.snapshot(7, "2027-01-01", include_private_events=True)
+        self.assertIn("/api/v1/personal-assistant/", self.opener.open.call_args.args[0].full_url)
+        self.assertIn("scope=visible", self.opener.open.call_args.args[0].full_url)
+        def respond(request, **kw):
+            body = json.loads(request.data)
+            self.assertEqual(body["action"], "create_private_event")
+            return Response({"schema_version": 1, "operation_id": body["operation_id"],
+                             "item_id": str(uuid4()), "visibility": "private"})
+        self.opener.open.side_effect = respond
+        self.assertEqual(personal.create_event("Test", "2027-01-01", "2027-01-02",
+                                               visibility="private")["visibility"], "private")
+
     def test_definite_rejections(self):
         for code, msg in ((400,"Ungültige"),(401,"widerrufen"),(404,"nicht verfügbar"),(409,"Konflikt")):
             self.opener.open.side_effect = HTTPError(self.client.url, code, "ignored", {}, io.BytesIO())

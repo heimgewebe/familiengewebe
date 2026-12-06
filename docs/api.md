@@ -50,3 +50,14 @@ Der Adapter erzeugt Operationsidentitäten selbst und hält sie für sichere
 Wiederholungen fest. Familiengewebe bleibt einzige Datenautorität. Eine
 Veröffentlichung dieser Schnittstelle aktiviert noch keinen externen
 Assistenten und stellt keine produktiven Zugangsdaten aus.
+
+## Persönlicher Assistent (v1)
+
+Ein separat über die authentifizierte Geräteverwaltung ausgestellter Zugang mit Scope
+`personal_assist` verwendet `/api/v1/personal-assistant/`. Alte gemeinsame Zugänge
+werden nicht erweitert. GET mit `scope=visible` ergänzt eigene private Termine;
+standardmäßig bleibt die gemeinsame Ansicht erhalten. POST `create_private_event`
+mit `kind=event` erzeugt ausschließlich einen privaten Termin der authentifizierten
+Mitgliedschaft und quittiert `visibility=private`. Die sonstigen gemeinsamen Operationen
+bleiben unverändert. Fremde private Termine und private Aufgaben/Einkäufe werden nicht
+freigegeben. Keine freie Wahl von Mitgliedschaft oder Sichtbarkeit im HTTP-Payload.
