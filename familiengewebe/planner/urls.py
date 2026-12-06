@@ -17,6 +17,7 @@ urlpatterns = [
     path("h/<uuid:household_id>/calendar/import/", import_views.calendar_import, name="calendar_import"),
     path("h/<uuid:household_id>/calendar/devices/", device_views.calendar_devices, name="calendar_devices"),
     path("api/v1/assistant/", widget_views.assistant_access, name="assistant_access"),
+    path("api/v1/personal-assistant/", widget_views.assistant_access, {"personal": True}, name="personal_assistant_access"),
     path("api/v1/widget/snapshot/", widget_views.widget_snapshot, name="widget_snapshot"),
     path("api/v1/h/<uuid:household_id>/snapshot/", views.snapshot, name="snapshot"),
     path("api/v1/h/<uuid:household_id>/offline-sync/", offline_sync.offline_sync, name="offline_sync"),

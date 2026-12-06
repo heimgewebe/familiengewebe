@@ -51,8 +51,9 @@ Laufzeitabhängigkeit des eigenen Fachkerns.
 
 ### Privater ChatGPT-MCP-Adapter
 
-Der optionale stdio-Adapter stellt ausschließlich die gemeinsamen
-Assistenten-Funktionen des Fachkerns bereit. Er verwendet keinen direkten
+Der optionale stdio-Adapter stellt standardmäßig die gemeinsamen
+Assistenten-Funktionen des Fachkerns bereit. Ein separat ausgestellter persönlicher
+Assistentenzugang erlaubt zusätzlich eigene private Termine. Er verwendet keinen direkten
 Datenbankzugriff und keinen öffentlich erreichbaren HTTP-Server.
 
 Nach Deployment der Assistenten-API in der angemeldeten Geräteverwaltung
@@ -61,6 +62,10 @@ in einer privaten Datei mit Modus 0600 hinterlegen (nicht in Git, Chat,
 Kommandozeile oder Tunnelprofil):
 `~/.config/familiengewebe/mcp.json` mit den Schlüsseln
 `origin` (privater HTTPS-Ursprung ohne Pfad), `login` und `password`.
+Für diesen persönlichen Zugang zusätzlich `"scope": "personal_assist"` in der
+privaten Konfigurationsdatei setzen. Private Anlage ausdrücklich mit
+`termin_anlegen(visibility="private")`; Lesen mit
+`familienuebersicht(include_private_events=True)`. Gemeinsame Zugänge bleiben unverändert.
 Optional kann `FAMILIENGEWEBE_MCP_CONFIG` auf eine andere private Datei zeigen.
 
 `nix build .#family-mcp` erzeugt das native Programm
