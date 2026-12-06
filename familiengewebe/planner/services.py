@@ -102,6 +102,22 @@ def completion(member, model, item_id, revision, done, *, shared_only=False):
     return False
 
 
+def event_form_changes(form):
+    return {key: getattr(form.instance, key) for key in
+            ("title", "visibility", "start", "end", "start_at", "end_at",
+             "zone", "frequency", "repeat_count", "cancelled_dates")}
+
+
+def occurrence_changes(row, action, day):
+    if row.frequency == "none":
+        raise ValueError("Not a series")
+    if action == "cancel" and day in {o.occurrence_date for o in expand(row)}:
+        return {"cancelled_dates": sorted(set(row.cancelled_dates) | {day})}
+    if action == "restore" and day in row.cancelled_dates:
+        return {"cancelled_dates": sorted(set(row.cancelled_dates) - {day})}
+    raise ValueError("Invalid occurrence")
+
+
 def update_event(member, item_id, revision, changes, *, shared_only=False):
     """Only the owner edits definitions; all edits check the target revision."""
     if not 1 <= revision < 2147483647:

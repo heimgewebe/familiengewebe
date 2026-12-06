@@ -131,3 +131,144 @@ def assistant_access(request, personal=False):
         return JsonResponse({"error": "conflict"}, status=409)
     except (InvalidOperation, ValidationError, ValueError, OverflowError):
         return JsonResponse({"error": "invalid_operation"}, status=400)
+
+def _definition(row, member):
+    return {"id": str(row.pk), "title": row.title, "visibility": row.visibility,
+            "owned": row.owner_id == member.pk, "revision": row.revision,
+            "start": row.start, "end": row.end, "start_at": row.start_at,
+            "end_at": row.end_at, "zone": row.zone, "all_day": row.start_at is None,
+            "frequency": row.frequency, "repeat_count": row.repeat_count,
+            "cancelled_dates": row.cancelled_dates, "removed": row.removed}
+
+
+@csrf_exempt
+@require_http_methods(["GET", "POST"])
+def calendar_assistant(request):
+    """Explicitly enrolled calendar capability, separate from legacy credentials."""
+    from datetime import date, timedelta
+    import hashlib
+    import json
+    from .models import Event, CreationReceipt
+    from .offline_sync import CREATE_FIELDS, _text
+    from .services import visible, update_event, event_form_changes, occurrence_changes
+    from .forms import EventForm
+    from .calendar_core import event_zone
+
+    credentials = _credentials(request)
+    if credentials is None:
+        return unauthorized()
+    scope = CalendarDevice.Scope.CALENDAR_ASSISTANT
+    try:
+        if request.method == "GET":
+            member = authenticate_device(*credentials, scope=scope)
+            if member is None:
+                return unauthorized()
+            if any(len(v) != 1 for _, v in request.GET.lists()):
+                raise InvalidOperation
+            if "item_id" in request.GET:
+                if set(request.GET) != {"item_id"}:
+                    raise InvalidOperation
+                row = visible(Event, member).get(pk=_uuid(request.GET["item_id"]))
+                if row.removed and row.owner_id != member.pk:
+                    raise Http404
+                return JsonResponse({"event": _definition(row, member)})
+            if set(request.GET) - {"from", "days", "scope", "q"}:
+                raise InvalidOperation
+            projection = request.GET.get("scope", "visible")
+            if projection not in ("visible", "shared"):
+                raise InvalidOperation
+            return shared_snapshot(request, member, own_private_events=projection == "visible",
+                                   calendar_only=True, query=_text(request.GET.get("q", ""), 200))
+        if request.headers.get("Origin") or request.COOKIES or request.GET:
+            raise InvalidOperation
+        with transaction.atomic():
+            member = authenticate_device(*credentials, scope=scope, lock=True)
+            if member is None:
+                return unauthorized()
+            raw = _parse(request)
+            operation = _uuid(raw.get("operation_id"))
+            action = raw.get("action")
+            if raw.get("kind") != "event":
+                raise InvalidOperation
+            base = {"action", "kind", "operation_id"}
+            if action == "create":
+                if set(raw) != base | {"fields", "visibility"}:
+                    raise InvalidOperation
+                visibility = raw["visibility"]
+                if visibility not in Owned.Visibility.values or not isinstance(raw["fields"], dict):
+                    raise InvalidOperation
+                fields = dict(raw["fields"])
+                if "end" not in fields:
+                    start = date.fromisoformat(_text(fields.get("start"), 10))
+                    fields["end"] = (start if fields.get("start_time") else start + timedelta(days=1)).isoformat()
+                if fields.get("start_time"):
+                    fields.setdefault("zone", "Europe/Berlin")
+                item_id = _create(member, "event", operation, {**{k:raw[k] for k in base}, "fields": fields},
+                                  visibility=visibility)
+                row = Event.objects.get(pk=item_id, owner=member)
+                return JsonResponse({"operation_id": str(operation), "event": _definition(row, member)})
+            expected = {"update": {"fields"}, "remove": set(), "cancel": {"occurrence_date"}, "restore": {"occurrence_date"}}
+            if not isinstance(action, str) or action not in expected:
+                raise InvalidOperation
+            required = base | {"item_id"} | expected[action]
+            if not required <= set(raw) or set(raw) - required - {"revision"}:
+                raise InvalidOperation
+            item_id = _uuid(raw["item_id"])
+            row = Event.objects.select_for_update().get(pk=item_id, owner=member)
+            digest = hashlib.sha256(("calendar-assistant-update-v1:" + json.dumps(
+                raw, sort_keys=True, separators=(",", ":"), ensure_ascii=False)).encode()).hexdigest()
+            receipt = CreationReceipt.objects.filter(member=member, operation_id=operation).first()
+            if receipt:
+                if receipt.kind != "event" or receipt.item_id != row.pk or receipt.payload_digest != digest:
+                    raise OperationConflict
+                return JsonResponse({"operation_id": str(operation), "event": _definition(row, member), "replayed": True})
+            if row.removed:
+                raise Http404
+            revision = raw.get("revision", row.revision)
+            if type(revision) is not int or not 1 <= revision < 2147483647:
+                raise InvalidOperation
+            if revision != row.revision:
+                raise OperationConflict
+            if action == "update":
+                fields = raw["fields"]
+                if not isinstance(fields, dict) or not fields or set(fields) - CREATE_FIELDS["event"] - {"visibility"}:
+                    raise InvalidOperation
+                for key, value in fields.items():
+                    if key == "repeat_count":
+                        if type(value) is not int or not 1 <= value <= 100:
+                            raise InvalidOperation
+                    else:
+                        _text(value, 200)
+                form_data = {key: getattr(row,key) for key in ("title","visibility","start","end","zone","frequency","repeat_count")}
+                if row.start_at is not None:
+                    zone = event_zone(row.zone)
+                    form_data.update(start_time=row.start_at.astimezone(zone).strftime("%H:%M"),
+                                     end_time=row.end_at.astimezone(zone).strftime("%H:%M"))
+                if "start" in fields and "end" not in fields:
+                    form_data["end"] = date.fromisoformat(fields["start"]) + (row.end-row.start)
+                form_data.update(fields)
+                if form_data.get("start_time") and not form_data.get("zone"):
+                    form_data["zone"] = "Europe/Berlin"
+                form = EventForm(form_data, instance=row)
+                if not form.is_valid():
+                    raise InvalidOperation
+                changes = event_form_changes(form)
+            elif action == "remove":
+                changes = {"removed": True}
+            else:
+                changes = occurrence_changes(row, action, _text(raw["occurrence_date"], 10))
+            receipt, created = CreationReceipt.objects.get_or_create(
+                member=member, operation_id=operation,
+                defaults={"kind":"event","item_id":item_id,"payload_digest":digest})
+            if not created:
+                raise OperationConflict
+            if not update_event(member, item_id, revision, changes):
+                raise OperationConflict
+            row.refresh_from_db()
+            return JsonResponse({"operation_id": str(operation), "event": _definition(row, member)})
+    except (Event.DoesNotExist, Http404):
+        return JsonResponse({"error": "not_available"}, status=404)
+    except OperationConflict:
+        return JsonResponse({"error": "conflict"}, status=409)
+    except (InvalidOperation, ValidationError, ValueError, OverflowError):
+        return JsonResponse({"error": "invalid_operation"}, status=400)
