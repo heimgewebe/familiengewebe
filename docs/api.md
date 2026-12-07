@@ -61,3 +61,20 @@ mit `kind=event` erzeugt ausschließlich einen privaten Termin der authentifizie
 Mitgliedschaft und quittiert `visibility=private`. Die sonstigen gemeinsamen Operationen
 bleiben unverändert. Fremde private Termine und private Aufgaben/Einkäufe werden nicht
 freigegeben. Keine freie Wahl von Mitgliedschaft oder Sichtbarkeit im HTTP-Payload.
+
+### Persönliche Kalenderassistenz
+
+Separat ausgestellter, widerrufbarer Scope calendar_assist; keine Aufwertung älterer Zugänge.
+GET /api/v1/calendar-assistant/ liest gemeinsame und eigene private Termine
+(standardmäßig scope=visible; scope=shared nur gemeinsame). from, days und q
+begrenzen Zeitraum und Titelsuche; item_id allein liest eine konkrete Definition.
+POST mit kind=event, action und operation_id (UUID). create erwartet fields
+(Titel, Beginn, optional Ende, Uhrzeiten, Zone, Wiederholung) sowie visibility
+(shared/private). Ein fehlendes Ende bedeutet bei Ganztag einen Tag, bei
+Uhrzeitterminen denselben Tag; Zeitzone standardmäßig Europe/Berlin.
+update erwartet item_id und fields (Teiländerungen), remove item_id,
+cancel/restore zusätzlich occurrence_date. Änderungen nur an eigenen Definitionen.
+revision ist optional und wird andernfalls unter Datenbanksperre aufgelöst.
+Eine unveränderte operation_id wiederholt keine Mutation; der Readback liefert
+den aktuellen Zustand. Konflikte liefern 409, nicht verfügbare Einträge 404.
+Keine Aufgaben, Einkaufslisten oder Administration über diesen Scope.

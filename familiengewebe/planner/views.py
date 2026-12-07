@@ -246,7 +246,7 @@ def snapshot(request, household_id):
     return response
 
 
-def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks=False, own_private_events=False):
+def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks=False, own_private_events=False, calendar_only=False, query=""):
     """Shared projection with separately authorized, opt-in personal categories."""
     try:
         start, end = _window(request, snapshot=True)
@@ -257,9 +257,13 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
     event_fields = ("id", "event_id", "title", "start", "end", "start_at", "end_at", "zone", "all_day", "occurrence_date", "revision")
     if own_private_events:
         event_fields += ("visibility",)
+    if calendar_only:
+        events = [event for event in events if query.casefold() in event.title.casefold()]
     projected = _project(events, event_fields)
     projected["invalid_count"] = len(invalid)
     projected["truncated"] = projected["truncated"] or bool(invalid)
+    if calendar_only:
+        return JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin", "events": projected})
     response = JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin",
         "events": projected,
         "tasks": _project(visible(Task, member, shared_only=not own_private_tasks).filter(done=False), ("id", "title", "due", "revision")),
@@ -313,20 +317,12 @@ def event_detail(request, household_id, item_id):
         if request.POST.get("confirm") != "yes":
             return HttpResponse("Bestätigung erforderlich", status=400)
         changes = {"removed": True}
-    elif action == "cancel":
-        day = request.POST.get("occurrence_date")
+    elif action in ("cancel", "restore"):
+        from .services import occurrence_changes
         try:
-            valid_day = row.frequency != "none" and day in {o.occurrence_date for o in expand(row)}
+            changes = occurrence_changes(row, action, request.POST.get("occurrence_date"))
         except (ValueError, OverflowError):
-            return HttpResponse("Ungültiger Termin", status=400)
-        if not valid_day:
             return HttpResponse("Ungültiges Serienvorkommen", status=400)
-        changes = {"cancelled_dates": sorted(set(row.cancelled_dates) | {day})}
-    elif action == "restore":
-        day = request.POST.get("occurrence_date")
-        if row.frequency == "none" or day not in row.cancelled_dates:
-            return HttpResponse("Ungültiges Serienvorkommen", status=400)
-        changes = {"cancelled_dates": sorted(set(row.cancelled_dates) - {day})}
     elif action == "edit":
         form = EventForm(request.POST, instance=row, inclusive_dates=request.POST.get("date_semantics") == "inclusive")
         if not form.is_valid():
@@ -341,9 +337,8 @@ def event_detail(request, household_id, item_id):
             return render(request, "planner/event.html", {"household": member.household,
                 "event": persisted, "nav_query": nav, "form": form, "occurrences": occurrences,
                 "invalid_event": invalid}, status=400)
-        fields = ("title", "visibility", "start", "end", "start_at", "end_at",
-                  "zone", "frequency", "repeat_count", "cancelled_dates")
-        changes = {key: getattr(form.instance, key) for key in fields}
+        from .services import event_form_changes
+        changes = event_form_changes(form)
     else:
         return HttpResponse("Ungültige Aktion", status=400)
     if not update_event(member, item_id, revision, changes):
