@@ -233,11 +233,14 @@ class FamilyClient:
             raise FamilyError("Inkompatibler Termin-Readback.") from None
         return result
 
-    def calendar_get(self, item_id):
+    def calendar_get(self, item_id, *, scope="visible"):
         self._calendar_only()
+        if scope not in ("visible", "shared"):
+            raise FamilyError("Ungültige Sichtbarkeit.")
         item_id = str(UUID(item_id))
-        result = self._request("?" + urlencode({"item_id": item_id}))
-        return self._event_readback(result, item_id=item_id)
+        result = self._request("?" + urlencode({"item_id": item_id, "scope": scope}))
+        return self._event_readback(result, item_id=item_id,
+                                    visibility="shared" if scope == "shared" else None)
 
     def calendar_mutate(self, action, *, item_id=None, fields=None,
                         visibility=None, occurrence_date=None, revision=None):
@@ -323,7 +326,7 @@ class FamilyClient:
         if action == "get":
             if fields or visibility is not None or occurrence_date is not None:
                 raise FamilyError("Lesen akzeptiert keine Änderungsfelder.")
-            return self.calendar_get(item_id)
+            return self.calendar_get(item_id, scope=scope)
         return self.calendar_mutate(action, item_id=item_id, fields=fields,
                                     visibility=visibility, occurrence_date=occurrence_date,
                                     revision=revision)
@@ -371,7 +374,8 @@ def make_server(client):
             """Persönlichen Kalender auf ausdrücklichen Wunsch ändern; nur eigene Termine.
             create: title, start (YYYY-MM-DD), visibility (private/shared); Ende optional,
             bei Ganztag exklusiv, sonst Uhrzeiten HH:MM; Serien frequency/repeat_count.
-            update/remove: item_id oder eindeutiges q mit Suchzeitraum; bei Mehrdeutigkeit Auswahl statt Mutation.
+            update/remove: item_id oder eindeutiges q mit Suchzeitraum und scope als Suchfilter;
+            bei Mehrdeutigkeit Auswahl statt Mutation.
             cancel/restore: zusätzlich occurrence_date. Revision optional; bei Konflikt neu lesen.
             Private Termine anderer Mitglieder sind nicht zugänglich. Kein blindes Wiederholen."""
             fields = {k: v for k, v in {

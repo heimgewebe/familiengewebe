@@ -55,6 +55,37 @@ class FullCalendarTests(PersonalAssistantTests):
         revoke_device(self.a,creds[0])
         self.assertEqual(get().status_code,401)
 
+    def test_change_calendar_type_preserves_default_local_end_date(self):
+        path = reverse("calendar_assistant")
+        creds = issue_device(self.a, self.ma.pk, "Synthetic calendar", scope="calendar_assist")
+        def post(action, **kw):
+            return self.post({"kind": "event", "action": action,
+                              "operation_id": str(uuid4()), **kw}, path, creds)
+        created = post("create", visibility="private",
+                       fields={"title": "Synthetic", "start": "2027-01-02"})
+        self.assertEqual(created.status_code, 200)
+        key = created.json()["event"]["id"]
+        timed = post("update", item_id=key, fields={"start_time": "12:00", "end_time": "13:00"})
+        self.assertEqual(timed.status_code, 200, timed.content)
+        self.assertEqual(timed.json()["event"]["end"], "2027-01-02")
+        self.assertFalse(timed.json()["event"]["all_day"])
+        all_day = post("update", item_id=key, fields={"start_time": "", "end_time": ""})
+        self.assertEqual(all_day.status_code, 200, all_day.content)
+        self.assertEqual(all_day.json()["event"]["end"], "2027-01-03")
+        self.assertTrue(all_day.json()["event"]["all_day"])
+        shifted = post("update", item_id=key,
+                       fields={"start": "2027-01-04", "start_time": "12:00", "end_time": "13:00"})
+        self.assertEqual(shifted.status_code, 200, shifted.content)
+        self.assertEqual(shifted.json()["event"]["end"], "2027-01-04")
+        midnight = post("update", item_id=key, fields={"end": "2027-01-05", "end_time": "00:00"})
+        self.assertEqual(midnight.status_code, 200, midnight.content)
+        day = post("update", item_id=key, fields={"start_time": "", "end_time": ""})
+        self.assertEqual(day.status_code, 200, day.content)
+        self.assertEqual(day.json()["event"]["end"], "2027-01-05")
+        midnight = post("update", item_id=key, fields={"start_time": "12:00", "end_time": "00:00"})
+        self.assertEqual(midnight.status_code, 200, midnight.content)
+        self.assertEqual(midnight.json()["event"]["end"], "2027-01-05")
+
     def test_native_mcp_client_against_real_django_endpoint(self):
         import io
         from email.message import Message
@@ -106,6 +137,8 @@ class FullCalendarTests(PersonalAssistantTests):
                          (start, "2027-01-03", True, "private"))
         self.assertEqual(opener.methods, ["POST"])
         self.assertEqual(client.calendar_get(key)["event"], row)
+        with self.assertRaisesRegex(FamilyError, "nicht verfügbar"):
+            client.calendar_action("get", item_id=key, scope="shared")
         self.assertEqual(Event.objects.get(pk=key).owner, self.ma)
         self.assertEqual(other.calendar_search(from_date=start)["events"]["items"], [])
         with self.assertRaisesRegex(FamilyError, "nicht verfügbar"):

@@ -67,12 +67,13 @@ freigegeben. Keine freie Wahl von Mitgliedschaft oder Sichtbarkeit im HTTP-Paylo
 Separat ausgestellter, widerrufbarer Scope calendar_assist; keine Aufwertung älterer Zugänge.
 GET /api/v1/calendar-assistant/ liest gemeinsame und eigene private Termine
 (standardmäßig scope=visible; scope=shared nur gemeinsame). from, days und q
-begrenzen Zeitraum und Titelsuche; item_id allein liest eine konkrete Definition.
+begrenzen Zeitraum und Titelsuche; item_id (optional mit scope) liest eine konkrete Definition.
 POST mit kind=event, action und operation_id (UUID). create erwartet fields
 (Titel, Beginn, optional Ende, Uhrzeiten, Zone, Wiederholung) sowie visibility
 (shared/private). Ein fehlendes Ende bedeutet bei Ganztag einen Tag, bei
 Uhrzeitterminen denselben Tag; Zeitzone standardmäßig Europe/Berlin.
-update erwartet item_id und fields (Teiländerungen), remove item_id,
+update erwartet item_id und fields (Teiländerungen); bei Wechsel Ganztag/Uhrzeit
+wird ohne explizites Ende dessen Datumssemantik angepasst. remove erwartet item_id,
 cancel/restore zusätzlich occurrence_date. Änderungen nur an eigenen Definitionen.
 revision ist optional und wird andernfalls unter Datenbanksperre aufgelöst.
 Eine unveränderte operation_id wiederholt keine Mutation; der Readback liefert
