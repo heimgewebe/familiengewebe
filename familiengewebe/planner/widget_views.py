@@ -172,6 +172,22 @@ def calendar_assistant(request):
             projection = request.GET.get("scope", "visible")
             if projection not in ("visible", "shared"):
                 raise InvalidOperation
+            if "operation_id" in request.GET:
+                # The receipt is the member's operation history, not a row
+                # projection or permission to access the current item.
+                if set(request.GET) != {"operation_id", "kind"}:
+                    raise InvalidOperation
+                kind = request.GET["kind"]
+                if kind not in (("event", "task", "shopping") if full else ("event",)):
+                    raise InvalidOperation
+                operation = _uuid(request.GET["operation_id"])
+                receipt = CreationReceipt.objects.filter(
+                    member=member, operation_id=operation, kind=kind).first()
+                result = {"schema_version": 1, "kind": kind, "operation_id": str(operation),
+                          "status": "committed" if receipt else "not_observed"}
+                if receipt:
+                    result["item_id"] = str(receipt.item_id)
+                return JsonResponse(result)
             if "kind" in request.GET:
                 if not full:
                     raise InvalidOperation

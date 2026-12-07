@@ -300,6 +300,7 @@ class FullListTests(PersonalAssistantTests):
         from familiengewebe.family_mcp import FamilyClient, FamilyError
         django_client = self.client
         calls = []
+        lost = set()
         class Response(io.BytesIO):
             def __init__(self, response):
                 super().__init__(response.content)
@@ -319,6 +320,9 @@ class FullListTests(PersonalAssistantTests):
                 if response.status_code != 200:
                     raise HTTPError(request.full_url, response.status_code, "synthetic", {}, io.BytesIO(response.content))
                 assert response["Cache-Control"] == "no-store"
+                if request.get_method() == "POST" and "next" in lost:
+                    lost.remove("next")
+                    raise TimeoutError("synthetic response lost after server commit")
                 return Response(response)
         def adapter(credential):
             return FamilyClient({"origin": "https://family.example.invalid", "login": credential[0],
@@ -345,6 +349,104 @@ class FullListTests(PersonalAssistantTests):
             self.assertEqual(calls, ["GET"])
             self.assertTrue(client.list_action(kind, "remove", item_id=key)["removed"])
             self.assertEqual(len(client.list_search(kind)["items"]), 1)
+        from familiengewebe.family_mcp import UncertainWrite
+        from .models import Task, ShoppingItem, CreationReceipt
+        for kind, model in (("event", Event), ("task", Task), ("shopping", ShoppingItem)):
+            fields = {"title": "Synthetic retry fixture"}
+            if kind == "event":
+                fields["start"] = "2027-01-03"
+            def create(api, operation_id=None, **extra):
+                options = {"fields": fields, "visibility": "private",
+                           "operation_id": operation_id, **extra}
+                return (api.calendar_action("create", **options) if kind == "event"
+                        else api.list_action(kind, "create", **options))
+            count = model.objects.count()
+            lost.add("next")
+            calls.clear()
+            with self.assertRaises(UncertainWrite) as caught:
+                create(client)
+            unknown = caught.exception.result
+            self.assertEqual(unknown["status"], "outcome_unknown")
+            self.assertEqual((unknown["kind"], unknown["action"]), (kind, "create"))
+            self.assertEqual(calls, ["POST"])
+            self.assertNotIn("fields", unknown)
+            operation = unknown["operation_id"]
+            self.assertEqual(model.objects.count(), count + 1)
+            restarted = adapter(self.full)
+            calls.clear()
+            proof = restarted.operation_status(kind, operation)
+            self.assertEqual(proof["status"], "committed")
+            self.assertEqual(calls, ["GET"])
+            key = proof["item_id"]
+            self.assertEqual(other.operation_status(kind, operation)["status"], "not_observed")
+            wrong_kind = "task" if kind != "task" else "shopping"
+            self.assertEqual(restarted.operation_status(wrong_kind, operation)["status"], "not_observed")
+            replay = create(restarted, operation_id=operation)
+            self.assertEqual(replay["event" if kind == "event" else "item"]["id"], key)
+            self.assertEqual(model.objects.count(), count + 1)
+            with self.assertRaisesRegex(FamilyError, "Konflikt"):
+                create(restarted, operation_id=operation, fields={**fields, "title": "Different"})
+            self.assertEqual(model.objects.count(), count + 1)
+            self.assertEqual(CreationReceipt.objects.filter(member=self.ma, operation_id=operation).count(), 1)
+            # Intentional second identical item remains possible via a new ID.
+            create(restarted)
+            self.assertEqual(model.objects.count(), count + 2)
+            remove_id = str(uuid4())
+            calls.clear()
+            def remove(api, **options):
+                return (api.calendar_action("remove", **options) if kind == "event"
+                        else api.list_action(kind, "remove", **options))
+            with self.assertRaisesRegex(FamilyError, "exakter Ziel-ID"):
+                remove(restarted, q="Synthetic retry fixture", operation_id=remove_id)
+            self.assertEqual(calls, [])
+            lost.add("next")
+            with self.assertRaises(UncertainWrite) as caught:
+                remove(restarted, item_id=key, revision=1, operation_id=remove_id)
+            self.assertEqual(caught.exception.result["operation_id"], remove_id)
+            self.assertEqual(caught.exception.result["item_id"], key)
+            self.assertEqual(caught.exception.result["revision"], 1)
+            self.assertEqual(calls, ["POST"])
+            again = adapter(self.full)
+            self.assertEqual(again.operation_status(kind, remove_id)["item_id"], key)
+            self.assertTrue(remove(again, item_id=key, revision=1, operation_id=remove_id)["event"]["removed"]
+                            if kind == "event" else
+                            remove(again, item_id=key, revision=1, operation_id=remove_id)["removed"])
+            self.assertEqual(again.operation_status(kind, operation)["status"], "committed")
+            if kind == "event":
+                self.assertTrue(model.objects.get(pk=key).removed)
+            else:
+                self.assertFalse(model.objects.filter(pk=key).exists())
         revoke_device(self.a, self.full[0])
         with self.assertRaisesRegex(FamilyError, "widerrufen"):
             client.list_search("task")
+
+    def test_receipt_status_authority_and_strict_query(self):
+        from .models import CreationReceipt, Task
+        operation = str(uuid4())
+        query = {"kind": "task", "operation_id": operation}
+        def status(credential, **override):
+            return self.client.get(self.path, {**query, **override}, secure=True,
+                                   HTTP_AUTHORIZATION=self.auth(credential))
+        self.assertEqual(status(self.full).json()["status"], "not_observed")
+        self.assertFalse(CreationReceipt.objects.exists())
+        self.assertEqual(status(self.calendar).status_code, 400)
+        for cred in (self.credentials, self.common_credentials):
+            self.assertEqual(status(cred).status_code, 401)
+        for extra in ({"scope": "shared"}, {"q": "fixture"}, {"operation_id": "bad"}, {"kind": "unknown"}):
+            self.assertEqual(status(self.full, **extra).status_code, 400)
+        self.assertEqual(self.client.get(self.path + "?kind=task&operation_id=" + operation + "&operation_id=" + operation,
+                                        secure=True, HTTP_AUTHORIZATION=self.auth(self.full)).status_code, 400)
+        raw = {"kind": "task", "action": "create", "operation_id": operation,
+               "fields": {"title": "Synthetic receipt"}, "visibility": "private"}
+        self.assertEqual(self.post(raw, self.path, self.full).status_code, 200)
+        result = status(self.full)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result["Cache-Control"], "no-store")
+        self.assertEqual(result.json(), {"schema_version": 1, "kind": "task", "operation_id": operation,
+                                          "status": "committed", "item_id": str(Task.objects.get().pk)})
+        self.assertEqual(status(self.other_full).json()["status"], "not_observed")
+        self.assertNotIn("item_id", status(self.other_full).json())
+        self.assertEqual(status(self.full, kind="event").json()["status"], "not_observed")
+        self.assertEqual(CreationReceipt.objects.count(), 1)
+        revoke_device(self.a, self.full[0])
+        self.assertEqual(status(self.full).status_code, 401)

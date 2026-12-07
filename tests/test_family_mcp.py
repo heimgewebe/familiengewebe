@@ -264,5 +264,39 @@ class AdapterTests(unittest.TestCase):
         self.opener.open.assert_called_once()
 
 
+    def test_personal_operation_identity_transport_and_receipt_status(self):
+        from http.client import IncompleteRead
+        from familiengewebe.family_mcp import UncertainWrite
+        client = FamilyClient(dict(CONFIG, scope="personal_full"), opener=self.opener)
+        operation = str(uuid4())
+        item = str(uuid4())
+        self.opener.open.side_effect = IncompleteRead(b"synthetic partial body")
+        with self.assertRaises(UncertainWrite) as caught:
+            client.list_action("task", "remove", item_id=item, revision=3, operation_id=operation)
+        self.assertEqual(caught.exception.result, {
+            "schema_version": 1, "status": "outcome_unknown", "message": str(caught.exception),
+            "kind": "task", "action": "remove", "operation_id": operation, "item_id": item, "revision": 3})
+        self.assertEqual(json.loads(self.opener.open.call_args.args[0].data)["operation_id"], operation)
+        self.opener.open.assert_called_once()
+        self.opener.open.side_effect = None
+        self.opener.open.reset_mock()
+        self.opener.open.return_value = Response({"schema_version": 1, "kind": "task",
+                                                 "operation_id": operation, "status": "committed", "item_id": item})
+        result = client.list_action("task", "operation", operation_id=operation)
+        self.assertEqual(result["status"], "committed")
+        self.assertEqual(self.opener.open.call_args.args[0].get_method(), "GET")
+        for action in (lambda: client.list_action("task", "operation", operation_id="bad"),
+                       lambda: client.list_action("task", "remove", q="Test", operation_id=operation),
+                       lambda: client.calendar_action("search", operation_id=operation),
+                       lambda: client.calendar_action("operation", q="Test", operation_id=operation)):
+            with self.assertRaises(FamilyError):
+                action()
+        self.opener.open.assert_called_once()
+        self.opener.open.return_value = Response({"schema_version": 1, "kind": "task",
+                                                 "operation_id": str(uuid4()), "status": "not_observed"})
+        with self.assertRaisesRegex(FamilyError, "Inkompatibler Operationsstatus"):
+            client.operation_status("task", operation)
+
+
 if __name__ == "__main__":
     unittest.main()
