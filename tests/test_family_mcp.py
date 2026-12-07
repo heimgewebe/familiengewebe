@@ -298,5 +298,41 @@ class AdapterTests(unittest.TestCase):
             client.operation_status("task", operation)
 
 
+    def test_occurrence_edit_and_reset_bind_original_anchor(self):
+        from familiengewebe.family_mcp import UncertainWrite
+        client = FamilyClient(dict(CONFIG, scope="calendar_assist"), opener=self.opener)
+        key, operation = str(uuid4()), str(uuid4())
+        anchor = "2027-01-03"
+        self.opener.open.side_effect = TimeoutError()
+        with self.assertRaises(UncertainWrite) as caught:
+            client.calendar_action("edit_occurrence", item_id=key, revision=3,
+                                   occurrence_date=anchor, fields={"start": "2027-02-01"},
+                                   operation_id=operation)
+        payload = json.loads(self.opener.open.call_args.args[0].data)
+        self.assertEqual(payload, {"kind": "event", "action": "edit_occurrence",
+                                   "operation_id": operation, "item_id": key, "revision": 3,
+                                   "occurrence_date": anchor, "fields": {"start": "2027-02-01"}})
+        self.assertEqual(caught.exception.result["occurrence_date"], anchor)
+        self.opener.open.assert_called_once()
+        for fields in ({"visibility": "shared"}, {"frequency": "weekly"}, {}):
+            with self.assertRaises(FamilyError):
+                client.calendar_action("edit_occurrence", item_id=key,
+                                       occurrence_date=anchor, fields=fields)
+        self.opener.open.assert_called_once()
+        self.opener.open.side_effect = None
+        self.opener.open.reset_mock()
+        def reset(request, **kw):
+            body = json.loads(request.data)
+            self.assertEqual((body["action"], body["occurrence_date"]), ("reset_occurrence", anchor))
+            return Response({"schema_version": 1, "operation_id": body["operation_id"],
+                             "event": {"id": key, "revision": 5, "owned": True, "removed": False,
+                                       "all_day": True, "title": "Synthetic", "visibility": "private",
+                                       "occurrence_overrides": {}}})
+        self.opener.open.side_effect = reset
+        self.assertEqual(client.calendar_action("reset_occurrence", item_id=key,
+                                                occurrence_date=anchor)["event"]["occurrence_overrides"], {})
+        self.opener.open.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -37,7 +37,7 @@ class UncertainWrite(FamilyError):
         super().__init__(message)
         self.result = {"schema_version": 1, "status": "outcome_unknown", "message": message}
         if payload is not None:
-            self.result.update({k: payload[k] for k in ("kind", "action", "operation_id", "item_id", "revision")
+            self.result.update({k: payload[k] for k in ("kind", "action", "operation_id", "item_id", "revision", "occurrence_date")
                                 if k in payload})
 
 
@@ -297,7 +297,7 @@ class FamilyClient:
     def calendar_mutate(self, action, *, item_id=None, fields=None,
                         visibility=None, occurrence_date=None, revision=None, operation_id=None):
         self._calendar_only()
-        if action not in ("create", "update", "remove", "cancel", "restore"):
+        if action not in ("create", "update", "remove", "cancel", "restore", "edit_occurrence", "reset_occurrence"):
             raise FamilyError("Ungültige Kalenderoperation.")
         operation = operation_identity(operation_id)
         payload = {"kind": "event", "action": action, "operation_id": operation}
@@ -323,14 +323,18 @@ class FamilyClient:
                 if not fields or occurrence_date is not None:
                     raise FamilyError("Teiländerungen angeben; Einzelvorkommen separat behandeln.")
                 payload["fields"] = fields
+            elif action == "edit_occurrence":
+                if not fields or visibility is not None or set(fields) & {"frequency", "repeat_count", "visibility"}:
+                    raise FamilyError("Einzelvorkommen: Teiländerung ohne Sichtbarkeit oder Wiederholung erforderlich.")
+                payload["fields"] = fields
             elif fields or visibility is not None:
                 raise FamilyError("Diese Operation erlaubt keine Terminänderungsfelder.")
-            if action in ("cancel", "restore"):
+            if action in ("cancel", "restore", "edit_occurrence", "reset_occurrence"):
                 if occurrence_date is None:
                     raise FamilyError("Datum des Serienvorkommens erforderlich.")
                 payload["occurrence_date"] = date.fromisoformat(occurrence_date).isoformat()
             elif occurrence_date is not None:
-                raise FamilyError("Vorkommensdatum nur für Absage/Wiederherstellung.")
+                raise FamilyError("Vorkommensdatum nur für Einzelvorkommensaktionen.")
         return self._checked_personal_write(payload, lambda result: self._event_readback(
             result, item_id=item_id, operation=operation, visibility=visibility))
 
@@ -356,7 +360,7 @@ class FamilyClient:
             return self.calendar_mutate(action, item_id=item_id, fields=fields,
                                         visibility=visibility, occurrence_date=occurrence_date,
                                         revision=revision, operation_id=operation_id)
-        if action not in ("get", "update", "remove", "cancel", "restore"):
+        if action not in ("get", "update", "remove", "cancel", "restore", "edit_occurrence", "reset_occurrence"):
             raise FamilyError("Ungültige Kalenderoperation.")
         if item_id is not None and q is not None:
             raise FamilyError("Termin-ID oder Suche angeben, nicht beides.")
@@ -547,7 +551,7 @@ def make_server(client):
 
         @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
                                                   idempotentHint=False, openWorldHint=False))
-        def kalender_bearbeiten(action: Literal["create", "update", "remove", "cancel", "restore"],
+        def kalender_bearbeiten(action: Literal["create", "update", "remove", "cancel", "restore", "edit_occurrence", "reset_occurrence"],
                                 item_id: str | None = None, q: str | None = None,
                                 days: int = 7, from_date: str | None = None,
                                 scope: Literal["visible", "shared"] = "visible",
@@ -564,7 +568,10 @@ def make_server(client):
             bei Ganztag exklusiv, sonst Uhrzeiten HH:MM; Serien frequency/repeat_count.
             update/remove: item_id oder eindeutiges q mit Suchzeitraum und scope als Suchfilter;
             bei Mehrdeutigkeit Auswahl statt Mutation.
-            cancel/restore: zusätzlich occurrence_date. Revision optional; bei Konflikt neu lesen.
+            cancel/restore/edit_occurrence/reset_occurrence: occurrence_date ist das ursprüngliche
+            Serien-Datum, auch nach Verschieben. edit_occurrence ändert nur dieses Vorkommen,
+            ohne Sichtbarkeit/Wiederholung; reset_occurrence setzt es auf die Serie zurück.
+            Revision optional; bei Konflikt neu lesen.
             Private Termine anderer Mitglieder sind nicht zugänglich. Kein blindes Wiederholen.
             operation_id optional für dieselbe exakte Operation, nicht mit q kombinieren.
             Bei outcome_unknown zuerst kalender_lesen(action=operation) verwenden."""

@@ -1,6 +1,7 @@
 """Bounded calendar expansion; dates and instants have distinct semantics."""
-from dataclasses import dataclass
-from datetime import datetime, time, timedelta, timezone
+from dataclasses import dataclass, replace
+from datetime import date, datetime, time, timedelta, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dateutil.rrule import rrule, DAILY, WEEKLY, MONTHLY, YEARLY
 
@@ -51,6 +52,66 @@ def series_end_date(start, end, frequency, count):
     return occurrence_days(start, frequency, count)[-1] + (end - start)
 
 
+def series_bounds(start, end, frequency, count, overrides):
+    """Conservative local-date bounds including moved occurrences."""
+    first, last = start, series_end_date(start, end, frequency, count)
+    if not isinstance(overrides, dict) or len(overrides) > MAX_COUNT:
+        raise ValueError("Ungültige Serienausnahmen.")
+    try:
+        for value in overrides.values():
+            first = min(first, date.fromisoformat(value["start"]))
+            last = max(last, date.fromisoformat(value["end"]))
+    except (ValueError, KeyError, TypeError, OverflowError):
+        raise ValueError("Ungültige Serienausnahmen.") from None
+    return first, last
+
+
+def override_event(event, value):
+    """A concrete occurrence; identity, ownership and visibility are inherited."""
+    try:
+        if not isinstance(value, dict) or set(value) != {"title", "start", "end", "start_at", "end_at", "zone"}:
+            raise ValueError
+        if not isinstance(value["title"], str) or not value["title"].strip() or len(value["title"]) > 200 or any(ord(c) < 32 for c in value["title"]):
+            raise ValueError
+        start, end = (date.fromisoformat(value[k]) for k in ("start", "end"))
+        if any(value[k] != d.isoformat() for k, d in (("start", start), ("end", end))):
+            raise ValueError
+        begin, finish = (datetime.fromisoformat(value[k]) if value[k] is not None else None
+                         for k in ("start_at", "end_at"))
+        if any(x is not None and x.utcoffset() is None for x in (begin, finish)):
+            raise ValueError
+        if not isinstance(value["zone"], str) or (begin is None and value["zone"]):
+            raise ValueError
+    except (ValueError, KeyError, TypeError, OverflowError):
+        raise ValueError("Ungültige Serienausnahme.") from None
+    return SimpleNamespace(pk=event.pk, owner_id=event.owner_id, revision=event.revision,
+        visibility=event.visibility, title=value["title"], start=start, end=end,
+        start_at=begin, end_at=finish, zone=value["zone"], frequency="none",
+        repeat_count=1, cancelled_dates=[], occurrence_overrides={})
+
+
+def occurrence_value(event, day):
+    """Return one occurrence's concrete definition in its own local timezone."""
+    if event.frequency == "none" or day not in {d.isoformat() for d in occurrence_days(
+            event.start, event.frequency, event.repeat_count)}:
+        raise ValueError("Ungültiges Serienvorkommen.")
+    if day in event.cancelled_dates:
+        raise ValueError("Ausgelassenes Vorkommen zuerst wiederherstellen.")
+    if day in event.occurrence_overrides:
+        return override_event(event, event.occurrence_overrides[day])
+    start = date.fromisoformat(day)
+    end = start + (event.end-event.start)
+    begin = finish = None
+    if event.start_at is not None:
+        zone = event_zone(event.zone)
+        begin = local_instant(start, event.start_at.astimezone(zone).time(), zone)
+        finish = local_instant(end, event.end_at.astimezone(zone).time(), zone)
+    return SimpleNamespace(pk=event.pk, owner_id=event.owner_id, revision=event.revision,
+        visibility=event.visibility, title=event.title, start=start, end=end,
+        start_at=begin, end_at=finish, zone=event.zone, frequency="none",
+        repeat_count=1, cancelled_dates=[], occurrence_overrides={})
+
+
 @dataclass(frozen=True)
 class Occurrence:
     id: str
@@ -89,6 +150,11 @@ def expand(event, window_start=None, window_end=None):
     cancelled = set(event.cancelled_dates)
     if not cancelled.issubset({d.isoformat() for d in days}):
         raise ValueError("Ungültige Serienausnahme.")
+    overrides = event.occurrence_overrides
+    if (not isinstance(overrides, dict) or len(overrides) > MAX_COUNT
+            or not set(overrides).issubset({d.isoformat() for d in days})
+            or (event.frequency == "none" and overrides)):
+        raise ValueError("Ungültige Serienausnahmen.")
     for day in days:
         end_day = day + delta
         if timed:
@@ -102,7 +168,15 @@ def expand(event, window_start=None, window_end=None):
         else:
             begin = finish = None
             display_start, display_end = day, end_day
-        if day.isoformat() in cancelled:
+        key = day.isoformat()
+        if key in overrides:
+            concrete = next(expand(override_event(event, overrides[key])))
+            if key not in cancelled and (window_start is None or concrete.end > window_start) and (
+                    window_end is None or concrete.start < window_end):
+                yield replace(concrete, id=f"{event.pk}:{key}", occurrence_date=key,
+                              frequency=event.frequency)
+            continue
+        if key in cancelled:
             continue
         if window_start is not None and display_end <= window_start:
             continue

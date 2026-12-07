@@ -167,6 +167,131 @@ class FullCalendarTests(PersonalAssistantTests):
             client.calendar_search(from_date=start)
 
 
+    def test_edit_occurrence_keeps_anchor_identity_and_privacy(self):
+        from django.test import Client
+        from icalendar import Calendar
+        path = reverse("calendar_assistant")
+        creds = issue_device(self.a, self.ma.pk, "Synthetic calendar", scope="calendar_assist")
+        other = issue_device(self.b, self.mb.pk, "Synthetic other", scope="calendar_assist")
+        def post(action, credential=creds, **fields):
+            return self.post({"kind": "event", "action": action,
+                              "operation_id": str(uuid4()), **fields}, path, credential)
+        def search(day, credential=creds, **fields):
+            return self.get(path, credential, **{"from": day, "days": "1", **fields})
+        created = post("create", visibility="private",
+                       fields={"title": "Synthetic series", "start": "2027-01-02",
+                               "frequency": "daily", "repeat_count": 3})
+        self.assertEqual(created.status_code, 200, created.content)
+        key = created.json()["event"]["id"]
+        anchor = "2027-01-03"
+        stable = key + ":" + anchor
+        raw = {"kind": "event", "action": "edit_occurrence", "operation_id": str(uuid4()),
+               "item_id": key, "revision": 1, "occurrence_date": anchor,
+               "fields": {"title": "Synthetic moved", "start": "2026-12-20",
+                          "start_time": "12:00", "end_time": "13:00"}}
+        result = self.post(raw, path, creds)
+        self.assertEqual(result.status_code, 200, result.content)
+        definition = result.json()["event"]
+        self.assertEqual(definition["title"], "Synthetic series")
+        self.assertEqual(definition["revision"], 2)
+        self.assertEqual(definition["occurrence_overrides"][anchor]["start"], "2026-12-20")
+        self.assertEqual(definition["occurrence_overrides"][anchor]["end"], "2026-12-20")
+        self.assertEqual(self.post(raw, path, creds).json()["event"], definition)
+        self.assertEqual(Event.objects.count(), 1)
+        row = Event.objects.get(pk=key)
+        self.assertEqual(row.series_start, date(2026, 12, 20))
+        self.assertEqual(row.series_end, date(2027, 1, 5))
+        moved = search("2026-12-20").json()["events"]["items"]
+        self.assertEqual(len(moved), 1)
+        self.assertEqual((moved[0]["id"], moved[0]["occurrence_date"], moved[0]["title"], moved[0]["all_day"]),
+                         (stable, anchor, "Synthetic moved", False))
+        self.assertEqual(search(anchor).json()["events"]["items"], [])
+        self.assertEqual(search("2027-01-02").json()["events"]["items"][0]["title"], "Synthetic series")
+        self.assertEqual(search("2026-12-20", other).json()["events"]["items"], [])
+        self.assertEqual(search("2026-12-20", scope="shared").json()["events"]["items"], [])
+        self.assertEqual(search("2026-12-20", self.common_credentials).status_code, 401)
+        self.assertEqual(post("edit_occurrence", other, item_id=key, occurrence_date=anchor,
+                              fields={"title": "Forbidden"}).status_code, 404)
+        for fields in ({"visibility": "shared"}, {"frequency": "weekly"},
+                       {"start": "2027-03-28", "start_time": "02:30", "end_time": "04:00"}):
+            self.assertEqual(post("edit_occurrence", item_id=key, occurrence_date=anchor,
+                                  fields=fields).status_code, 400)
+        self.assertEqual(post("edit_occurrence", item_id=key, occurrence_date="2027-01-06",
+                              fields={"title": "Invalid"}).status_code, 400)
+        self.assertEqual(post("edit_occurrence", item_id=key, occurrence_date=anchor, revision=1,
+                              fields={"title": "Stale"}).status_code, 409)
+        self.assertEqual(post("update", item_id=key, fields={"frequency": "weekly"}).status_code, 400)
+        self.assertEqual(Event.objects.get(pk=key).revision, 2)
+        web = Client()
+        web.force_login(self.a)
+        export = reverse("calendar_export", args=[self.h.pk])
+        response = web.get(export, {"from": "2026-12-20", "days": "1", "scope": "visible"}, secure=True)
+        self.assertEqual(response.status_code, 200)
+        entries = Calendar.from_ical(response.content).walk("VEVENT")
+        self.assertEqual([str(e["UID"]) for e in entries], [stable + "@familiengewebe.invalid"])
+        self.assertEqual([str(e["SUMMARY"]) for e in entries], ["Synthetic moved"])
+        self.assertEqual(Calendar.from_ical(web.get(export, {"from": "2026-12-20", "days": "1"},
+                                                    secure=True).content).walk("VEVENT"), [])
+        self.assertEqual(post("update", item_id=key, fields={"title": "Synthetic renamed"}).status_code, 200)
+        self.assertEqual(search("2026-12-20").json()["events"]["items"][0]["title"], "Synthetic moved")
+        self.assertEqual(post("cancel", item_id=key, occurrence_date=anchor).status_code, 200)
+        self.assertEqual(search("2026-12-20").json()["events"]["items"], [])
+        self.assertEqual(post("edit_occurrence", item_id=key, occurrence_date=anchor,
+                              fields={"title": "Cancelled"}).status_code, 400)
+        self.assertEqual(post("restore", item_id=key, occurrence_date=anchor).status_code, 200)
+        self.assertEqual(search("2026-12-20").json()["events"]["items"][0]["id"], stable)
+        later = post("edit_occurrence", item_id=key, occurrence_date=anchor,
+                     fields={"start": "2027-02-15"})
+        self.assertEqual(later.status_code, 200, later.content)
+        self.assertEqual(Event.objects.get(pk=key).series_end, date(2027, 2, 15))
+        self.assertEqual(search("2027-02-15").json()["events"]["items"][0]["id"], stable)
+        reset = post("reset_occurrence", item_id=key, occurrence_date=anchor)
+        self.assertEqual(reset.status_code, 200, reset.content)
+        self.assertEqual(reset.json()["event"]["occurrence_overrides"], {})
+        self.assertEqual(search("2027-02-15").json()["events"]["items"], [])
+        restored = search(anchor).json()["events"]["items"]
+        self.assertEqual((restored[0]["id"], restored[0]["title"], restored[0]["all_day"]),
+                         (stable, "Synthetic renamed", True))
+        row.refresh_from_db()
+        self.assertEqual((row.series_start, row.series_end), (date(2027, 1, 2), date(2027, 1, 5)))
+
+    def test_web_occurrence_editor_reuses_series_authority(self):
+        from django.test import Client
+        row = Event.objects.create(owner=self.ma, visibility="private", title="Synthetic series",
+            start=date(2027, 1, 2), end=date(2027, 1, 3), frequency="daily", repeat_count=3)
+        web = Client()
+        web.force_login(self.a)
+        detail = reverse("event_detail", args=[self.h.pk, row.pk])
+        anchor = "2027-01-03"
+        self.assertContains(web.get(detail, {"occurrence_date": anchor}, secure=True),
+                            "Nur dieses Vorkommen speichern")
+        self.assertContains(web.get(detail, {"occurrence_date": anchor}, secure=True),
+                            'id="id_occurrence_title"')
+        self.assertEqual(web.get(detail, {"occurrence_date": "2027-01-06"}, secure=True).status_code, 400)
+        fields = {"action": "edit_occurrence", "occurrence_date": anchor, "revision": 1,
+                  "title": "Synthetic web edit", "start": "2027-02-01", "end": "2027-02-01",
+                  "date_semantics": "inclusive", "visibility": "shared",
+                  "frequency": "weekly", "repeat_count": 99}
+        self.assertEqual(web.post(detail, fields, secure=True).status_code, 302)
+        row.refresh_from_db()
+        self.assertEqual((row.visibility, row.frequency, row.repeat_count, row.revision),
+                         ("private", "daily", 3, 2))
+        self.assertEqual(row.occurrence_overrides[anchor]["end"], "2027-02-02")
+        self.assertEqual(web.post(detail, fields, secure=True).status_code, 409)
+        web.force_login(self.b)
+        self.assertEqual(web.get(detail, secure=True).status_code, 404)
+        self.assertEqual(web.post(detail, {**fields, "revision": 2}, secure=True).status_code, 404)
+        web.force_login(self.a)
+        invalid = web.post(detail, {**fields, "revision": 2, "title": ""}, secure=True)
+        self.assertContains(invalid, "Nur dieses Vorkommen speichern", status_code=400)
+        row.refresh_from_db()
+        self.assertEqual(row.revision, 2)
+        self.assertEqual(web.post(detail, {"action": "reset_occurrence", "occurrence_date": anchor,
+                                           "revision": 2}, secure=True).status_code, 302)
+        row.refresh_from_db()
+        self.assertEqual(row.occurrence_overrides, {})
+
+
 class FullListTests(PersonalAssistantTests):
     def setUp(self):
         super().setUp()
