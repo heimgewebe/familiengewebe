@@ -175,7 +175,7 @@ sein. Migrationen der zugehörigen Release-Revision prüfen. Die
 wiederhergestellte Datenbank muss vor jeder erneuten Freigabe mit
 `python manage.py invalidate_restored_access --confirm-restored-database`
 bearbeitet werden. Dies löscht sämtliche wiederhergestellten Sitzungen
-und widerruft alle noch aktiven CalDAV- und Widget-Gerätezugänge atomar.
+und widerruft alle noch aktiven Gerätezugänge einschließlich der Assistenten atomar.
 Erst danach Geräte neu anmelden; niemals alte Zugangsdaten aus einer
 Sicherung reaktivieren. Gerätebezogene Lesekopien sind unabhängig davon
 spätestens bei der nächsten Berechtigungsprüfung zu verwerfen.
@@ -184,11 +184,15 @@ Der reproduzierbare Regressionstest
 `nix develop --command python -m tests.planner_restic_probe`
 benötigt Restic 0.18.1 auf PATH. Er legt ausschließlich temporäre
 synthetische PostgreSQL-Cluster und ein eigenes verschlüsseltes Testrepository
-an. Er prüft Abbruch ohne Snapshot, Integrität, Löschung des ursprünglichen
-Clusters, Restore aus der exakten Snapshot-ID, Datenvollständigkeit,
-Invalidierung beider Gerätezugangsarten und alter Sitzungen sowie neue
-Anmeldung und Widget-Abruf. Keine produktiven Daten, Schlüssel oder
-Repository-Mutationen. Der Test läuft auch in der bestehenden PostgreSQL-CI.
+an. Er prüft sowohl den Upgrade-Pfad vom historischen Schema
+`0008_assistant_scope` als auch die Wiederherstellung des aktuellen Schemas:
+Abbruch ohne Snapshot, Integrität, Löschung des ursprünglichen Clusters,
+Restore aus der exakten Snapshot-ID, Migration, Eigentümerschaft und
+Revisionen, Invalidierung sämtlicher zum jeweiligen Schema gehörender
+Gerätezugänge und alter Sitzungen. Frisch ausgestellte persönliche
+Vollassistenz und gemeinsamer Assistent werden auf private Sichtbarkeit
+und private Schreiboperation geprüft. Keine produktiven Daten, Schlüssel
+oder Repository-Mutationen. Der Test läuft auch in der bestehenden PostgreSQL-CI.
 
 Der produktive Restore ist erst erfolgreich nach unabhängigem off-host
 Readback, Datenabgleich und frischer authentifizierter Nutzeranmeldung.
