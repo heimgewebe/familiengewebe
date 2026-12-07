@@ -78,3 +78,15 @@ revision ist optional und wird andernfalls unter Datenbanksperre aufgelöst.
 Eine unveränderte operation_id wiederholt keine Mutation; der Readback liefert
 den aktuellen Zustand. Konflikte liefern 409, nicht verfügbare Einträge 404.
 Keine Aufgaben, Einkaufslisten oder Administration über diesen Scope.
+
+Der Familienweber-Adapter kann ausdrücklich mit `scope=calendar_assist`
+konfiguriert werden. In diesem Modus stellt er zwei kompakte Kalenderwerkzeuge bereit: `kalender_lesen`
+für Suche und Definition sowie `kalender_bearbeiten` für Anlage, Teiländerung,
+Entfernung und Serienausnahmen; die alten gemeinsamen und persönlichen Zugänge
+bleiben unverändert. Alle erfolgreichen Kalenderantworten enthalten
+`schema_version: 1`. Bei einer Suche als Änderungsziel löst der Adapter
+Serienidentität und Revision selbst auf; mehrere Definitionen oder eine
+abgeschnittene Projektion liefern eine strukturierte Auswahl ohne Schreibeffekt.
+Keine automatische Wiederholung bei unklarem Transportergebnis. Die
+Kalenderberechtigung bleibt begrenzt; eine spätere fachliche Vollberechtigung
+benötigt eine eigene ausdrückliche Autorisierung.

@@ -54,3 +54,81 @@ class FullCalendarTests(PersonalAssistantTests):
         self.assertEqual(get().json()["events"]["items"],[])
         revoke_device(self.a,creds[0])
         self.assertEqual(get().status_code,401)
+
+    def test_native_mcp_client_against_real_django_endpoint(self):
+        import io
+        from email.message import Message
+        from urllib.error import HTTPError
+        from urllib.parse import urlsplit
+        from familiengewebe.family_mcp import FamilyClient, FamilyError
+
+        class Response(io.BytesIO):
+            def __init__(self, response):
+                super().__init__(response.content)
+                self.status = response.status_code
+                self.headers = Message()
+                self.headers["Content-Type"] = response["Content-Type"]
+
+        class LocalOpener:
+            def __init__(self, django_client):
+                self.client = django_client
+                self.methods = []
+
+            def open(self, request, timeout):
+                url = urlsplit(request.full_url)
+                self.methods.append(request.get_method())
+                headers = {"secure": True, "HTTP_AUTHORIZATION": request.get_header("Authorization")}
+                path = url.path + ("?" + url.query if url.query else "")
+                if request.get_method() == "GET":
+                    response = self.client.get(path, **headers)
+                else:
+                    response = self.client.post(path, request.data, content_type="application/json", **headers)
+                if response.status_code != 200:
+                    raise HTTPError(request.full_url, response.status_code, "synthetic", {}, io.BytesIO(response.content))
+                if response["Cache-Control"] != "no-store":
+                    raise AssertionError("private response must not be cached")
+                return Response(response)
+
+        def adapter(user, member):
+            login, password = issue_device(user, member.pk, "Synthetic calendar", scope="calendar_assist")
+            opener = LocalOpener(self.client)
+            return FamilyClient({"origin": "https://family.example.invalid", "login": login,
+                                 "password": password, "scope": "calendar_assist"}, opener=opener), opener, login
+
+        client, opener, login = adapter(self.a, self.ma)
+        other, _, _ = adapter(self.b, self.mb)
+        start = "2027-01-02"
+        result = client.calendar_action("create", fields={"title": "Synthetic",
+                   "start": start, "frequency": "daily", "repeat_count": 3}, visibility="private")
+        row = result["event"]
+        key = row["id"]
+        self.assertEqual((row["start"], row["end"], row["all_day"], row["visibility"]),
+                         (start, "2027-01-03", True, "private"))
+        self.assertEqual(opener.methods, ["POST"])
+        self.assertEqual(client.calendar_get(key)["event"], row)
+        self.assertEqual(Event.objects.get(pk=key).owner, self.ma)
+        self.assertEqual(other.calendar_search(from_date=start)["events"]["items"], [])
+        with self.assertRaisesRegex(FamilyError, "nicht verfügbar"):
+            other.calendar_get(key)
+        self.assertEqual(self.get(self.shared, self.common_credentials).json()["events"]["items"], [])
+        self.assertEqual(client.calendar_search(from_date=start, scope="shared")["events"]["items"], [])
+        opener.methods.clear()
+        change = client.calendar_action("update", q="Synthetic", from_date=start,
+                                        fields={"title": "Synthetic renamed"})
+        self.assertEqual(change["event"]["title"], "Synthetic renamed")
+        self.assertEqual(opener.methods, ["GET", "POST"])
+        client.calendar_action("cancel", item_id=key, occurrence_date="2027-01-03")
+        self.assertEqual(len(client.calendar_search(from_date=start)["events"]["items"]), 2)
+        client.calendar_action("restore", item_id=key, occurrence_date="2027-01-03")
+        self.assertEqual(len(client.calendar_search(from_date=start)["events"]["items"]), 3)
+        client.calendar_action("create", fields={"title": "Synthetic renamed", "start": start},
+                               visibility="private")
+        opener.methods.clear()
+        ambiguous = client.calendar_action("remove", q="Synthetic renamed", from_date=start)
+        self.assertEqual(ambiguous["status"], "selection_required")
+        self.assertEqual(len(ambiguous["candidates"]), 2)
+        self.assertEqual(opener.methods, ["GET"])
+        self.assertTrue(client.calendar_action("remove", item_id=key)["event"]["removed"])
+        revoke_device(self.a, login)
+        with self.assertRaisesRegex(FamilyError, "widerrufen"):
+            client.calendar_search(from_date=start)

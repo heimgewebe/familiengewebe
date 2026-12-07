@@ -171,7 +171,7 @@ def calendar_assistant(request):
                 row = visible(Event, member).get(pk=_uuid(request.GET["item_id"]))
                 if row.removed and row.owner_id != member.pk:
                     raise Http404
-                return JsonResponse({"event": _definition(row, member)})
+                return JsonResponse({"schema_version": 1, "event": _definition(row, member)})
             if set(request.GET) - {"from", "days", "scope", "q"}:
                 raise InvalidOperation
             projection = request.GET.get("scope", "visible")
@@ -206,7 +206,7 @@ def calendar_assistant(request):
                 item_id = _create(member, "event", operation, {**{k:raw[k] for k in base}, "fields": fields},
                                   visibility=visibility)
                 row = Event.objects.get(pk=item_id, owner=member)
-                return JsonResponse({"operation_id": str(operation), "event": _definition(row, member)})
+                return JsonResponse({"schema_version": 1, "operation_id": str(operation), "event": _definition(row, member)})
             expected = {"update": {"fields"}, "remove": set(), "cancel": {"occurrence_date"}, "restore": {"occurrence_date"}}
             if not isinstance(action, str) or action not in expected:
                 raise InvalidOperation
@@ -221,7 +221,7 @@ def calendar_assistant(request):
             if receipt:
                 if receipt.kind != "event" or receipt.item_id != row.pk or receipt.payload_digest != digest:
                     raise OperationConflict
-                return JsonResponse({"operation_id": str(operation), "event": _definition(row, member), "replayed": True})
+                return JsonResponse({"schema_version": 1, "operation_id": str(operation), "event": _definition(row, member), "replayed": True})
             if row.removed:
                 raise Http404
             revision = raw.get("revision", row.revision)
@@ -265,7 +265,7 @@ def calendar_assistant(request):
             if not update_event(member, item_id, revision, changes):
                 raise OperationConflict
             row.refresh_from_db()
-            return JsonResponse({"operation_id": str(operation), "event": _definition(row, member)})
+            return JsonResponse({"schema_version": 1, "operation_id": str(operation), "event": _definition(row, member)})
     except (Event.DoesNotExist, Http404):
         return JsonResponse({"error": "not_available"}, status=404)
     except OperationConflict:

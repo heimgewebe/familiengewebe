@@ -20,6 +20,7 @@ from typing import Literal
 MAX_RESPONSE = 1024 * 1024
 API_PATH = "/api/v1/assistant/"
 PERSONAL_API_PATH = "/api/v1/personal-assistant/"
+CALENDAR_API_PATH = "/api/v1/calendar-assistant/"
 LOGIN = re.compile(r"device-[0-9a-f]{32}", re.ASCII)
 SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
 
@@ -50,7 +51,7 @@ class FamilyClient:
     def __init__(self, config, *, opener=None):
         if (not isinstance(config, dict) or set(config) not in ({"origin", "login", "password"},
                                                                {"origin", "login", "password", "scope"})
-                or config.get("scope", "assistant") not in ("assistant", "personal_assist")):
+                or config.get("scope", "assistant") not in ("assistant", "personal_assist", "calendar_assist")):
             raise FamilyError("Ungültige Konfiguration.")
         origin, login, password = (config[k] for k in ("origin", "login", "password"))
         if not all(isinstance(v, str) for v in (origin, login, password)):
@@ -66,8 +67,12 @@ class FamilyClient:
             _ = url.port
         except ValueError:
             raise FamilyError("Ungültige Konfiguration.") from None
-        self.personal = config.get("scope", "assistant") == "personal_assist"
-        self.url = origin.rstrip("/") + (PERSONAL_API_PATH if self.personal else API_PATH)
+        self.scope = config.get("scope", "assistant")
+        self.personal = self.scope == "personal_assist"
+        self.calendar_access = self.scope == "calendar_assist"
+        path = {"assistant": API_PATH, "personal_assist": PERSONAL_API_PATH,
+                "calendar_assist": CALENDAR_API_PATH}[self.scope]
+        self.url = origin.rstrip("/") + path
         self.auth = "Basic " + base64.b64encode(f"{login}:{password}".encode()).decode()
         self.opener = opener or build_opener(ProxyHandler({}), NoRedirect())
 
@@ -106,6 +111,8 @@ class FamilyClient:
             raise FamilyError("Schreibergebnis unklar. Zustand prüfen; nicht erneut anlegen.") from None
 
     def snapshot(self, days=7, from_date=None, include_private_events=False):
+        if self.calendar_access:
+            raise FamilyError("Dieser Zugang ist auf Kalenderoperationen begrenzt.")
         if type(include_private_events) is not bool:
             raise FamilyError("Ungültige Sichtbarkeit.")
         if include_private_events and not self.personal:
@@ -125,6 +132,8 @@ class FamilyClient:
         return result
 
     def _mutate(self, payload):
+        if self.calendar_access:
+            raise FamilyError("Dieser Zugang ist auf Kalenderoperationen begrenzt.")
         # The operation identity is generated here, not by the model.
         # No blind retry on an uncertain transport outcome.
         operation = str(uuid4())
@@ -178,6 +187,147 @@ class FamilyClient:
         return self._mutate({"action": "completion", "kind": kind,
                              "item_id": str(UUID(item_id)), "revision": revision, "done": done})
 
+    def _calendar_only(self):
+        if not self.calendar_access:
+            raise FamilyError("Persönliche Kalenderassistenz erforderlich.")
+
+    def calendar_search(self, *, days=7, from_date=None, q=None, scope="visible"):
+        self._calendar_only()
+        if type(days) is not int or days not in (1, 7, 31):
+            raise FamilyError("Zeitraum: 1, 7 oder 31 Tage.")
+        if scope not in ("visible", "shared"):
+            raise FamilyError("Ungültige Sichtbarkeit.")
+        query = {"days": days, "scope": scope}
+        if from_date is not None:
+            query["from"] = date.fromisoformat(from_date).isoformat()
+        if q is not None:
+            query["q"] = q
+        result = self._request("?" + urlencode(query))
+        section = result.get("events")
+        if (not isinstance(section, dict) or not isinstance(section.get("items"), list)
+                or type(section.get("truncated")) is not bool):
+            raise FamilyError("Inkompatible Kalenderübersicht.")
+        return result
+
+    @staticmethod
+    def _event_readback(result, *, item_id=None, operation=None, visibility=None):
+        try:
+            event = result["event"]
+            if not isinstance(event, dict):
+                raise ValueError
+            identity = str(UUID(event["id"]))
+            if (identity != event["id"] or (item_id is not None and identity != item_id)
+                    or type(event["revision"]) is not int or event["revision"] < 1
+                    or type(event["owned"]) is not bool or type(event["removed"]) is not bool
+                    or type(event["all_day"]) is not bool or not isinstance(event["title"], str)
+                    or event["visibility"] not in ("shared", "private")):
+                raise ValueError
+            if operation is not None and (result.get("operation_id") != operation
+                                          or not event["owned"]):
+                raise ValueError
+            if visibility is not None and event["visibility"] != visibility:
+                raise ValueError
+        except (ValueError, KeyError, TypeError, AttributeError):
+            if operation is not None:
+                raise FamilyError("Schreibergebnis unklar: unpassender Readback. Zustand prüfen.") from None
+            raise FamilyError("Inkompatibler Termin-Readback.") from None
+        return result
+
+    def calendar_get(self, item_id):
+        self._calendar_only()
+        item_id = str(UUID(item_id))
+        result = self._request("?" + urlencode({"item_id": item_id}))
+        return self._event_readback(result, item_id=item_id)
+
+    def calendar_mutate(self, action, *, item_id=None, fields=None,
+                        visibility=None, occurrence_date=None, revision=None):
+        self._calendar_only()
+        if action not in ("create", "update", "remove", "cancel", "restore"):
+            raise FamilyError("Ungültige Kalenderoperation.")
+        operation = str(uuid4())
+        payload = {"kind": "event", "action": action, "operation_id": operation}
+        if action == "create":
+            if item_id is not None or revision is not None or occurrence_date is not None:
+                raise FamilyError("Anlage benötigt kein Zielobjekt.")
+            if visibility not in ("shared", "private") or not fields:
+                raise FamilyError("Anlage benötigt Titel, Beginn und Sichtbarkeit.")
+            payload.update(fields=fields, visibility=visibility)
+        else:
+            if item_id is None:
+                raise FamilyError("Termin-ID oder eindeutige Suche erforderlich.")
+            item_id = str(UUID(item_id))
+            payload["item_id"] = item_id
+            if revision is not None:
+                if type(revision) is not int or not 1 <= revision < 2147483647:
+                    raise FamilyError("Ungültige Revision.")
+                payload["revision"] = revision
+            if action == "update":
+                fields = dict(fields or {})
+                if visibility is not None:
+                    fields["visibility"] = visibility
+                if not fields or occurrence_date is not None:
+                    raise FamilyError("Teiländerungen angeben; Einzelvorkommen separat behandeln.")
+                payload["fields"] = fields
+            elif fields or visibility is not None:
+                raise FamilyError("Diese Operation erlaubt keine Terminänderungsfelder.")
+            if action in ("cancel", "restore"):
+                if occurrence_date is None:
+                    raise FamilyError("Datum des Serienvorkommens erforderlich.")
+                payload["occurrence_date"] = date.fromisoformat(occurrence_date).isoformat()
+            elif occurrence_date is not None:
+                raise FamilyError("Vorkommensdatum nur für Absage/Wiederherstellung.")
+        result = self._request(payload=payload)
+        return self._event_readback(result, item_id=item_id, operation=operation,
+                                    visibility=visibility)
+
+    def calendar_action(self, action, *, item_id=None, q=None, days=7, from_date=None,
+                        scope="visible", fields=None, visibility=None,
+                        occurrence_date=None, revision=None):
+        self._calendar_only()
+        if action == "search":
+            if item_id is not None or fields or visibility is not None or occurrence_date is not None or revision is not None:
+                raise FamilyError("Suche akzeptiert keine Änderungsfelder.")
+            return self.calendar_search(days=days, from_date=from_date, q=q, scope=scope)
+        if action == "create":
+            if q is not None:
+                raise FamilyError("Anlage akzeptiert kein Suchziel.")
+            return self.calendar_mutate(action, item_id=item_id, fields=fields,
+                                        visibility=visibility, occurrence_date=occurrence_date,
+                                        revision=revision)
+        if action not in ("get", "update", "remove", "cancel", "restore"):
+            raise FamilyError("Ungültige Kalenderoperation.")
+        if item_id is not None and q is not None:
+            raise FamilyError("Termin-ID oder Suche angeben, nicht beides.")
+        if item_id is None:
+            if not isinstance(q, str) or not q.strip():
+                raise FamilyError("Termin-ID oder Suchbegriff erforderlich.")
+            result = self.calendar_search(days=days, from_date=from_date, q=q, scope=scope)
+            section = result["events"]
+            # One definition may have multiple occurrences; never select from a
+            # truncated projection or silently choose between different series.
+            candidates = {}
+            try:
+                for event in section["items"]:
+                    key = str(UUID(event["event_id"]))
+                    candidates.setdefault(key, {"item_id": key, "title": event["title"],
+                                                "start": event["start"], "revision": event["revision"],
+                                                "visibility": event.get("visibility", "shared" if scope == "shared" else None)})
+            except (ValueError, KeyError, TypeError, AttributeError):
+                raise FamilyError("Inkompatible Suchergebnisse.") from None
+            if section["truncated"] or len(candidates) != 1:
+                return {"schema_version": 1, "status": "selection_required",
+                        "truncated": section["truncated"], "candidates": list(candidates.values())}
+            item_id, candidate = next(iter(candidates.items()))
+            if revision is None:
+                revision = candidate["revision"]
+        if action == "get":
+            if fields or visibility is not None or occurrence_date is not None:
+                raise FamilyError("Lesen akzeptiert keine Änderungsfelder.")
+            return self.calendar_get(item_id)
+        return self.calendar_mutate(action, item_id=item_id, fields=fields,
+                                    visibility=visibility, occurrence_date=occurrence_date,
+                                    revision=revision)
+
 
 def make_server(client):
     from mcp.server.fastmcp import FastMCP
@@ -190,6 +340,49 @@ def make_server(client):
     read_only = ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=False)
     write = ToolAnnotations(readOnlyHint=False, destructiveHint=False,
                             idempotentHint=False, openWorldHint=False)
+
+    if client.calendar_access:
+        # Keep read-only queries separate from effects so they do not inherit
+        # destructive tool annotations. The scoped server rejects list writes.
+        @server.tool(annotations=read_only)
+        def kalender_lesen(action: Literal["search", "get"] = "search",
+                           item_id: str | None = None, q: str | None = None,
+                           days: int = 7, from_date: str | None = None,
+                           scope: Literal["visible", "shared"] = "visible") -> dict:
+            """Gemeinsame und eigene private Termine lesen; scope=shared nur gemeinsame.
+            search: Zeitraum und optionale Titelsuche q. get: item_id oder eindeutiges q.
+            Mehrere Definitionen oder unvollständige Suche liefern eine Auswahl."""
+            return client.calendar_action(action, item_id=item_id, q=q, days=days,
+                                          from_date=from_date, scope=scope)
+
+        @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
+                                                  idempotentHint=False, openWorldHint=False))
+        def kalender_bearbeiten(action: Literal["create", "update", "remove", "cancel", "restore"],
+                                item_id: str | None = None, q: str | None = None,
+                                days: int = 7, from_date: str | None = None,
+                                scope: Literal["visible", "shared"] = "visible",
+                                title: str | None = None, start: str | None = None,
+                                end: str | None = None, start_time: str | None = None,
+                                end_time: str | None = None, zone: str | None = None,
+                                frequency: Literal["none", "daily", "weekly", "monthly", "yearly"] | None = None,
+                                repeat_count: int | None = None,
+                                visibility: Literal["shared", "private"] | None = None,
+                                occurrence_date: str | None = None, revision: int | None = None) -> dict:
+            """Persönlichen Kalender auf ausdrücklichen Wunsch ändern; nur eigene Termine.
+            create: title, start (YYYY-MM-DD), visibility (private/shared); Ende optional,
+            bei Ganztag exklusiv, sonst Uhrzeiten HH:MM; Serien frequency/repeat_count.
+            update/remove: item_id oder eindeutiges q mit Suchzeitraum; bei Mehrdeutigkeit Auswahl statt Mutation.
+            cancel/restore: zusätzlich occurrence_date. Revision optional; bei Konflikt neu lesen.
+            Private Termine anderer Mitglieder sind nicht zugänglich. Kein blindes Wiederholen."""
+            fields = {k: v for k, v in {
+                "title": title, "start": start, "end": end, "start_time": start_time,
+                "end_time": end_time, "zone": zone, "frequency": frequency,
+                "repeat_count": repeat_count}.items() if v is not None}
+            return client.calendar_action(action, item_id=item_id, q=q, days=days,
+                                          from_date=from_date, scope=scope, fields=fields,
+                                          visibility=visibility, occurrence_date=occurrence_date,
+                                          revision=revision)
+        return server
 
     @server.tool(annotations=read_only)
     def familienuebersicht(days: int = 7, from_date: str | None = None, include_private_events: bool = False) -> dict:
