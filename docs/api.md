@@ -67,14 +67,27 @@ freigegeben. Keine freie Wahl von Mitgliedschaft oder Sichtbarkeit im HTTP-Paylo
 Separat ausgestellter, widerrufbarer Scope calendar_assist; keine Aufwertung älterer Zugänge.
 GET /api/v1/calendar-assistant/ liest gemeinsame und eigene private Termine
 (standardmäßig scope=visible; scope=shared nur gemeinsame). from, days und q
-begrenzen Zeitraum und Titelsuche; item_id allein liest eine konkrete Definition.
+begrenzen Zeitraum und Titelsuche; item_id (optional mit scope) liest eine konkrete Definition.
 POST mit kind=event, action und operation_id (UUID). create erwartet fields
 (Titel, Beginn, optional Ende, Uhrzeiten, Zone, Wiederholung) sowie visibility
 (shared/private). Ein fehlendes Ende bedeutet bei Ganztag einen Tag, bei
 Uhrzeitterminen denselben Tag; Zeitzone standardmäßig Europe/Berlin.
-update erwartet item_id und fields (Teiländerungen), remove item_id,
+update erwartet item_id und fields (Teiländerungen); bei Wechsel Ganztag/Uhrzeit
+wird ohne explizites Ende dessen Datumssemantik angepasst. remove erwartet item_id,
 cancel/restore zusätzlich occurrence_date. Änderungen nur an eigenen Definitionen.
 revision ist optional und wird andernfalls unter Datenbanksperre aufgelöst.
 Eine unveränderte operation_id wiederholt keine Mutation; der Readback liefert
 den aktuellen Zustand. Konflikte liefern 409, nicht verfügbare Einträge 404.
 Keine Aufgaben, Einkaufslisten oder Administration über diesen Scope.
+
+Der Familienweber-Adapter kann ausdrücklich mit `scope=calendar_assist`
+konfiguriert werden. In diesem Modus stellt er zwei kompakte Kalenderwerkzeuge bereit: `kalender_lesen`
+für Suche und Definition sowie `kalender_bearbeiten` für Anlage, Teiländerung,
+Entfernung und Serienausnahmen; die alten gemeinsamen und persönlichen Zugänge
+bleiben unverändert. Alle erfolgreichen Kalenderantworten enthalten
+`schema_version: 1`. Bei einer Suche als Änderungsziel löst der Adapter
+Serienidentität und Revision selbst auf; mehrere Definitionen oder eine
+abgeschnittene Projektion liefern eine strukturierte Auswahl ohne Schreibeffekt.
+Keine automatische Wiederholung bei unklarem Transportergebnis. Die
+Kalenderberechtigung bleibt begrenzt; eine spätere fachliche Vollberechtigung
+benötigt eine eigene ausdrückliche Autorisierung.

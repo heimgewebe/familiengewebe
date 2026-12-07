@@ -143,6 +143,72 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(personal.create_event("Test", "2027-01-01", "2027-01-02",
                                                visibility="private")["visibility"], "private")
 
+    def test_calendar_scope_and_search_resolution(self):
+        calendar = FamilyClient(dict(CONFIG, scope="calendar_assist"), opener=self.opener)
+        self.assertTrue(calendar.calendar_access)
+        self.assertEqual(calendar.url, CONFIG["origin"]+"/api/v1/calendar-assistant/")
+        for call in (lambda: calendar.snapshot(), lambda: calendar.create_task("Synthetic"),
+                     lambda: self.client.calendar_search(),
+                     lambda: self.client.calendar_mutate("remove", item_id=str(uuid4()))):
+            with self.assertRaises(FamilyError):
+                call()
+        self.opener.open.assert_not_called()
+        key, other = str(uuid4()), str(uuid4())
+        def occurrence(identity, day="2027-01-02"):
+            return {"event_id": identity, "title": "Synthetic", "start": day, "revision": 3}
+        calls = []
+        def respond(request, **kw):
+            calls.append(request)
+            if request.get_method() == "GET":
+                return Response({"schema_version": 1, "events": {
+                    "items": [occurrence(key), occurrence(key, "2027-01-03")],
+                    "truncated": False}})
+            body = json.loads(request.data)
+            self.assertEqual(body["item_id"], key)
+            self.assertEqual(body["revision"], 3)
+            self.assertEqual(body["fields"], {"title": "Renamed"})
+            return Response({"schema_version": 1, "operation_id": body["operation_id"],
+                             "event": {"id": key, "revision": 4, "owned": True,
+                                       "removed": False, "all_day": True,
+                                       "title": "Renamed", "visibility": "private"}})
+        self.opener.open.side_effect = respond
+        self.assertEqual(calendar.calendar_action("update", q="Synthetic",
+                         from_date="2027-01-02", fields={"title": "Renamed"})["event"]["revision"], 4)
+        self.assertEqual([r.get_method() for r in calls], ["GET", "POST"])
+        self.assertIn("q=Synthetic", calls[0].full_url)
+        self.opener.open.side_effect = None
+        for items, truncated in (([occurrence(key), occurrence(other)], False),
+                                 ([occurrence(key)], True), ([], False)):
+            self.opener.open.reset_mock()
+            self.opener.open.return_value = Response({"schema_version": 1, "events": {
+                "items": items, "truncated": truncated}})
+            result = calendar.calendar_action("remove", q="Synthetic")
+            self.assertEqual(result["status"], "selection_required")
+            self.assertEqual(result["truncated"], truncated)
+            self.opener.open.assert_called_once()
+            self.assertEqual(self.opener.open.call_args.args[0].get_method(), "GET")
+
+    def test_calendar_mutation_uncertainty(self):
+        calendar = FamilyClient(dict(CONFIG, scope="calendar_assist"), opener=self.opener)
+        for failure in (URLError("synthetic transport"), TimeoutError()):
+            self.opener.open.reset_mock()
+            self.opener.open.side_effect = failure
+            with self.assertRaisesRegex(FamilyError, "Schreibergebnis unklar"):
+                calendar.calendar_action("create", fields={"title": "Synthetic", "start": "2027-01-02"},
+                                         visibility="private")
+            self.opener.open.assert_called_once()
+        self.opener.open.side_effect = None
+        def wrong_visibility(request, **kw):
+            body = json.loads(request.data)
+            return Response({"schema_version": 1, "operation_id": body["operation_id"],
+                             "event": {"id": str(uuid4()), "revision": 1, "owned": True,
+                                       "removed": False, "all_day": True,
+                                       "title": "Synthetic", "visibility": "shared"}})
+        self.opener.open.side_effect = wrong_visibility
+        with self.assertRaisesRegex(FamilyError, "Schreibergebnis unklar"):
+            calendar.calendar_action("create", fields={"title": "Synthetic", "start": "2027-01-02"},
+                                     visibility="private")
+
     def test_definite_rejections(self):
         for code, msg in ((400,"Ungültige"),(401,"widerrufen"),(404,"nicht verfügbar"),(409,"Konflikt")):
             self.opener.open.side_effect = HTTPError(self.client.url, code, "ignored", {}, io.BytesIO())

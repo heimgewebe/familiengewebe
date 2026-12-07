@@ -145,7 +145,8 @@ def _definition(row, member):
 @require_http_methods(["GET", "POST"])
 def calendar_assistant(request):
     """Explicitly enrolled calendar capability, separate from legacy credentials."""
-    from datetime import date, timedelta
+    from datetime import date, time, timedelta
+    from django.utils.dateparse import parse_time
     import hashlib
     import json
     from .models import Event, CreationReceipt
@@ -165,17 +166,18 @@ def calendar_assistant(request):
                 return unauthorized()
             if any(len(v) != 1 for _, v in request.GET.lists()):
                 raise InvalidOperation
-            if "item_id" in request.GET:
-                if set(request.GET) != {"item_id"}:
-                    raise InvalidOperation
-                row = visible(Event, member).get(pk=_uuid(request.GET["item_id"]))
-                if row.removed and row.owner_id != member.pk:
-                    raise Http404
-                return JsonResponse({"event": _definition(row, member)})
-            if set(request.GET) - {"from", "days", "scope", "q"}:
-                raise InvalidOperation
             projection = request.GET.get("scope", "visible")
             if projection not in ("visible", "shared"):
+                raise InvalidOperation
+            if "item_id" in request.GET:
+                if set(request.GET) - {"item_id", "scope"}:
+                    raise InvalidOperation
+                row = visible(Event, member, shared_only=projection == "shared").get(
+                    pk=_uuid(request.GET["item_id"]))
+                if row.removed and row.owner_id != member.pk:
+                    raise Http404
+                return JsonResponse({"schema_version": 1, "event": _definition(row, member)})
+            if set(request.GET) - {"from", "days", "scope", "q"}:
                 raise InvalidOperation
             return shared_snapshot(request, member, own_private_events=projection == "visible",
                                    calendar_only=True, query=_text(request.GET.get("q", ""), 200))
@@ -206,7 +208,7 @@ def calendar_assistant(request):
                 item_id = _create(member, "event", operation, {**{k:raw[k] for k in base}, "fields": fields},
                                   visibility=visibility)
                 row = Event.objects.get(pk=item_id, owner=member)
-                return JsonResponse({"operation_id": str(operation), "event": _definition(row, member)})
+                return JsonResponse({"schema_version": 1, "operation_id": str(operation), "event": _definition(row, member)})
             expected = {"update": {"fields"}, "remove": set(), "cancel": {"occurrence_date"}, "restore": {"occurrence_date"}}
             if not isinstance(action, str) or action not in expected:
                 raise InvalidOperation
@@ -221,7 +223,7 @@ def calendar_assistant(request):
             if receipt:
                 if receipt.kind != "event" or receipt.item_id != row.pk or receipt.payload_digest != digest:
                     raise OperationConflict
-                return JsonResponse({"operation_id": str(operation), "event": _definition(row, member), "replayed": True})
+                return JsonResponse({"schema_version": 1, "operation_id": str(operation), "event": _definition(row, member), "replayed": True})
             if row.removed:
                 raise Http404
             revision = raw.get("revision", row.revision)
@@ -246,7 +248,16 @@ def calendar_assistant(request):
                                      end_time=row.end_at.astimezone(zone).strftime("%H:%M"))
                 if "start" in fields and "end" not in fields:
                     form_data["end"] = date.fromisoformat(fields["start"]) + (row.end-row.start)
+                previous_end_time = form_data.get("end_time")
                 form_data.update(fields)
+                if "end" not in fields:
+                    # All-day end is exclusive; timed end is its local date.
+                    # Midnight already denotes the next exclusive date.
+                    first, last = form_data.get("start_time"), form_data.get("end_time")
+                    if row.start_at is None and first and last and parse_time(last) != time():
+                        form_data["end"] -= timedelta(days=1)
+                    elif row.start_at is not None and not first and not last and previous_end_time != "00:00":
+                        form_data["end"] += timedelta(days=1)
                 if form_data.get("start_time") and not form_data.get("zone"):
                     form_data["zone"] = "Europe/Berlin"
                 form = EventForm(form_data, instance=row)
@@ -265,7 +276,7 @@ def calendar_assistant(request):
             if not update_event(member, item_id, revision, changes):
                 raise OperationConflict
             row.refresh_from_db()
-            return JsonResponse({"operation_id": str(operation), "event": _definition(row, member)})
+            return JsonResponse({"schema_version": 1, "operation_id": str(operation), "event": _definition(row, member)})
     except (Event.DoesNotExist, Http404):
         return JsonResponse({"error": "not_available"}, status=404)
     except OperationConflict:
