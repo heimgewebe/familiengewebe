@@ -138,22 +138,22 @@ def _definition(row, member):
             "start": row.start, "end": row.end, "start_at": row.start_at,
             "end_at": row.end_at, "zone": row.zone, "all_day": row.start_at is None,
             "frequency": row.frequency, "repeat_count": row.repeat_count,
-            "cancelled_dates": row.cancelled_dates, "removed": row.removed}
+            "cancelled_dates": row.cancelled_dates, "occurrence_overrides": row.occurrence_overrides, "removed": row.removed}
 
 
 @csrf_exempt
 @require_http_methods(["GET", "POST"])
 def calendar_assistant(request):
     """Explicitly enrolled calendar capability, separate from legacy credentials."""
-    from datetime import date, time, timedelta
-    from django.utils.dateparse import parse_time
+    from datetime import date, timedelta
     import hashlib
     import json
     from .models import Event, CreationReceipt, Task, ShoppingItem
     from .offline_sync import CREATE_FIELDS, _text
-    from .services import visible, update_event, event_form_changes, occurrence_changes
+    from .services import (visible, update_event, event_form_changes, occurrence_changes,
+                           occurrence_form, occurrence_form_changes, event_update_data)
     from .forms import EventForm
-    from .calendar_core import event_zone
+    from .calendar_core import occurrence_value
 
     credentials = _credentials(request)
     if credentials is None:
@@ -237,7 +237,9 @@ def calendar_assistant(request):
                                   visibility=visibility)
                 row = Event.objects.get(pk=item_id, owner=member)
                 return JsonResponse({"schema_version": 1, "operation_id": str(operation), "event": _definition(row, member)})
-            expected = {"update": {"fields"}, "remove": set(), "cancel": {"occurrence_date"}, "restore": {"occurrence_date"}}
+            expected = {"update": {"fields"}, "remove": set(), "cancel": {"occurrence_date"},
+                        "restore": {"occurrence_date"}, "edit_occurrence": {"fields", "occurrence_date"},
+                        "reset_occurrence": {"occurrence_date"}}
             if not isinstance(action, str) or action not in expected:
                 raise InvalidOperation
             required = base | {"item_id"} | expected[action]
@@ -259,9 +261,11 @@ def calendar_assistant(request):
                 raise InvalidOperation
             if revision != row.revision:
                 raise OperationConflict
-            if action == "update":
+            if action in ("update", "edit_occurrence"):
                 fields = raw["fields"]
-                if not isinstance(fields, dict) or not fields or set(fields) - CREATE_FIELDS["event"] - {"visibility"}:
+                allowed = (CREATE_FIELDS["event"] | {"visibility"} if action == "update"
+                           else CREATE_FIELDS["event"] - {"frequency", "repeat_count"})
+                if not isinstance(fields, dict) or not fields or set(fields) - allowed:
                     raise InvalidOperation
                 for key, value in fields.items():
                     if key == "repeat_count":
@@ -269,29 +273,18 @@ def calendar_assistant(request):
                             raise InvalidOperation
                     else:
                         _text(value, 200)
-                form_data = {key: getattr(row,key) for key in ("title","visibility","start","end","zone","frequency","repeat_count")}
-                if row.start_at is not None:
-                    zone = event_zone(row.zone)
-                    form_data.update(start_time=row.start_at.astimezone(zone).strftime("%H:%M"),
-                                     end_time=row.end_at.astimezone(zone).strftime("%H:%M"))
-                if "start" in fields and "end" not in fields:
-                    form_data["end"] = date.fromisoformat(fields["start"]) + (row.end-row.start)
-                previous_end_time = form_data.get("end_time")
-                form_data.update(fields)
-                if "end" not in fields:
-                    # All-day end is exclusive; timed end is its local date.
-                    # Midnight already denotes the next exclusive date.
-                    first, last = form_data.get("start_time"), form_data.get("end_time")
-                    if row.start_at is None and first and last and parse_time(last) != time():
-                        form_data["end"] -= timedelta(days=1)
-                    elif row.start_at is not None and not first and not last and previous_end_time != "00:00":
-                        form_data["end"] += timedelta(days=1)
-                if form_data.get("start_time") and not form_data.get("zone"):
-                    form_data["zone"] = "Europe/Berlin"
-                form = EventForm(form_data, instance=row)
-                if not form.is_valid():
-                    raise InvalidOperation
-                changes = event_form_changes(form)
+                if action == "edit_occurrence":
+                    day = _text(raw["occurrence_date"], 10)
+                    concrete = occurrence_value(row, day)
+                    form = occurrence_form(row, day, event_update_data(concrete, fields))
+                    if not form.is_valid():
+                        raise InvalidOperation
+                    changes = occurrence_form_changes(row, day, form)
+                else:
+                    form = EventForm(event_update_data(row, fields), instance=row)
+                    if not form.is_valid():
+                        raise InvalidOperation
+                    changes = event_form_changes(form)
             elif action == "remove":
                 changes = {"removed": True}
             else:

@@ -74,6 +74,9 @@ class EventForm(EntryForm):
         try:
             days = {d.isoformat() for d in occurrence_days(start, data["frequency"], data["repeat_count"])}
             self.instance.cancelled_dates = sorted(set(self.instance.cancelled_dates) & days) if data["frequency"] != "none" else []
+            if self.instance.occurrence_overrides and (data["frequency"] == "none" or
+                    not set(self.instance.occurrence_overrides).issubset(days)):
+                self.add_error(None, "Geänderte Vorkommen zuerst auf die Serie zurücksetzen; die Serienänderung würde sie verlieren.")
         except (ValueError, OverflowError) as error:
             self.add_error(None, str(error))
         if first is None and last is None:

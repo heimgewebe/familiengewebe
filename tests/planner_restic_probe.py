@@ -30,31 +30,46 @@ source_schema = os.environ["FAMILY_PROBE_SOURCE_SCHEMA"]
 applied = set(MigrationRecorder.Migration.objects.filter(app="planner").values_list("name", flat=True))
 if source_schema == "0008_assistant_scope":
     assert source_schema in applied and "0009_personal_assistant_scope" not in applied
+    HistoricalEvent = MigrationExecutor(connection).loader.project_state(
+        [("planner", source_schema)]).apps.get_model("planner", "Event")
 else:
     assert all(name in applied for app, name in MigrationExecutor(connection).loader.graph.leaf_nodes("planner"))
 password = secrets.token_urlsafe(24)
 u = get_user_model().objects.create_user(username='synthetic-recovery', password=password)
 h = Household.objects.create(name='Synthetic recovery household')
 m = Membership.objects.create(user=u, household=h)
+def seed_event(owner, title, visibility, revision=1):
+    values = dict(owner_id=owner.pk, title=title, visibility=visibility,
+                  start="2027-01-02", end="2027-01-03", revision=revision)
+    if source_schema == "0008_assistant_scope":
+        HistoricalEvent.objects.create(**values, series_end=values["end"])
+    else:
+        if title == "private fixture":
+            values.update(frequency="daily", repeat_count=2, occurrence_overrides={
+                "2027-01-03": {"title": "Moved private fixture", "start": "2027-02-01",
+                               "end": "2027-02-02", "start_at": None, "end_at": None, "zone": ""}})
+        Event.objects.create(**values)
 for title, visibility in [('shared fixture', 'shared'), ('private fixture', 'private')]:
-    Event.objects.create(owner=m, title=title, visibility=visibility, start='2027-01-02', end='2027-01-03')
+    seed_event(m, title, visibility)
     Task.objects.create(owner=m, title=title, visibility=visibility)
     ShoppingItem.objects.create(owner=m, title=title, visibility=visibility)
 other = get_user_model().objects.create_user(username="synthetic-other")
 other_member = Membership.objects.create(user=other, household=h)
-Event.objects.create(owner=other_member, title="foreign fixture", visibility="private",
-                     start="2027-01-02", end="2027-01-03", revision=7)
+seed_event(other_member, "foreign fixture", "private", revision=7)
 Task.objects.create(owner=other_member, title="foreign fixture", visibility="private", revision=7)
 ShoppingItem.objects.create(owner=other_member, title="foreign fixture", visibility="private", revision=7)
 client = Client()
 assert client.login(username=u.username, password=password)
-assert client.get(reverse('snapshot', args=[h.pk]), {'from':'2027-01-02','days':'7'}, secure=True).status_code == 200
+# The current application is not run against the historical Event schema.
+# Its actual readback is verified after the restored database is upgraded.
+if source_schema == "current":
+    assert client.get(reverse('snapshot', args=[h.pk]), {'from':'2027-01-02','days':'7'}, secure=True).status_code == 200
 scopes = ["caldav", "widget", "personal_widget", "assistant"]
 if source_schema == "current":
     scopes += ["personal_assist", "calendar_assist", "personal_full"]
 devices = {scope: issue_device(u, m.pk, "Synthetic " + scope, scope=scope)
            for scope in scopes}
-print(json.dumps({'password':password, 'session':client.cookies[settings.SESSION_COOKIE_NAME].value,
+print(json.dumps({'source_schema':source_schema, 'password':password, 'session':client.cookies[settings.SESSION_COOKIE_NAME].value,
                   'household':str(h.pk), 'devices':devices}))
 """
 
@@ -75,6 +90,30 @@ h = Household.objects.get(pk=f['household'])
 u = get_user_model().objects.get(username='synthetic-recovery')
 m = Membership.objects.get(user=u,household=h)
 assert h.name == 'Synthetic recovery household'
+from familiengewebe.planner.calendar_core import expand
+private_series = Event.objects.get(owner=m, title="private fixture")
+if f["source_schema"] == "current":
+    assert private_series.occurrence_overrides["2027-01-03"]["start"] == "2027-02-01"
+    assert private_series.series_end.isoformat() == "2027-02-02"
+    occurrences = list(expand(private_series))
+    assert [(o.occurrence_date, o.start.isoformat()) for o in occurrences] == [
+        ("2027-01-02", "2027-01-02"), ("2027-01-03", "2027-02-01")]
+    # Refuse a schema rollback that would silently discard the exceptions.
+    from django.db import connection
+    from django.db.migrations.executor import MigrationExecutor
+    from django.db.migrations.exceptions import IrreversibleError
+    try:
+        MigrationExecutor(connection).migrate([("planner", "0011_personal_full_scope")])
+    except IrreversibleError:
+        pass
+    else:
+        raise AssertionError("Downgrade discarded occurrence overrides")
+    private_series.refresh_from_db()
+    assert private_series.occurrence_overrides["2027-01-03"]["start"] == "2027-02-01"
+    print("PASS downgrade refuses loss of occurrence overrides")
+else:
+    assert private_series.occurrence_overrides == {} and private_series.series_start is None
+
 for model in (Event, Task, ShoppingItem):
     assert set(model.objects.values_list('title','visibility')) == {
         ('shared fixture','shared'), ('private fixture','private'), ('foreign fixture','private')}

@@ -153,3 +153,27 @@ ausdrücklich gewollter Wiederaufnahme zuerst Status und gegebenenfalls
 aktuellen Zustand prüfen, dann nur dieselbe ID und denselben ursprünglichen
 Payload einschließlich Ziel/Revision verwenden. Andere Änderungen erhalten
 eine neue ID. Alte gemeinsame Assistenten behalten ihre bisherige Schnittstelle.
+
+
+### Einzelne Serienvorkommen
+
+Kalender-POST und `kalender_bearbeiten` unterstützen `edit_occurrence`
+(mit `item_id`, ursprünglichem `occurrence_date`, `fields`, optional
+`revision`) und `reset_occurrence` (ohne fields). Zulässige Teiländerungen
+sind Titel, Beginn/Ende, Uhrzeiten und Zeitzone. Sichtbarkeit, Eigentümer
+und Serienidentität bleiben unverändert. Die ursprüngliche Vorkommens-ID
+bleibt auch beim Verschieben erhalten und wird in Web, API, iCalendar und
+CalDAV konsistent projiziert. Die Definition enthält
+`occurrence_overrides`, nach ursprünglichem Datum indiziert. Absagen
+verbergen ein geändertes Vorkommen; Wiederherstellen reaktiviert dessen
+Ausnahme. Zurücksetzen entfernt ausschließlich die Ausnahme, nicht eine
+vorhandene Absage. Eine Serienänderung, die vorhandene geänderte
+Vorkommen verlieren würde, wird abgewiesen, bis diese zurückgesetzt sind.
+
+Migration 0012 ergänzt die Ausnahmen und eine optionale abgeleitete
+untere Suchgrenze. Alte Zeilen ohne Grenze verwenden ihren Beginn.
+Die Rückmigration verweigert Datenverlust, sobald Ausnahmen existieren;
+ein altes Anwendungsrelease darf nicht gegen bereits geänderte Serien
+schreiben. Recovery und Versionswechsel sind vor produktiver Freigabe
+nachzuweisen. Unklare Schreibantworten enthalten auch das tatsächlich
+gebundene ursprüngliche Vorkommensdatum, sofern vorhanden.

@@ -8,7 +8,7 @@ from django.utils import timezone
 from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from .models import Membership, Event, Task, ShoppingItem, Owned, CreationReceipt
-from .calendar_core import expand, MAX_CANDIDATES, series_end_date
+from .calendar_core import expand, MAX_CANDIDATES, series_bounds, occurrence_value, event_zone
 from datetime import timedelta
 
 
@@ -33,8 +33,9 @@ def visible(model, member, *, shared_only=False):
 def calendar(member, start, end, *, shared_only=False, invalid_events=None):
     # Local dates in foreign zones may differ from the display date by two days.
     candidates = visible(Event, member, shared_only=shared_only).filter(
-        removed=False, start__lt=end + timedelta(days=2),
-        series_end__gte=start - timedelta(days=2))
+        Q(series_start__lt=end + timedelta(days=2)) |
+        Q(series_start__isnull=True, start__lt=end + timedelta(days=2)),
+        removed=False, series_end__gte=start - timedelta(days=2))
     rows = list(candidates[:MAX_CANDIDATES + 1])
     if len(rows) > MAX_CANDIDATES:
         raise ValueError("Zu viele Kalenderreihen für diese Abfrage.")
@@ -115,7 +116,61 @@ def occurrence_changes(row, action, day):
         return {"cancelled_dates": sorted(set(row.cancelled_dates) | {day})}
     if action == "restore" and day in row.cancelled_dates:
         return {"cancelled_dates": sorted(set(row.cancelled_dates) - {day})}
+    if action == "reset_occurrence" and day in row.occurrence_overrides:
+        return {"occurrence_overrides": {k: v for k, v in row.occurrence_overrides.items() if k != day}}
     raise ValueError("Invalid occurrence")
+
+
+def occurrence_form(row, day, data=None, *, inclusive_dates=False):
+    """Reuse the ordinary single-event form, never store a separate event."""
+    from django.forms import HiddenInput
+    from .forms import EventForm
+    concrete = occurrence_value(row, day)
+    instance = Event(pk=row.pk, owner_id=row.owner_id, title=concrete.title,
+        visibility=row.visibility, start=concrete.start, end=concrete.end,
+        start_at=concrete.start_at, end_at=concrete.end_at, zone=concrete.zone,
+        frequency="none", repeat_count=1)
+    # This is an edit form, not a new domain identity or creation operation.
+    instance._state.adding = False
+    form = EventForm(data, instance=instance, inclusive_dates=inclusive_dates,
+                     auto_id="id_occurrence_%s")
+    for name in ("visibility", "frequency", "repeat_count"):
+        form.fields[name].disabled = True
+        form.fields[name].widget = HiddenInput()
+    return form
+
+
+def occurrence_form_changes(row, day, form):
+    concrete = form.instance
+    value = {"title": concrete.title, "start": concrete.start.isoformat(),
+             "end": concrete.end.isoformat(), "zone": concrete.zone,
+             "start_at": concrete.start_at.isoformat() if concrete.start_at else None,
+             "end_at": concrete.end_at.isoformat() if concrete.end_at else None}
+    return {"occurrence_overrides": {**row.occurrence_overrides, day: value}}
+
+
+def event_update_data(row, fields):
+    """Partial updates share date/time conversion for series and concrete occurrences."""
+    from datetime import date, time
+    from django.utils.dateparse import parse_time
+    form_data = {key: getattr(row,key) for key in ("title","visibility","start","end","zone","frequency","repeat_count")}
+    if row.start_at is not None:
+        zone = event_zone(row.zone)
+        form_data.update(start_time=row.start_at.astimezone(zone).strftime("%H:%M"),
+                         end_time=row.end_at.astimezone(zone).strftime("%H:%M"))
+    if "start" in fields and "end" not in fields:
+        form_data["end"] = date.fromisoformat(fields["start"]) + (row.end-row.start)
+    previous_end_time = form_data.get("end_time")
+    form_data.update(fields)
+    if "end" not in fields:
+        first, last = form_data.get("start_time"), form_data.get("end_time")
+        if row.start_at is None and first and last and parse_time(last) != time():
+            form_data["end"] -= timedelta(days=1)
+        elif row.start_at is not None and not first and not last and previous_end_time != "00:00":
+            form_data["end"] += timedelta(days=1)
+    if form_data.get("start_time") and not form_data.get("zone"):
+        form_data["zone"] = "Europe/Berlin"
+    return form_data
 
 
 def update_event(member, item_id, revision, changes, *, shared_only=False):
@@ -123,12 +178,12 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
     if not 1 <= revision < 2147483647:
         raise ValueError("Invalid revision")
     if set(changes) - {"title", "visibility", "start", "end", "start_at", "end_at",
-                       "zone", "frequency", "repeat_count", "cancelled_dates", "removed"}:
+                       "zone", "frequency", "repeat_count", "cancelled_dates", "occurrence_overrides", "removed"}:
         raise ValueError("Invalid event change")
     rows = Event.objects.filter(pk=item_id, owner=member, removed=False)
     if shared_only:
         rows = rows.filter(visibility=Owned.Visibility.SHARED)
-    date_fields = {"start", "end", "frequency", "repeat_count"}
+    date_fields = {"start", "end", "frequency", "repeat_count", "occurrence_overrides"}
     if date_fields & set(changes):
         current = rows.filter(revision=revision).values(*sorted(date_fields)).first()
         if current is None:
@@ -136,8 +191,9 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
                 raise Http404
             return False
         values = {**current, **{k: changes[k] for k in date_fields if k in changes}}
-        changes = {**changes, "series_end": series_end_date(values["start"], values["end"],
-                   values["frequency"], values["repeat_count"])}
+        first, last = series_bounds(values["start"], values["end"], values["frequency"],
+                                    values["repeat_count"], values["occurrence_overrides"])
+        changes = {**changes, "series_start": first, "series_end": last}
     if rows.filter(revision=revision).update(**changes, revision=F("revision") + 1, updated_at=timezone.now()):
         return True
     if not rows.exists():
