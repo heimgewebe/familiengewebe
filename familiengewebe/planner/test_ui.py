@@ -93,3 +93,43 @@ class DailyUITests(TestCase):
             self.client.force_login(self.b)
             self.assertNotContains(self.client.get(self.dashboard + "?section=" + section), "After")
             self.client.force_login(self.a)
+
+
+    def test_list_removal_owner_confirmation_revision_csrf_and_navigation(self):
+        from django.test import Client
+        from .models import CreationReceipt
+        from uuid import uuid4
+        csrf = Client(enforce_csrf_checks=True)
+        csrf.force_login(self.a)
+        for kind, model, section in (("task", Task, "tasks"), ("shopping", ShoppingItem, "shopping")):
+            create = reverse("add", args=[self.h.pk, kind])
+            operation = uuid4()
+            data = {"title": "Synthetic deletion fixture", "visibility": "private",
+                    "operation_id": str(operation)}
+            self.assertEqual(self.client.post(create, data).status_code, 302)
+            item = model.objects.get(title=data["title"])
+            other = model.objects.create(owner=self.mb, title="Other shared fixture")
+            url = reverse("item_detail", args=[self.h.pk, kind, item.pk]) + "?view=day&from=2027-01-02&section=" + section
+            remove = {"action": "remove", "revision": 1, "confirm": "yes"}
+            self.assertContains(self.client.get(url), "Eintrag endgültig löschen")
+            self.assertTrue(model.objects.filter(pk=item.pk).exists())
+            self.assertEqual(self.client.post(url, {"action": "remove", "revision": 1}).status_code, 400)
+            self.assertEqual(self.client.post(url, {**remove, "action": "unknown"}).status_code, 400)
+            self.assertEqual(self.client.post(url, {**remove, "revision": 2}).status_code, 409)
+            self.assertEqual(csrf.post(url, remove, secure=True).status_code, 403)
+            self.client.force_login(self.b)
+            self.assertEqual(self.client.post(url, remove).status_code, 404)
+            self.client.force_login(self.a)
+            foreign = reverse("item_detail", args=[self.h.pk, kind, other.pk])
+            self.assertEqual(self.client.post(foreign, remove).status_code, 404)
+            self.assertTrue(model.objects.filter(pk=item.pk).exists())
+            self.assertTrue(model.objects.filter(pk=other.pk).exists())
+            response = self.client.post(url, remove)
+            self.assertRedirects(response, self.dashboard + "?view=day&from=2027-01-02&section=" + section,
+                                 fetch_redirect_response=False)
+            self.assertFalse(model.objects.filter(pk=item.pk).exists())
+            self.assertEqual(self.client.post(url, remove).status_code, 404)
+            self.assertTrue(CreationReceipt.objects.filter(member=self.ma, operation_id=operation).exists())
+            self.assertEqual(self.client.post(create, data).status_code, 302)
+            self.assertFalse(model.objects.filter(pk=item.pk).exists())
+            self.assertFalse(model.objects.filter(title=data["title"]).exists())

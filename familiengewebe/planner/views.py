@@ -8,7 +8,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 from .models import Membership, Event, Task, ShoppingItem
 from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm
-from .services import membership, visible, calendar, create_entry, completion, update_event, update_item, OperationConflict
+from .services import membership, visible, calendar, create_entry, completion, update_event, update_item, remove_item, OperationConflict
 from .calendar_core import expand
 from .ical_export import serialize_calendar
 from .pwa_views import offline_binding
@@ -218,6 +218,15 @@ def item_detail(request, household_id, kind, item_id):
         return HttpResponse("Ungültige Revision", status=400)
     if revision != row.revision:
         return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
+    action = request.POST.get("action", "edit")
+    if action == "remove":
+        if request.POST.get("confirm") != "yes":
+            return HttpResponse("Bestätigung erforderlich", status=400)
+        if not remove_item(member, model, item_id, revision):
+            return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
+        return redirect(context["back_url"])
+    if action != "edit":
+        return HttpResponse("Ungültige Aktion", status=400)
     form = form_class(request.POST, instance=row)
     if not form.is_valid():
         context["form"] = form
