@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 from datetime import date
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,28 @@ SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
 
 class FamilyError(RuntimeError):
     """Safe, bounded message for a tool caller."""
+
+
+class UncertainWrite(FamilyError):
+    """Transport/readback uncertainty; expose only the bound operation identity."""
+
+    def __init__(self, message, payload=None):
+        super().__init__(message)
+        self.result = {"schema_version": 1, "status": "outcome_unknown", "message": message}
+        if payload is not None:
+            self.result.update({k: payload[k] for k in ("kind", "action", "operation_id", "item_id", "revision")
+                                if k in payload})
+
+
+def operation_identity(value=None):
+    if value is None:
+        return str(uuid4())
+    try:
+        if not isinstance(value, str) or str(UUID(value)) != value:
+            raise ValueError
+    except (ValueError, TypeError, AttributeError):
+        raise FamilyError("Ungültige Operations-ID (kanonische UUID erforderlich).") from None
+    return value
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -105,11 +128,39 @@ class FamilyClient:
             if message is None:
                 message = ("Familiengewebe nicht erreichbar oder Anfrage abgelehnt." if payload is None
                            else "Schreibergebnis unklar. Zustand prüfen; nicht erneut anlegen.")
+            if payload is not None and status not in (400, 401, 404, 409):
+                raise UncertainWrite(message, payload) from None
             raise FamilyError(message) from None
-        except (URLError, OSError, ValueError):
+        except (URLError, OSError, HTTPException, ValueError):
             if payload is None:
                 raise FamilyError("Familiengewebe nicht erreichbar oder Antwort ungültig.") from None
-            raise FamilyError("Schreibergebnis unklar. Zustand prüfen; nicht erneut anlegen.") from None
+            raise UncertainWrite("Schreibergebnis unklar. Zustand prüfen; nicht erneut anlegen.", payload) from None
+
+    def _checked_personal_write(self, payload, check):
+        try:
+            return check(self._request(payload=payload))
+        except UncertainWrite as exc:
+            raise UncertainWrite(str(exc), payload) from None
+
+    def operation_status(self, kind, operation_id):
+        self._calendar_only()
+        if kind != "event":
+            self._list_only(kind, "visible")
+        if operation_id is None:
+            raise FamilyError("Operations-ID erforderlich.")
+        operation = operation_identity(operation_id)
+        result = self._request("?" + urlencode({"kind": kind, "operation_id": operation}))
+        try:
+            if result.get("kind") != kind or result.get("operation_id") != operation:
+                raise ValueError
+            if result.get("status") == "committed":
+                if str(UUID(result["item_id"])) != result["item_id"]:
+                    raise ValueError
+            elif result.get("status") != "not_observed" or "item_id" in result:
+                raise ValueError
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise FamilyError("Inkompatibler Operationsstatus.") from None
+        return result
 
     def snapshot(self, days=7, from_date=None, include_private_events=False):
         if self.calendar_access:
@@ -230,7 +281,7 @@ class FamilyClient:
                 raise ValueError
         except (ValueError, KeyError, TypeError, AttributeError):
             if operation is not None:
-                raise FamilyError("Schreibergebnis unklar: unpassender Readback. Zustand prüfen.") from None
+                raise UncertainWrite("Schreibergebnis unklar: unpassender Readback. Zustand prüfen.") from None
             raise FamilyError("Inkompatibler Termin-Readback.") from None
         return result
 
@@ -244,11 +295,11 @@ class FamilyClient:
                                     visibility="shared" if scope == "shared" else None)
 
     def calendar_mutate(self, action, *, item_id=None, fields=None,
-                        visibility=None, occurrence_date=None, revision=None):
+                        visibility=None, occurrence_date=None, revision=None, operation_id=None):
         self._calendar_only()
         if action not in ("create", "update", "remove", "cancel", "restore"):
             raise FamilyError("Ungültige Kalenderoperation.")
-        operation = str(uuid4())
+        operation = operation_identity(operation_id)
         payload = {"kind": "event", "action": action, "operation_id": operation}
         if action == "create":
             if item_id is not None or revision is not None or occurrence_date is not None:
@@ -280,14 +331,21 @@ class FamilyClient:
                 payload["occurrence_date"] = date.fromisoformat(occurrence_date).isoformat()
             elif occurrence_date is not None:
                 raise FamilyError("Vorkommensdatum nur für Absage/Wiederherstellung.")
-        result = self._request(payload=payload)
-        return self._event_readback(result, item_id=item_id, operation=operation,
-                                    visibility=visibility)
+        return self._checked_personal_write(payload, lambda result: self._event_readback(
+            result, item_id=item_id, operation=operation, visibility=visibility))
 
     def calendar_action(self, action, *, item_id=None, q=None, days=7, from_date=None,
                         scope="visible", fields=None, visibility=None,
-                        occurrence_date=None, revision=None):
+                        occurrence_date=None, revision=None, operation_id=None):
         self._calendar_only()
+        if action == "operation":
+            if (item_id is not None or q is not None or fields or visibility is not None
+                    or occurrence_date is not None or revision is not None or scope != "visible"
+                    or from_date is not None or days != 7):
+                raise FamilyError("Operationsstatus benötigt nur die Operations-ID.")
+            return self.operation_status("event", operation_id)
+        if operation_id is not None and (action in ("search", "get") or q is not None):
+            raise FamilyError("Feste Operations-ID nur für Anlage oder Änderung mit exakter Ziel-ID.")
         if action == "search":
             if item_id is not None or fields or visibility is not None or occurrence_date is not None or revision is not None:
                 raise FamilyError("Suche akzeptiert keine Änderungsfelder.")
@@ -297,7 +355,7 @@ class FamilyClient:
                 raise FamilyError("Anlage akzeptiert kein Suchziel.")
             return self.calendar_mutate(action, item_id=item_id, fields=fields,
                                         visibility=visibility, occurrence_date=occurrence_date,
-                                        revision=revision)
+                                        revision=revision, operation_id=operation_id)
         if action not in ("get", "update", "remove", "cancel", "restore"):
             raise FamilyError("Ungültige Kalenderoperation.")
         if item_id is not None and q is not None:
@@ -330,7 +388,7 @@ class FamilyClient:
             return self.calendar_get(item_id, scope=scope)
         return self.calendar_mutate(action, item_id=item_id, fields=fields,
                                     visibility=visibility, occurrence_date=occurrence_date,
-                                    revision=revision)
+                                    revision=revision, operation_id=operation_id)
 
     def _list_only(self, kind, scope):
         if not self.full_access:
@@ -364,7 +422,7 @@ class FamilyClient:
             return result
         except (ValueError, KeyError, TypeError, AttributeError):
             if operation is not None:
-                raise FamilyError("Schreibergebnis unklar: unpassender Readback. Zustand prüfen.") from None
+                raise UncertainWrite("Schreibergebnis unklar: unpassender Readback. Zustand prüfen.") from None
             raise FamilyError("Inkompatibler Listen-Readback.") from None
 
     def list_search(self, kind, *, q=None, scope="visible", status="all"):
@@ -385,8 +443,15 @@ class FamilyClient:
         return result
 
     def list_action(self, kind, action, *, item_id=None, q=None, scope="visible",
-                    status="all", fields=None, visibility=None, done=None, revision=None):
+                    status="all", fields=None, visibility=None, done=None, revision=None, operation_id=None):
         self._list_only(kind, scope)
+        if action == "operation":
+            if (item_id is not None or q is not None or fields or visibility is not None or done is not None
+                    or revision is not None or scope != "visible" or status != "all"):
+                raise FamilyError("Operationsstatus benötigt nur Art und Operations-ID.")
+            return self.operation_status(kind, operation_id)
+        if operation_id is not None and (action in ("search", "get") or q is not None):
+            raise FamilyError("Feste Operations-ID nur für Anlage oder Änderung mit exakter Ziel-ID.")
         if status not in ("all", "open", "done"):
             raise FamilyError("Ungültiger Listenstatus.")
         if action == "search":
@@ -420,7 +485,7 @@ class FamilyClient:
                 result = self._request("?" + urlencode({"kind": kind, "item_id": item_id, "scope": scope}))
                 return self._list_readback(result, kind, item_id=item_id,
                                            visibility="shared" if scope == "shared" else None)
-        operation = str(uuid4())
+        operation = operation_identity(operation_id)
         payload = {"kind": kind, "action": action, "operation_id": operation}
         if action == "create":
             payload.update(fields=fields, visibility=visibility)
@@ -445,11 +510,10 @@ class FamilyClient:
                 payload["done"] = done
             elif done is not None:
                 raise FamilyError("Erledigungsstatus nur für completion.")
-        result = self._request(payload=payload)
-        return self._list_readback(result, kind, item_id=item_id, operation=operation,
-                                   visibility=visibility, owned=action in ("create", "update"),
-                                   done=done, removed=action == "remove",
-                                   revision=revision + 1 if revision is not None else (1 if action == "create" else None))
+        return self._checked_personal_write(payload, lambda result: self._list_readback(
+            result, kind, item_id=item_id, operation=operation, visibility=visibility,
+            owned=action in ("create", "update"), done=done, removed=action == "remove",
+            revision=revision + 1 if revision is not None else (1 if action == "create" else None)))
 
 
 def make_server(client):
@@ -468,15 +532,18 @@ def make_server(client):
         # Keep read-only queries separate from effects so they do not inherit
         # destructive tool annotations. The scoped server rejects list writes.
         @server.tool(annotations=read_only)
-        def kalender_lesen(action: Literal["search", "get"] = "search",
+        def kalender_lesen(action: Literal["search", "get", "operation"] = "search",
                            item_id: str | None = None, q: str | None = None,
                            days: int = 7, from_date: str | None = None,
-                           scope: Literal["visible", "shared"] = "visible") -> dict:
+                           scope: Literal["visible", "shared"] = "visible",
+                           operation_id: str | None = None) -> dict:
             """Gemeinsame und eigene private Termine lesen; scope=shared nur gemeinsame.
             search: Zeitraum und optionale Titelsuche q. get: item_id oder eindeutiges q.
-            Mehrere Definitionen oder unvollständige Suche liefern eine Auswahl."""
+            Mehrere Definitionen oder unvollständige Suche liefern eine Auswahl.
+            operation: eigene Operations-ID nach unklarem Schreiben lesen; committed
+            bedeutet Receipt vorhanden, not_observed bedeutet nicht nachgewiesen."""
             return client.calendar_action(action, item_id=item_id, q=q, days=days,
-                                          from_date=from_date, scope=scope)
+                                          from_date=from_date, scope=scope, operation_id=operation_id)
 
         @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
                                                   idempotentHint=False, openWorldHint=False))
@@ -490,32 +557,41 @@ def make_server(client):
                                 frequency: Literal["none", "daily", "weekly", "monthly", "yearly"] | None = None,
                                 repeat_count: int | None = None,
                                 visibility: Literal["shared", "private"] | None = None,
-                                occurrence_date: str | None = None, revision: int | None = None) -> dict:
+                                occurrence_date: str | None = None, revision: int | None = None,
+                                operation_id: str | None = None) -> dict:
             """Persönlichen Kalender auf ausdrücklichen Wunsch ändern; nur eigene Termine.
             create: title, start (YYYY-MM-DD), visibility (private/shared); Ende optional,
             bei Ganztag exklusiv, sonst Uhrzeiten HH:MM; Serien frequency/repeat_count.
             update/remove: item_id oder eindeutiges q mit Suchzeitraum und scope als Suchfilter;
             bei Mehrdeutigkeit Auswahl statt Mutation.
             cancel/restore: zusätzlich occurrence_date. Revision optional; bei Konflikt neu lesen.
-            Private Termine anderer Mitglieder sind nicht zugänglich. Kein blindes Wiederholen."""
+            Private Termine anderer Mitglieder sind nicht zugänglich. Kein blindes Wiederholen.
+            operation_id optional für dieselbe exakte Operation, nicht mit q kombinieren.
+            Bei outcome_unknown zuerst kalender_lesen(action=operation) verwenden."""
             fields = {k: v for k, v in {
                 "title": title, "start": start, "end": end, "start_time": start_time,
                 "end_time": end_time, "zone": zone, "frequency": frequency,
                 "repeat_count": repeat_count}.items() if v is not None}
-            return client.calendar_action(action, item_id=item_id, q=q, days=days,
-                                          from_date=from_date, scope=scope, fields=fields,
-                                          visibility=visibility, occurrence_date=occurrence_date,
-                                          revision=revision)
+            try:
+                return client.calendar_action(action, item_id=item_id, q=q, days=days,
+                                              from_date=from_date, scope=scope, fields=fields,
+                                              visibility=visibility, occurrence_date=occurrence_date,
+                                              revision=revision, operation_id=operation_id)
+            except UncertainWrite as exc:
+                return exc.result
         if client.full_access:
             @server.tool(annotations=read_only)
             def liste_lesen(kind: Literal["task", "shopping"],
-                            action: Literal["search", "get"] = "search",
+                            action: Literal["search", "get", "operation"] = "search",
                             item_id: str | None = None, q: str | None = None,
                             scope: Literal["visible", "shared"] = "visible",
-                            status: Literal["all", "open", "done"] = "all") -> dict:
+                            status: Literal["all", "open", "done"] = "all",
+                            operation_id: str | None = None) -> dict:
                 """Aufgaben oder Einkauf lesen: gemeinsame und eigene private Einträge,
-                auch erledigte. Eindeutige Suche oder ID; sonst Auswahl statt Raten."""
-                return client.list_action(kind, action, item_id=item_id, q=q, scope=scope, status=status)
+                auch erledigte. Eindeutige Suche oder ID; sonst Auswahl statt Raten.
+                operation: eigene Operations-ID nach unklarem Schreiben prüfen."""
+                return client.list_action(kind, action, item_id=item_id, q=q, scope=scope,
+                                          status=status, operation_id=operation_id)
 
             @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
                                                       idempotentHint=False, openWorldHint=False))
@@ -527,17 +603,23 @@ def make_server(client):
                                  title: str | None = None, due: str | None = None,
                                  quantity: str | None = None,
                                  visibility: Literal["shared", "private"] | None = None,
-                                 done: bool | None = None, revision: int | None = None) -> dict:
+                                 done: bool | None = None, revision: int | None = None,
+                                 operation_id: str | None = None) -> dict:
                 """Listen auf ausdrücklichen Wunsch ändern. create: title und visibility;
                 due (YYYY-MM-DD) nur Aufgabe, quantity nur Einkauf. update: Teiländerung,
                 leere due/quantity löschen die Angabe. completion: done true/false.
                 remove: eigenen Eintrag endgültig löschen. Ziel per ID oder eindeutigem q,
-                optional status und scope als Suchfilter. Keine fremden privaten Einträge."""
+                optional status und scope als Suchfilter. Keine fremden privaten Einträge.
+                operation_id optional für dieselbe exakte Operation, nicht mit q kombinieren.
+                Bei outcome_unknown zuerst liste_lesen(action=operation) verwenden."""
                 fields = {k: v for k, v in {"title": title, "due": due, "quantity": quantity}.items()
                           if v is not None}
-                return client.list_action(kind, action, item_id=item_id, q=q, scope=scope,
-                                          status=status, fields=fields, visibility=visibility,
-                                          done=done, revision=revision)
+                try:
+                    return client.list_action(kind, action, item_id=item_id, q=q, scope=scope,
+                                              status=status, fields=fields, visibility=visibility,
+                                              done=done, revision=revision, operation_id=operation_id)
+                except UncertainWrite as exc:
+                    return exc.result
         return server
 
     @server.tool(annotations=read_only)

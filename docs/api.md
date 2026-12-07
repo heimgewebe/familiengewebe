@@ -120,3 +120,36 @@ Der Vollassistenz-Adapter registriert Kalender-Lese-/Schreibtools sowie
   Zustand, keine gespeicherte Kopie. Kein automatischer Retry bei unklarem
   Transportergebnis. Der Adapter löst nur eine eindeutige, nicht abgeschnittene
   Suche automatisch auf und bindet deren beobachtete Revision.
+
+
+### Operationsstatus bei unklarem Schreibergebnis
+
+Die neuen persönlichen Werkzeuge erzeugen standardmäßig wie bisher selbst
+eine UUID. Eine explizite kanonische `operation_id` ermöglicht die Bindung
+derselben exakten Schreiboperation über mehrere Aufrufe hinweg; bei
+Änderungen mit expliziter ID muss auch das Ziel als `item_id` statt einer
+erneut ausgewerteten Suche angegeben werden. Unterschiedlicher Inhalt unter
+derselben Operations-ID wird serverseitig anhand des vorhandenen Receipts
+als Konflikt abgewiesen. Eine absichtlich neue Anlage benötigt eine neue ID.
+
+Bei unklarem Transport oder unpassendem Readback liefern die persönlichen
+Schreibwerkzeuge `status: outcome_unknown` mit der tatsächlich verwendeten
+Operations-ID, Art/Aktion und gegebenenfalls gebundener Ziel-ID/Revision,
+ohne Nutzdaten, Zugangsdaten oder automatischen Wiederholungsversuch.
+Der Status ist mit `kalender_lesen(action=operation, operation_id=...)`
+bzw. `liste_lesen(kind=..., action=operation, operation_id=...)` abrufbar.
+HTTP: GET am bestehenden Kalenderendpunkt, exakt `kind=event|task|shopping`
+und `operation_id`, keine Such-/Sichtbarkeitsfilter. Kalenderberechtigung
+liest nur event-Receipts, Vollassistenz alle drei Arten der eigenen
+Mitgliedschaft. Fremde Operations-IDs sind nicht beobachtbar.
+
+`committed` bedeutet, dass ein dauerhaftes Receipt für diese Mitgliedschaft,
+Art und ID existiert; die Ziel-ID bezeichnet die damalige Operation, nicht
+den aktuellen Inhalt oder ein Recht, den Eintrag zu lesen. `not_observed`
+bedeutet ausschließlich, dass aktuell kein solches Receipt beobachtet wurde;
+ein noch laufender Request ist nicht ausgeschlossen. Auch nach Löschen des
+Eintrags bleibt das Receipt lesbar. Keine automatische Wiederholung; bei
+ausdrücklich gewollter Wiederaufnahme zuerst Status und gegebenenfalls
+aktuellen Zustand prüfen, dann nur dieselbe ID und denselben ursprünglichen
+Payload einschließlich Ziel/Revision verwenden. Andere Änderungen erhalten
+eine neue ID. Alte gemeinsame Assistenten behalten ihre bisherige Schnittstelle.
