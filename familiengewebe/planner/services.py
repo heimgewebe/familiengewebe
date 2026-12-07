@@ -158,3 +158,17 @@ def update_item(member, model, item_id, revision, changes):
     if not rows.exists():
         raise Http404
     return False
+
+
+def remove_item(member, model, item_id, revision):
+    """Only the owner may remove a list entry, with a revision precondition."""
+    if model not in (Task, ShoppingItem) or not 1 <= revision < 2147483647:
+        raise ValueError("Invalid item removal")
+    with transaction.atomic():
+        row = model.objects.select_for_update().filter(pk=item_id, owner=member).first()
+        if row is None:
+            raise Http404
+        if row.revision != revision:
+            return False
+        row.delete()
+        return True

@@ -91,3 +91,32 @@ abgeschnittene Projektion liefern eine strukturierte Auswahl ohne Schreibeffekt.
 Keine automatische Wiederholung bei unklarem Transportergebnis. Die
 Kalenderberechtigung bleibt begrenzt; eine spätere fachliche Vollberechtigung
 benötigt eine eigene ausdrückliche Autorisierung.
+
+
+### Persönliche Vollassistenz
+
+Der explizit ausgestellte Scope `personal_full` erweitert den Zugang zur
+bestehenden `/api/v1/calendar-assistant/` um Aufgaben und Einkauf. Die drei
+älteren Assistentenberechtigungen behalten ihre bisherige Autorität; ein
+neuer Zugang muss ausdrücklich in der Geräteverwaltung ausgestellt werden.
+Der Vollassistenz-Adapter registriert Kalender-Lese-/Schreibtools sowie
+`liste_lesen` und `liste_bearbeiten`.
+
+- GET mit `kind=task|shopping`, optional `q`, `scope=visible|shared`,
+  `status=all|open|done` liefert bis zu 50 Einträge mit `truncated`;
+  GET mit `kind`, `item_id`, optional `scope` liefert die Definition.
+  Private Inhalte anderer Mitglieder und anderer Haushalte sind nicht sichtbar.
+- POST wie beim Kalender: `kind`, `action`, `operation_id`. Anlage
+  mit `fields` und expliziter `visibility`. Teiländerung (`update`)
+  mit `item_id`, `fields`, optional `revision`; Felder sind Titel,
+  Sichtbarkeit, Fälligkeit (Aufgabe) bzw. Menge (Einkauf). Leerer Wert
+  entfernt Fälligkeit/Menge. `completion` mit booleschem `done` erlaubt
+  Erledigen und Wiederöffnen. `remove` löscht den eigenen Eintrag endgültig.
+  Änderungen an der Definition und Löschung sind dem Eigentümer vorbehalten,
+  Erledigung ist für alle sichtbaren Einträge möglich.
+- Versionsprüfung und Operation-ID werden im vorhandenen Fachkern/Receipt
+  verarbeitet. Löschungsreplay derselben Operation bestätigt die Löschung;
+  ein späteres Lesen liefert 404. Andere Replays liefern den aktuell sichtbaren
+  Zustand, keine gespeicherte Kopie. Kein automatischer Retry bei unklarem
+  Transportergebnis. Der Adapter löst nur eine eindeutige, nicht abgeschnittene
+  Suche automatisch auf und bindet deren beobachtete Revision.

@@ -216,5 +216,53 @@ class AdapterTests(unittest.TestCase):
                 self.client.create_shopping("Test")
 
 
+    def test_full_scope_list_selection_and_readback(self):
+        client = FamilyClient(dict(CONFIG, scope="personal_full"), opener=self.opener)
+        calendar = FamilyClient(dict(CONFIG, scope="calendar_assist"), opener=self.opener)
+        with self.assertRaises(FamilyError):
+            calendar.list_search("task")
+        self.opener.open.assert_not_called()
+        key = str(uuid4())
+        row = {"id": key, "title": "Synthetic", "due": None, "revision": 3,
+               "owned": True, "done": False, "visibility": "private"}
+        calls = []
+        def respond(request, **kw):
+            calls.append(request)
+            if request.get_method() == "GET":
+                return Response({"schema_version": 1, "kind": "task", "items": [row], "truncated": False})
+            body = json.loads(request.data)
+            self.assertEqual(body["item_id"], key)
+            self.assertEqual(body["revision"], 3)
+            return Response({"schema_version": 1, "kind": "task", "operation_id": body["operation_id"],
+                             "item": {**row, "revision": 4, "done": True}})
+        self.opener.open.side_effect = respond
+        self.assertTrue(client.list_action("task", "completion", q="Synthetic", done=True)["item"]["done"])
+        self.assertEqual([r.get_method() for r in calls], ["GET", "POST"])
+        self.opener.open.side_effect = None
+        for items, truncated in (([row, {**row, "id": str(uuid4())}], False), ([row], True), ([], False)):
+            self.opener.open.reset_mock()
+            self.opener.open.return_value = Response({"schema_version": 1, "kind": "task",
+                                                     "items": items, "truncated": truncated})
+            result = client.list_action("task", "remove", q="Synthetic")
+            self.assertEqual(result["status"], "selection_required")
+            self.opener.open.assert_called_once()
+            self.assertEqual(self.opener.open.call_args.args[0].get_method(), "GET")
+
+    def test_full_scope_uncertain_delete_does_not_retry(self):
+        client = FamilyClient(dict(CONFIG, scope="personal_full"), opener=self.opener)
+        key = str(uuid4())
+        self.opener.open.side_effect = TimeoutError()
+        with self.assertRaisesRegex(FamilyError, "Schreibergebnis unklar"):
+            client.list_action("shopping", "remove", item_id=key)
+        self.opener.open.assert_called_once()
+        self.opener.open.side_effect = None
+        self.opener.open.reset_mock()
+        self.opener.open.return_value = Response({"schema_version": 1, "kind": "shopping",
+                                                  "operation_id": "wrong", "item_id": key, "removed": True})
+        with self.assertRaisesRegex(FamilyError, "Schreibergebnis unklar"):
+            client.list_action("shopping", "remove", item_id=key)
+        self.opener.open.assert_called_once()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -145,6 +145,7 @@ class CalendarDevice(models.Model):
         ASSISTANT = "assistant", "Assistent (gemeinsam lesen, anlegen, erledigen)"
         PERSONAL_ASSISTANT = "personal_assist", "Persönlicher Assistent (auch eigene private Termine)"
         CALENDAR_ASSISTANT = "calendar_assist", "Persönliche Kalenderassistenz (lesen, anlegen, bearbeiten, löschen)"
+        FULL_ASSISTANT = "personal_full", "Persönliche Vollassistenz (Kalender, Aufgaben, Einkauf)"
 
     scope = models.CharField(max_length=15, choices=Scope.choices, default=Scope.CALDAV, editable=False)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -155,5 +156,5 @@ class CalendarDevice(models.Model):
     revoked_at = models.DateTimeField(null=True, editable=False)
 
     class Meta:
-        constraints = [models.CheckConstraint(condition=Q(scope__in=["caldav", "widget", "personal_widget", "assistant", "personal_assist", "calendar_assist"]),
+        constraints = [models.CheckConstraint(condition=Q(scope__in=["caldav", "widget", "personal_widget", "assistant", "personal_assist", "calendar_assist", "personal_full"]),
                                               name="device_valid_scope")]

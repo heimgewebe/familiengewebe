@@ -149,7 +149,7 @@ def calendar_assistant(request):
     from django.utils.dateparse import parse_time
     import hashlib
     import json
-    from .models import Event, CreationReceipt
+    from .models import Event, CreationReceipt, Task, ShoppingItem
     from .offline_sync import CREATE_FIELDS, _text
     from .services import visible, update_event, event_form_changes, occurrence_changes
     from .forms import EventForm
@@ -161,7 +161,10 @@ def calendar_assistant(request):
     scope = CalendarDevice.Scope.CALENDAR_ASSISTANT
     try:
         if request.method == "GET":
-            member = authenticate_device(*credentials, scope=scope)
+            member = authenticate_device(*credentials, scope=CalendarDevice.Scope.FULL_ASSISTANT)
+            full = member is not None
+            if not full:
+                member = authenticate_device(*credentials, scope=scope)
             if member is None:
                 return unauthorized()
             if any(len(v) != 1 for _, v in request.GET.lists()):
@@ -169,6 +172,10 @@ def calendar_assistant(request):
             projection = request.GET.get("scope", "visible")
             if projection not in ("visible", "shared"):
                 raise InvalidOperation
+            if "kind" in request.GET:
+                if not full:
+                    raise InvalidOperation
+                return _list_read(request, member, projection)
             if "item_id" in request.GET:
                 if set(request.GET) - {"item_id", "scope"}:
                     raise InvalidOperation
@@ -184,12 +191,17 @@ def calendar_assistant(request):
         if request.headers.get("Origin") or request.COOKIES or request.GET:
             raise InvalidOperation
         with transaction.atomic():
-            member = authenticate_device(*credentials, scope=scope, lock=True)
+            member = authenticate_device(*credentials, scope=CalendarDevice.Scope.FULL_ASSISTANT, lock=True)
+            full = member is not None
+            if not full:
+                member = authenticate_device(*credentials, scope=scope, lock=True)
             if member is None:
                 return unauthorized()
             raw = _parse(request)
             operation = _uuid(raw.get("operation_id"))
             action = raw.get("action")
+            if full and raw.get("kind") in ("task", "shopping"):
+                return _list_write(member, raw, operation)
             if raw.get("kind") != "event":
                 raise InvalidOperation
             base = {"action", "kind", "operation_id"}
@@ -277,9 +289,136 @@ def calendar_assistant(request):
                 raise OperationConflict
             row.refresh_from_db()
             return JsonResponse({"schema_version": 1, "operation_id": str(operation), "event": _definition(row, member)})
-    except (Event.DoesNotExist, Http404):
+    except (Event.DoesNotExist, Task.DoesNotExist, ShoppingItem.DoesNotExist, Http404):
         return JsonResponse({"error": "not_available"}, status=404)
     except OperationConflict:
         return JsonResponse({"error": "conflict"}, status=409)
     except (InvalidOperation, ValidationError, ValueError, OverflowError):
         return JsonResponse({"error": "invalid_operation"}, status=400)
+
+# Lists use the same domain forms, receipt table and membership rules as the
+# web UI. The explicitly enrolled full scope is the sole new authorization.
+def _list_definition(row, member):
+    from .models import Task
+    value = {"id": str(row.pk), "title": row.title, "visibility": row.visibility,
+             "owned": row.owner_id == member.pk, "revision": row.revision, "done": row.done}
+    if isinstance(row, Task):
+        value["due"] = row.due
+    else:
+        value["quantity"] = row.quantity
+    return value
+
+
+def _list_read(request, member, projection):
+    from .models import Task, ShoppingItem
+    from .services import visible
+    from .offline_sync import _text
+    kind = request.GET["kind"]
+    models = {"task": Task, "shopping": ShoppingItem}
+    if kind not in models:
+        raise InvalidOperation
+    rows = visible(models[kind], member, shared_only=projection == "shared")
+    if "item_id" in request.GET:
+        if set(request.GET) - {"kind", "item_id", "scope"}:
+            raise InvalidOperation
+        row = rows.get(pk=_uuid(request.GET["item_id"]))
+        return JsonResponse({"schema_version": 1, "kind": kind, "item": _list_definition(row, member)})
+    if set(request.GET) - {"kind", "q", "scope", "status"}:
+        raise InvalidOperation
+    state = request.GET.get("status", "all")
+    if state not in ("all", "open", "done"):
+        raise InvalidOperation
+    if state != "all":
+        rows = rows.filter(done=state == "done")
+    query = _text(request.GET.get("q", ""), 200)
+    rows = list(rows.filter(title__icontains=query)[:51])
+    return JsonResponse({"schema_version": 1, "kind": kind,
+                         "items": [_list_definition(row, member) for row in rows[:50]],
+                         "truncated": len(rows) > 50})
+
+
+def _list_write(member, raw, operation):
+    import hashlib
+    import json
+    from .models import Task, ShoppingItem, CreationReceipt
+    from .forms import TaskForm, ShoppingForm
+    from .offline_sync import CREATE_FIELDS, _text
+    from .services import visible, update_item, completion, remove_item
+    kind, action = raw["kind"], raw.get("action")
+    model, form_class = {"task": (Task, TaskForm), "shopping": (ShoppingItem, ShoppingForm)}[kind]
+    base = {"action", "kind", "operation_id"}
+    if action == "create":
+        if set(raw) != base | {"fields", "visibility"} or raw["visibility"] not in Owned.Visibility.values:
+            raise InvalidOperation
+        item_id = _create(member, kind, operation, {k: raw[k] for k in base | {"fields"}},
+                          visibility=raw["visibility"])
+        row = model.objects.get(pk=item_id, owner=member)
+        return JsonResponse({"schema_version": 1, "kind": kind, "operation_id": str(operation),
+                             "item": _list_definition(row, member)})
+    expected = {"update": {"fields"}, "remove": set(), "completion": {"done"}}
+    if not isinstance(action, str) or action not in expected:
+        raise InvalidOperation
+    required = base | {"item_id"} | expected[action]
+    if not required <= set(raw) or set(raw) - required - {"revision"}:
+        raise InvalidOperation
+    item_id = _uuid(raw["item_id"])
+    if "revision" in raw and (type(raw["revision"]) is not int or not 1 <= raw["revision"] < 2147483647):
+        raise InvalidOperation
+    digest = hashlib.sha256(("personal-list-v1:" + json.dumps(
+        raw, sort_keys=True, separators=(",", ":"), ensure_ascii=False)).encode()).hexdigest()
+    receipt = CreationReceipt.objects.filter(member=member, operation_id=operation).first()
+    if receipt and (receipt.kind != kind or receipt.item_id != item_id or receipt.payload_digest != digest):
+        raise OperationConflict
+    # Match UI rights: shared completion by household members, definition
+    # updates/deletion by owner only, no other member's private entries.
+    rows = visible(model, member)
+    if action != "completion":
+        rows = rows.filter(owner=member)
+    # Lock only the concrete target, not its household or owner join.
+    row = rows.select_for_update(of=("self",)).filter(pk=item_id).first()
+    if receipt:
+        if action == "remove":
+            return JsonResponse({"schema_version": 1, "kind": kind, "operation_id": str(operation),
+                                 "item_id": str(item_id), "removed": True, "replayed": True})
+        if row is None:
+            raise Http404
+        return JsonResponse({"schema_version": 1, "kind": kind, "operation_id": str(operation),
+                             "item": _list_definition(row, member), "replayed": True})
+    if row is None:
+        raise Http404
+    revision = raw.get("revision", row.revision)
+    if revision != row.revision:
+        raise OperationConflict
+    if action == "update":
+        fields = raw["fields"]
+        if not isinstance(fields, dict) or not fields or set(fields) - CREATE_FIELDS[kind] - {"visibility"}:
+            raise InvalidOperation
+        for value in fields.values():
+            _text(value, 200)
+        names = ("title", "visibility", "due" if kind == "task" else "quantity")
+        form = form_class({**{k: getattr(row, k) for k in names}, **fields}, instance=row)
+        if not form.is_valid():
+            raise InvalidOperation
+        changes = {k: getattr(form.instance, k) for k in names}
+    elif action == "completion" and type(raw["done"]) is not bool:
+        raise InvalidOperation
+    receipt, created = CreationReceipt.objects.get_or_create(
+        member=member, operation_id=operation,
+        defaults={"kind": kind, "item_id": item_id, "payload_digest": digest})
+    if not created:
+        raise OperationConflict
+    if action == "update":
+        success = update_item(member, model, item_id, revision, changes)
+    elif action == "completion":
+        success = completion(member, model, item_id, revision, raw["done"])
+    else:
+        success = remove_item(member, model, item_id, revision)
+    if not success:
+        raise OperationConflict
+    result = {"schema_version": 1, "kind": kind, "operation_id": str(operation)}
+    if action == "remove":
+        result.update(item_id=str(item_id), removed=True)
+    else:
+        row.refresh_from_db()
+        result["item"] = _list_definition(row, member)
+    return JsonResponse(result)
