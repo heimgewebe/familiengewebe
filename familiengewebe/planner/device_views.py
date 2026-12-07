@@ -23,12 +23,13 @@ def calendar_devices(request, household_id):
             except PermissionError:
                 raise Http404 from None
             personal_assistant = scope == CalendarDevice.Scope.PERSONAL_ASSISTANT
-            calendar_assistant = scope == CalendarDevice.Scope.CALENDAR_ASSISTANT
+            full_assistant = scope == CalendarDevice.Scope.FULL_ASSISTANT
+            calendar_assistant = full_assistant or scope == CalendarDevice.Scope.CALENDAR_ASSISTANT
             is_assistant = personal_assistant or calendar_assistant or scope == CalendarDevice.Scope.ASSISTANT
             is_widget = scope in (CalendarDevice.Scope.WIDGET, CalendarDevice.Scope.PERSONAL_WIDGET)
             return render(request, "planner/device_issued.html", {
                 "household": member.household, "device_login": login, "device_password": secret,
-                "calendar_assistant": calendar_assistant, "is_widget": is_widget, "is_assistant": is_assistant, "personal_assistant": personal_assistant, "personal_widget": scope == CalendarDevice.Scope.PERSONAL_WIDGET,
+                "calendar_assistant": calendar_assistant, "full_assistant": full_assistant, "is_widget": is_widget, "is_assistant": is_assistant, "personal_assistant": personal_assistant, "personal_widget": scope == CalendarDevice.Scope.PERSONAL_WIDGET,
                 "dav_url": request.build_absolute_uri("/api/v1/calendar-assistant/" if calendar_assistant else "/api/v1/personal-assistant/" if personal_assistant else "/api/v1/assistant/" if is_assistant else "/api/v1/widget/snapshot/" if is_widget else "/dav/" + login + "/shared/"),
             })
         if action == "revoke":

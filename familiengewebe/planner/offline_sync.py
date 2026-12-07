@@ -84,7 +84,7 @@ def _parse(request):
 
 def _create(member, kind, operation, raw, *, visibility=Owned.Visibility.SHARED):
     # Visibility is a trusted caller decision, never a free payload field.
-    if visibility != Owned.Visibility.SHARED and not (kind == "event" and visibility == Owned.Visibility.PRIVATE):
+    if visibility not in Owned.Visibility.values:
         raise InvalidOperation
     if set(raw) != {"action", "kind", "operation_id", "fields"}:
         raise InvalidOperation
