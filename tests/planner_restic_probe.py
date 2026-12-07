@@ -15,7 +15,7 @@ import tempfile
 
 
 SEED = """
-import django, json, secrets
+import django, json, secrets, os
 django.setup()
 from django.contrib.auth import get_user_model
 from django.conf import settings
@@ -23,6 +23,15 @@ from django.test import Client
 from django.urls import reverse
 from familiengewebe.planner.models import Household, Membership, Event, Task, ShoppingItem
 from familiengewebe.planner.calendar_devices import issue_device
+from django.db.migrations.recorder import MigrationRecorder
+from django.db.migrations.executor import MigrationExecutor
+from django.db import connection
+source_schema = os.environ["FAMILY_PROBE_SOURCE_SCHEMA"]
+applied = set(MigrationRecorder.Migration.objects.filter(app="planner").values_list("name", flat=True))
+if source_schema == "0008_assistant_scope":
+    assert source_schema in applied and "0009_personal_assistant_scope" not in applied
+else:
+    assert all(name in applied for app, name in MigrationExecutor(connection).loader.graph.leaf_nodes("planner"))
 password = secrets.token_urlsafe(24)
 u = get_user_model().objects.create_user(username='synthetic-recovery', password=password)
 h = Household.objects.create(name='Synthetic recovery household')
@@ -31,12 +40,22 @@ for title, visibility in [('shared fixture', 'shared'), ('private fixture', 'pri
     Event.objects.create(owner=m, title=title, visibility=visibility, start='2027-01-02', end='2027-01-03')
     Task.objects.create(owner=m, title=title, visibility=visibility)
     ShoppingItem.objects.create(owner=m, title=title, visibility=visibility)
+other = get_user_model().objects.create_user(username="synthetic-other")
+other_member = Membership.objects.create(user=other, household=h)
+Event.objects.create(owner=other_member, title="foreign fixture", visibility="private",
+                     start="2027-01-02", end="2027-01-03", revision=7)
+Task.objects.create(owner=other_member, title="foreign fixture", visibility="private", revision=7)
+ShoppingItem.objects.create(owner=other_member, title="foreign fixture", visibility="private", revision=7)
 client = Client()
 assert client.login(username=u.username, password=password)
 assert client.get(reverse('snapshot', args=[h.pk]), {'from':'2027-01-02','days':'7'}, secure=True).status_code == 200
+scopes = ["caldav", "widget", "personal_widget", "assistant"]
+if source_schema == "current":
+    scopes += ["personal_assist", "calendar_assist", "personal_full"]
+devices = {scope: issue_device(u, m.pk, "Synthetic " + scope, scope=scope)
+           for scope in scopes}
 print(json.dumps({'password':password, 'session':client.cookies[settings.SESSION_COOKIE_NAME].value,
-                  'household':str(h.pk), 'dav':issue_device(u,m.pk,'Synthetic CalDAV'),
-                  'widget':issue_device(u,m.pk,'Synthetic widget',scope='widget')}))
+                  'household':str(h.pk), 'devices':devices}))
 """
 
 VERIFY = """
@@ -57,25 +76,29 @@ u = get_user_model().objects.get(username='synthetic-recovery')
 m = Membership.objects.get(user=u,household=h)
 assert h.name == 'Synthetic recovery household'
 for model in (Event, Task, ShoppingItem):
-    assert set(model.objects.values_list('title','visibility')) == {('shared fixture','shared'),('private fixture','private')}
+    assert set(model.objects.values_list('title','visibility')) == {
+        ('shared fixture','shared'), ('private fixture','private'), ('foreign fixture','private')}
+    assert model.objects.filter(owner=m).count() == 2
+    foreign = model.objects.get(title="foreign fixture")
+    assert foreign.owner_id != m.pk and foreign.owner.household_id == h.pk and foreign.revision == 7
 path = reverse('snapshot', args=[h.pk])
 query = {'from':'2027-01-02','days':'7'}
 old = Client()
 old.cookies[settings.SESSION_COOKIE_NAME] = f['session']
 assert old.get(path,query,secure=True).status_code == 200
-assert authenticate_device(*f['dav']) == m
-assert authenticate_device(*f['widget'],scope='widget') == m
-assert CalendarDevice.objects.filter(revoked_at__isnull=True).count() == 2
+assert set(CalendarDevice.objects.filter(revoked_at__isnull=True).values_list("scope", flat=True)) == set(f["devices"])
+for scope, credential in f["devices"].items():
+    assert authenticate_device(*credential, scope=scope) == m
 call_command('invalidate_restored_access', confirm_restored_database=True)
 assert not Session.objects.exists()
 assert not CalendarDevice.objects.filter(revoked_at__isnull=True).exists()
 assert old.get(path,query,secure=True).status_code == 302
-assert authenticate_device(*f['dav']) is None
-assert authenticate_device(*f['widget'],scope='widget') is None
+for scope, credential in f["devices"].items():
+    assert authenticate_device(*credential, scope=scope) is None
 def widget(credential):
     header = 'Basic ' + b64encode((':'.join(credential)).encode()).decode()
     return Client().get(reverse('widget_snapshot'),query,secure=True,HTTP_AUTHORIZATION=header)
-assert widget(f['widget']).status_code == 401
+assert widget(f['devices']['widget']).status_code == 401
 fresh = Client()
 assert fresh.login(username=u.username,password=f['password'])
 response = fresh.get(path,query,secure=True)
@@ -83,11 +106,46 @@ assert response.status_code == 200
 for k in ('events','tasks','shopping'):
     assert [x['title'] for x in response.json()[k]['items']] == ['shared fixture']
 assert widget(issue_device(u,m.pk,'Fresh synthetic widget',scope='widget')).status_code == 200
-print('PASS independent reconstructed PostgreSQL cluster: complete rows, old sessions and both device scopes invalidated, fresh login and widget access')
+full = issue_device(u, m.pk, "Fresh synthetic full", scope="personal_full")
+common = issue_device(u, m.pk, "Fresh synthetic shared", scope="assistant")
+def get(route, credential, query):
+    header = "Basic " + b64encode((":".join(credential)).encode()).decode()
+    return Client().get(reverse(route), query, secure=True, HTTP_AUTHORIZATION=header)
+for scope, credential in f["devices"].items():
+    if scope in ("calendar_assist", "personal_full"):
+        assert get("calendar_assistant", credential, query).status_code == 401
+events = get("calendar_assistant", full, query)
+assert events.status_code == 200 and events["Cache-Control"] == "no-store"
+assert {x["title"] for x in events.json()["events"]["items"]} == {"shared fixture", "private fixture"}
+for kind, model in (("task", Task), ("shopping", ShoppingItem)):
+    rows = get("calendar_assistant", full, {"kind": kind})
+    assert rows.status_code == 200 and rows["Cache-Control"] == "no-store"
+    assert {x["title"] for x in rows.json()["items"]} == {"shared fixture", "private fixture"}
+    private = str(model.objects.get(title="private fixture").pk)
+    foreign = str(model.objects.get(title="foreign fixture").pk)
+    assert get("calendar_assistant", full, {"kind": kind, "item_id": foreign}).status_code == 404
+    assert get("calendar_assistant", full, {"kind": kind, "item_id": private, "scope": "shared"}).status_code == 404
+    assert get("calendar_assistant", common, {"kind": kind}).status_code == 401
+shared = get("assistant_access", common, query)
+assert shared.status_code == 200
+for k in ("events", "tasks", "shopping"):
+    assert [x["title"] for x in shared.json()[k]["items"]] == ["shared fixture"]
+from uuid import uuid4
+header = "Basic " + b64encode((":".join(full)).encode()).decode()
+created = Client().post(reverse("calendar_assistant"),
+    {"kind": "event", "action": "create", "operation_id": str(uuid4()),
+     "visibility": "private", "fields": {"title": "New synthetic private", "start": "2027-01-04"}},
+    content_type="application/json", secure=True, HTTP_AUTHORIZATION=header)
+assert created.status_code == 200
+new = created.json()["event"]
+assert new["visibility"] == "private" and new["all_day"] and new["end"] == "2027-01-05"
+assert Event.objects.get(pk=new["id"]).owner_id == m.pk
+assert [x["title"] for x in get("assistant_access", common, query).json()["events"]["items"]] == ["shared fixture"]
+print("PASS independent restored PostgreSQL: ownership/revisions, all old scopes invalidated, fresh private full and shared isolation")
 """
 
 
-def main():
+def main(source_schema):
     if os.geteuid() == 0:
         raise RuntimeError("Run as unprivileged user in a disposable test")
     with tempfile.TemporaryDirectory(prefix="family-restic-proof-") as temp:
@@ -100,7 +158,8 @@ def main():
                    FAMILIENGEWEBE_STATIC_ROOT=str(root / "static"),
                    DJANGO_SETTINGS_MODULE="familiengewebe.planner.settings",
                    PGUSER=pwd.getpwuid(os.getuid()).pw_name,
-                   PGDATABASE="family_probe", PGPORT="5432")
+                   PGDATABASE="family_probe", PGPORT="5432",
+                   FAMILY_PROBE_SOURCE_SCHEMA=source_schema)
         keyfile = root / "fixture-password"
         with open(keyfile, "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
             stream.write(secrets.token_urlsafe(32))
@@ -138,7 +197,13 @@ def main():
             run("restic", "init", stdout=subprocess.DEVNULL)
             cluster("original")
             run("createdb", "family_probe")
-            run(sys.executable, "manage.py", "migrate", "--noinput", "--verbosity", "0")
+            if source_schema == "0008_assistant_scope":
+                for app in ("auth", "sessions", "planner"):
+                    target = [source_schema] if app == "planner" else []
+                    run(sys.executable, "manage.py", "migrate", app, *target,
+                        "--noinput", "--verbosity", "0")
+            else:
+                run(sys.executable, "manage.py", "migrate", "--noinput", "--verbosity", "0")
             fixture = run(sys.executable, "-c", SEED, capture_output=True, text=True).stdout
             assert json.loads(fixture)["household"]
             backup = ["restic", "--json", "backup", "--stdin-from-command",
@@ -172,9 +237,12 @@ def main():
                 finally:
                     dump.stdout.close()
                 assert dump.wait(timeout=30) == 0
+            if source_schema != "current":
+                run(sys.executable, "manage.py", "migrate", "--noinput", "--verbosity", "0")
             run(sys.executable, "manage.py", "migrate", "--check", "--noinput", "--verbosity", "0")
             run(sys.executable, "-c", VERIFY, input=fixture, text=True)
-            print("PASS exact snapshot " + snapshot + "; no plaintext dump file", flush=True)
+            print("PASS source schema " + source_schema + " restored to current; exact snapshot "
+                  + snapshot + "; no plaintext dump file", flush=True)
         finally:
             stop(restored)
             stop(original)
@@ -182,4 +250,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    for source_schema in ("0008_assistant_scope", "current"):
+        main(source_schema)
