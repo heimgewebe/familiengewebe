@@ -102,6 +102,15 @@ neuer Zugang muss ausdrücklich in der Geräteverwaltung ausgestellt werden.
 Der Vollassistenz-Adapter registriert Kalender-Lese-/Schreibtools sowie
 `liste_lesen` und `liste_bearbeiten`.
 
+Kalendersuchen mit Vollassistenz liefern zusätzlich `task_deadlines`
+(`items`, `truncated`): offene sichtbare Aufgaben mit Fälligkeitsdatum
+innerhalb des abgefragten Zeitraums, mit Aufgaben-ID, Titel, Datum,
+Sichtbarkeit, Eigentümerhinweis, Erledigungsstatus und Revision.
+`q` und `scope` gelten auch für diese Projektion. Die Aufgaben bleiben
+Aufgaben; Änderungen erfolgen über die Listenoperationen, nicht über
+Kalenderoperationen. Ältere Kalenderberechtigungen und Widget-/ICS-Verträge
+bleiben unverändert.
+
 - GET mit `kind=task|shopping`, optional `q`, `scope=visible|shared`,
   `status=all|open|done` liefert bis zu 50 Einträge mit `truncated`;
   GET mit `kind`, `item_id`, optional `scope` liefert die Definition.

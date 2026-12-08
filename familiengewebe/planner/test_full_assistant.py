@@ -8,6 +8,30 @@ from .test_personal_assistant import PersonalAssistantTests
 
 
 class FullCalendarTests(PersonalAssistantTests):
+    def test_full_calendar_projects_deadlines_without_event_identity_or_scope_escalation(self):
+        from .models import Task
+        path = reverse("calendar_assistant")
+        full = issue_device(self.a, self.ma.pk, "Full", scope="personal_full")
+        narrow = issue_device(self.a, self.ma.pk, "Calendar", scope="calendar_assist")
+        day = date(2027, 1, 2)
+        own = Task.objects.create(owner=self.ma, title="Own due", due=day, visibility="private")
+        shared = Task.objects.create(owner=self.mb, title="Shared due", due=day)
+        Task.objects.create(owner=self.mb, title="Foreign due", due=day, visibility="private")
+        Task.objects.create(owner=self.other, title="Other household", due=day)
+        Task.objects.create(owner=self.ma, title="Done due", due=day, done=True)
+        Task.objects.create(owner=self.ma, title="Outside range", due=date(2027, 1, 3))
+        data = self.get(path, full, days="1").json()
+        self.assertEqual(data["events"]["items"], [])
+        self.assertEqual({row["id"] for row in data["task_deadlines"]["items"]}, {str(own.pk), str(shared.pk)})
+        self.assertEqual({row["id"] for row in self.get(path, full, days="1", scope="shared").json()["task_deadlines"]["items"]}, {str(shared.pk)})
+        self.assertEqual([row["id"] for row in self.get(path, full, q="Own").json()["task_deadlines"]["items"]], [str(own.pk)])
+        self.assertNotIn("task_deadlines", self.get(path, narrow).json())
+        self.assertNotIn("task_deadlines", self.get(self.shared, self.common_credentials).json())
+        self.assertEqual(self.post({"kind": "event", "action": "remove",
+            "operation_id": str(uuid4()), "item_id": str(own.pk)}, path, full).status_code, 404)
+        self.assertTrue(Task.objects.filter(pk=own.pk).exists())
+        self.assertEqual(Event.objects.count(), 0)
+
     def test_calendar_lifecycle(self):
         path = reverse("calendar_assistant")
         creds = issue_device(self.a, self.ma.pk, "calendar", scope="calendar_assist")

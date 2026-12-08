@@ -52,6 +52,44 @@ class DailyUITests(TestCase):
         self.assertContains(settings, "begrenzte Änderungen")
         self.assertEqual(self.client.get(self.dashboard + "?section=invalid").status_code, 400)
 
+    def test_task_deadlines_follow_the_task_in_every_calendar_view(self):
+        day = date(2027, 1, 2)
+        task = Task.objects.create(owner=self.ma, title="Own deadline", due=day, visibility="private")
+        shared = Task.objects.create(owner=self.mb, title="Shared deadline", due=day)
+        Task.objects.create(owner=self.mb, title="Foreign private deadline", due=day, visibility="private")
+        Task.objects.create(owner=self.ma, title="Completed deadline", due=day, done=True)
+        Task.objects.create(owner=self.ma, title="Undated task")
+        for mode in ("day", "week", "month"):
+            page = self.client.get(self.dashboard + "?section=calendar&from=2027-01-02&view=" + mode)
+            self.assertContains(page, "Own deadline")
+            self.assertContains(page, "Shared deadline")
+            for hidden in ("Foreign private deadline", "Completed deadline", "Undated task"):
+                self.assertNotContains(page, hidden)
+            rows = [row for d, events, deadlines in page.context["days"] if d == day for row in deadlines]
+            self.assertEqual({row.pk for row in rows}, {task.pk, shared.pk})
+        self.assertEqual(Event.objects.count(), 0)
+        edit = reverse("item_detail", args=[self.h.pk, "task", task.pk])
+        response = self.client.post(edit, {"title": task.title, "visibility": "private",
+            "revision": 1, "due": "2027-01-03"})
+        self.assertEqual(response.status_code, 302)
+        page = self.client.get(self.dashboard + "?section=calendar&view=day&from=2027-01-02")
+        self.assertNotContains(page, "Own deadline")
+        page = self.client.get(self.dashboard + "?section=calendar&view=day&from=2027-01-03")
+        self.assertContains(page, "Own deadline")
+        self.client.force_login(self.b)
+        self.assertNotContains(self.client.get(self.dashboard + "?section=calendar&view=day&from=2027-01-03"), "Own deadline")
+        self.client.force_login(self.a)
+        self.assertEqual(self.client.post(reverse("mark", args=[self.h.pk, "task", task.pk]),
+            {"revision": 2, "done": "true"}).status_code, 302)
+        self.assertNotContains(self.client.get(self.dashboard + "?section=calendar&view=day&from=2027-01-03"), "Own deadline")
+        self.assertEqual(Event.objects.count(), 0)
+
+    def test_briefing_link_opens_exact_calendar_day(self):
+        response = self.client.get(reverse("home") + "?briefing_date=2027-01-02")
+        self.assertRedirects(response, self.dashboard + "?view=day&from=2027-01-02&section=calendar",
+                             fetch_redirect_response=False)
+        self.assertEqual(self.client.get(reverse("home") + "?briefing_date=invalid").status_code, 400)
+
     def test_inclusive_dates_and_legacy_post_contract(self):
         url = reverse("add", args=[self.h.pk, "event"]) + "?section=calendar&view=day&from=2027-01-02"
         result = self.client.post(url, {"title": "Inclusive", "visibility": "shared",

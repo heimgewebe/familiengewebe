@@ -1,0 +1,10 @@
+[Unit]
+Description=Familiengewebe daily evening briefing at 20:00 Berlin
+
+[Timer]
+OnCalendar=*-*-* 20:00:00 Europe/Berlin
+AccuracySec=1s
+Unit=familiengewebe-briefing@evening.service
+
+[Install]
+WantedBy=timers.target
