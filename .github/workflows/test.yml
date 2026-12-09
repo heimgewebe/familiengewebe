@@ -148,7 +148,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
   ios-widget:
-    runs-on: macos-15
+    # Native Swift/WidgetKit build on the standard Intel pool avoids ARM runner starvation.
+    runs-on: macos-15-intel
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
