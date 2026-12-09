@@ -19,8 +19,9 @@ bestehende Fachkern erzeugt die Übersicht für genau eine ausdrücklich
 konfigurierte aktive Mitgliedschaft. Es werden nur Zahlen und ein Link
 zur authentifizierten Tagesansicht an ntfy.sh übertragen, keine Titel,
 Haushalts-IDs, Zugangsdaten oder Kopien von Einträgen. Der ntfy-Topic-Name
-muss als privates, langes alphanumerisches Ziel (32–64 Zeichen) bereits
-beim Empfänger eingerichtet sein. Ein geheimer Topic-Name allein ersetzt
+muss als privates, langes schwer erratbares Ziel (32–64 Zeichen) bereits
+beim Empfänger eingerichtet sein. Zulässig sind Buchstaben, Ziffern,
+Bindestriche und Unterstriche. Ein geheimer Topic-Name allein ersetzt
 keine serverseitige Zugriffskontrolle.
 
 Der Morgenüberblick umfasst Termine, offene heutige Aufgabenfristen,
