@@ -89,6 +89,20 @@ class DailyUITests(TestCase):
         self.assertRedirects(response, self.dashboard + "?view=day&from=2027-01-02&section=calendar",
                              fetch_redirect_response=False)
         self.assertEqual(self.client.get(reverse("home") + "?briefing_date=invalid").status_code, 400)
+        other = Household.objects.create(name="Second briefing household")
+        Membership.objects.create(user=self.a, household=other)
+        foreign = Household.objects.create(name="Other member household")
+        Membership.objects.create(user=self.b, household=foreign)
+        for choose in ("", "&choose=1"):
+            page = self.client.get(reverse("home") + "?briefing_date=2027-01-02" + choose)
+            self.assertEqual(page.status_code, 200)
+            for household in (self.h, other):
+                link = reverse("dashboard", args=[household.pk])
+                self.assertContains(page, link + "?view=day&amp;from=2027-01-02&amp;section=calendar")
+                day = self.client.get(link + "?view=day&from=2027-01-02&section=calendar")
+                self.assertEqual(day.context["start"], date(2027, 1, 2))
+            self.assertNotContains(page, str(foreign.pk))
+        self.assertEqual(self.client.get(reverse("home") + "?briefing_date=invalid&choose=1").status_code, 400)
 
     def test_inclusive_dates_and_legacy_post_contract(self):
         url = reverse("add", args=[self.h.pk, "event"]) + "?section=calendar&view=day&from=2027-01-02"

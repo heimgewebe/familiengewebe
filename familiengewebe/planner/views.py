@@ -118,21 +118,22 @@ def _context(member, start, end, forms=None, mode="week", section="", create="")
 @require_GET
 def home(request):
     memberships = Membership.objects.filter(user=request.user, active=True).select_related("household")
+    raw = request.GET.get("briefing_date")
+    query = "section=today"
+    if raw is not None:
+        try:
+            day = date.fromisoformat(raw)
+            if day.isoformat() != raw:
+                raise ValueError
+        except ValueError:
+            return HttpResponse("Ungültiges Briefing-Datum", status=400)
+        query = _navigation(day, "day", "calendar")
     # Only the unambiguous single-household case skips the chooser.
     if request.GET.get("choose") != "1":
         first = list(memberships[:2])
         if len(first) == 1:
-            raw = request.GET.get("briefing_date")
-            if raw is not None:
-                try:
-                    day = date.fromisoformat(raw)
-                    if day.isoformat() != raw:
-                        raise ValueError
-                except ValueError:
-                    return HttpResponse("Ungültiges Briefing-Datum", status=400)
-                return redirect(_dashboard_url(first[0].household_id, day, "day", "calendar"))
-            return redirect(reverse("dashboard", args=[first[0].household_id]) + "?section=today")
-    return render(request, "planner/home.html", {"memberships": memberships})
+            return redirect(reverse("dashboard", args=[first[0].household_id]) + "?" + query)
+    return render(request, "planner/home.html", {"memberships": memberships, "household_query": query})
 
 
 @login_required
