@@ -39,7 +39,7 @@ def render(member_id, period):
 
 def publish(topic, message, *, opener=None):
     # Existing ntfy.sh convention: long opaque topic, never pass it in argv.
-    if not re.fullmatch(r"[A-Za-z0-9]{32,64}", topic):
+    if not re.fullmatch(r"[-_A-Za-z0-9]{32,64}", topic):
         raise ValueError("Invalid ntfy topic.")
     request = Request("https://ntfy.sh/" + topic,
                       data=message["body"].encode("utf-8"), method="POST",
