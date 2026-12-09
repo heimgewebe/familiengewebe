@@ -1,0 +1,428 @@
+// Variables used by Scriptable.
+// These must be at the very top of the file. Do not edit.
+// icon-color: deep-green; icon-glyph: calendar-alt;
+// Familiengewebe: read-only presentation of the existing shared widget API.
+// Version 6: shopping and task deadlines. No remote script updates or credentials.
+// Keep the existing credential namespace; do not re-enroll this device.
+const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
+const LEGACY_KEYS = [
+  'net.heimgewebe.familiengewebe.scriptable.widget.v1',
+  'net.heimgewebe.familiengewebe.scriptable.widget.v2',
+];
+const DAY = 86400000;
+const WEEKDAY = new Intl.DateTimeFormat('de-DE', { weekday: 'short', timeZone: 'UTC' });
+const CLOCK = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Europe/Berlin' });
+const STAMP = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
+const BERLIN = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Europe/Berlin' });
+
+function fail(message) { throw new Error(message); }
+function day(s) {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) fail('Ungültige Kalenderdaten');
+  const d = new Date(s + 'T00:00:00Z');
+  if (!Number.isFinite(+d) || d.toISOString().slice(0, 10) !== s) fail('Ungültige Kalenderdaten');
+  return +d;
+}
+function berlinDate(d) {
+  const p = Object.fromEntries(BERLIN.formatToParts(d).map(x => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day}`;
+}
+function endpoint(s) {
+  s = String(s).trim();
+  const m = /^(https:\/\/[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::[0-9]{1,5})?)\/api\/v1\/widget\/snapshot\/$/.exec(s);
+  if (!m) fail('Bitte die vollständige HTTPS-Widget-URL aus Familiengewebe verwenden.');
+  return { url: s, home: m[1] + '/' };
+}
+function credentials(url, login, secret) {
+  const address = endpoint(url);
+  if (typeof login !== 'string' || !/^[\x21-\x39\x3b-\x7e]{1,100}$/.test(login) || typeof secret !== 'string' || !/^[\x21-\x7e]{1,100}$/.test(secret)) fail('Ungültige Gerätezugangsdaten');
+  return { ...address, login, secret };
+}
+function readTitle(item, fallback = 'Eintrag') {
+  if (!item || typeof item !== 'object') return fallback;
+  for (const key of ['title', 'name', 'label', 'text', 'summary']) {
+    const value = item[key];
+    if (typeof value === 'string') {
+      const s = value.trim().replace(/\s+/g, ' ');
+      if (s) return s.slice(0, 150);
+    }
+  }
+  return fallback;
+}
+function readOptionalDate(item) {
+  if (!item || typeof item !== 'object') return null;
+  for (const key of ['due', 'date', 'day', 'scheduled_for', 'start', 'start_date']) {
+    const value = item[key];
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+      try { day(value); return value; } catch (_) { return null; }
+    }
+  }
+  return null;
+}
+function project(raw, now = new Date()) {
+  if (!raw || raw.schema_version !== 1 || raw.display_zone !== 'Europe/Berlin') fail('Unbekannter Kalender-Datenvertrag');
+  const start = day(raw.from), end = day(raw.to_exclusive), n = (end - start) / DAY;
+  if (![1, 7, 31].includes(n) || raw.from !== berlinDate(now)) fail('Kalenderzeitraum ungültig oder veraltet');
+  const groups = [raw.events, raw.tasks, raw.shopping];
+  if (groups.some(g => !g || !Array.isArray(g.items) || typeof g.truncated !== 'boolean' || g.items.length > 50)) fail('Ungültige Kalenderdaten');
+
+  const days = Array.from({ length: n }, (_, i) => ({ date: new Date(start + i * DAY), events: [], deadlines: [] }));
+  for (const e of raw.events.items) {
+    if (!e || typeof e.title !== 'string' || typeof e.all_day !== 'boolean') fail('Ungültiger Termin');
+    const a = day(e.start), b = day(e.end);
+    if (b <= a || a >= end || b <= start) fail('Ungültiger Terminzeitraum');
+    let time = 'Ganztägig';
+    if (!e.all_day) {
+      const instant = new Date(e.start_at);
+      if (typeof e.start_at !== 'string' || !Number.isFinite(+instant) || berlinDate(instant) !== e.start) fail('Ungültige Terminuhrzeit');
+      time = CLOCK.format(instant);
+    }
+    for (const d of days) {
+      if (+d.date >= a && +d.date < b) {
+        d.events.push({
+          title: e.title.trim().slice(0, 150) || 'Termin',
+          time: e.all_day || +d.date === a ? time : 'Fortsetzung'
+        });
+      }
+    }
+  }
+  // The widget contract already excludes completed entries. Defensive filtering
+  // also prevents displaying a completed row if supplied with an explicit flag.
+  const tasks = raw.tasks.items.filter(item => item && item.done !== true)
+    .map(item => ({ title: readTitle(item, 'Aufgabe'), date: readOptionalDate(item) }));
+  for (const task of tasks) {
+    if (!task.date) continue;
+    const index = (day(task.date) - start) / DAY;
+    if (index >= 0 && index < days.length) {
+      days[index].deadlines.push({ title: task.title, time: 'Fällig', deadline: true });
+    }
+  }
+  const shopping = raw.shopping.items.filter(item => item && item.done !== true)
+    .map(item => ({ title: readTitle(item, 'Einkauf'),
+      quantity: typeof item.quantity === 'string' ? item.quantity.trim().replace(/\s+/g, ' ').slice(0, 100) : '' }));
+  return { days, tasks, shopping, tasksTruncated: raw.tasks.truncated,
+    shoppingTruncated: raw.shopping.truncated,
+    incomplete: raw.events.truncated || raw.tasks.truncated || raw.shopping.truncated || (Number(raw.events.invalid_count) || 0) > 0 };
+}
+async function fetchSnapshot(c) {
+  const requestURL = c.url + "?days=31";
+  const r = new Request(requestURL);
+  r.method = 'GET'; r.timeoutInterval = 10; r.allowInsecureRequest = false; r.onRedirect = () => null;
+  r.headers = {
+    'Accept': 'application/json',
+    'Authorization': 'Basic ' + Data.fromString(c.login + ':' + c.secret).toBase64String(),
+    'Cache-Control': 'no-cache'
+  };
+  let body;
+  try { body = await r.loadString(); } catch (_) { fail('Keine Verbindung – Tailscale und HTTPS prüfen.'); }
+  const code = r.response && r.response.statusCode;
+  if (code === 401 || code === 403) fail('Gerätezugang ungültig oder widerrufen.');
+  if (code !== 200 || !r.response || r.response.url !== requestURL) fail('Kalenderabruf fehlgeschlagen.');
+  if (typeof body !== 'string' || body.length > 524288) fail('Kalenderantwort zu groß oder ungültig.');
+  let raw; try { raw = JSON.parse(body); } catch (_) { fail('Keine gültige Kalenderantwort.'); }
+  return project(raw);
+}
+async function setup() {
+  const a = new Alert();
+  a.title = 'Familiengewebe verbinden';
+  a.message = 'In Familiengewebe: Einstellungen → Kalender- und Widget-Geräte verwalten → Native Widgets. Einen eigenen Gerätezugang anlegen und hier eintragen. Nicht das normale Kontopasswort verwenden.';
+  a.addTextField('HTTPS-Widget-URL'); a.addTextField('Gerätebenutzer'); a.addSecureTextField('Gerätepasswort');
+  a.addAction('Verbinden'); a.addCancelAction('Abbrechen');
+  if (await a.presentAlert() < 0) return null;
+  const c = credentials(a.textFieldValue(0), a.textFieldValue(1).trim(), a.textFieldValue(2));
+  const snapshot = await fetchSnapshot(c);
+  Keychain.set(LEGACY_KEYS.find(key => Keychain.contains(key)) || KEY, JSON.stringify({ url: c.url, login: c.login, secret: c.secret }));
+  return { c, snapshot };
+}
+function loadConfig() {
+  for (const key of LEGACY_KEYS) {
+    if (Keychain.contains(key)) {
+      const c = JSON.parse(Keychain.get(key));
+      return credentials(c.url, c.login, c.secret);
+    }
+  }
+  return null;
+}
+function clearConfig() {
+  for (const key of LEGACY_KEYS) if (Keychain.contains(key)) Keychain.remove(key);
+}
+function palette() {
+  const dyn = (a, b) => Color.dynamic(new Color(a), new Color(b));
+  return {
+    bg: dyn('#F7F9F6', '#17221E'),
+    fg: dyn('#172B22', '#F1F6F2'),
+    muted: dyn('#53665D', '#B0C4B7'),
+    accent: dyn('#1F6549', '#90D9AC'),
+    accentSoft: dyn('#DDEDE1', '#20382F'),
+    card: dyn('#E8F0E8', '#294338'),
+    card2: dyn('#EEF4EE', '#223730'),
+    line: dyn('#D3E1D5', '#365348')
+  };
+}
+function txt(parent, s, size, color, bold = false, lines = 1, opacity = 1) {
+  const t = parent.addText(String(s));
+  t.font = bold ? Font.semiboldSystemFont(size) : Font.systemFont(size);
+  t.textColor = color;
+  t.textOpacity = opacity;
+  t.lineLimit = lines;
+  t.minimumScaleFactor = 0.72;
+  return t;
+}
+// Scriptable exposes widget family, not the measured layout rectangle.
+// Keep the existing conservative iPad size estimates and calendar region.
+function widgetMetrics(family, screen) {
+  const short = Math.min(screen.width, screen.height);
+  const long = Math.max(screen.width, screen.height);
+  const knownIPad = short === 820 && long === 1180;
+  if (family === 'extraLarge') return {width: knownIPad ? 685 : 600, height: 184, taskRows: 4, columns: 2};
+  if (family === 'large') return {width: knownIPad ? 314 : 270, height: 178, taskRows: 5, columns: 1};
+  if (family === 'medium') return {width: knownIPad ? 314 : 270, height: 70, taskRows: 2, columns: 1};
+  return {width: knownIPad ? 127 : 110, height: 105, taskRows: 0, columns: 1};
+}
+const GAP = 4;
+function dayEntries(d) { return [...d.events, ...d.deadlines]; }
+function minimumDayWidth(d) {
+  const entries = dayEntries(d);
+  if (!entries.length) return 34;
+  const longest = entries.reduce((n, e) => Math.max(n, [...e.title].length), 0);
+  return longest > 22 ? 110 : longest > 12 ? 94 : 80;
+}
+function planDays(days, budget) {
+  const cells = [];
+  let used = 0;
+  for (const d of days) {
+    const width = Math.min(minimumDayWidth(d), budget);
+    const cost = width + (cells.length ? GAP : 0);
+    if (used + cost > budget) break;
+    cells.push({ day: d, width }); used += cost;
+  }
+  const recipients = cells.filter(c => dayEntries(c.day).length);
+  const targets = recipients.length ? recipients : cells;
+  if (targets.length) {
+    const spare = Math.max(0, Math.floor(budget - used));
+    const each = Math.floor(spare / targets.length);
+    targets.forEach((c, i) => { c.width += each + (i < spare % targets.length ? 1 : 0); });
+  }
+  return cells;
+}
+function formatTaskLine(item) {
+  if (item.date) {
+    const parts = item.date.split('-');
+    return `${parts[2]}.${parts[1]}. · ${item.title}`;
+  }
+  return item.title;
+}
+function formatShoppingLine(item) {
+  // Put the title first so a long quantity cannot hide the article name.
+  return item.quantity && item.quantity.length <= 24 ? `${item.title} · ${item.quantity}` : item.title;
+}
+function addDayCell(parent, cell, p, metrics, isFirst) {
+  const d = cell.day, entries = dayEntries(d), occupied = entries.length > 0;
+  const col = parent.addStack();
+  col.layoutVertically();
+  col.size = new Size(cell.width, metrics.height);
+  col.backgroundColor = isFirst ? p.accentSoft : p.card2;
+  col.cornerRadius = 7;
+  const compact = metrics.height < 100;
+  col.setPadding(compact ? 4 : 6, occupied ? 5 : 3, compact ? 3 : 5, occupied ? 5 : 3);
+  col.spacing = compact ? 1 : 2;
+  const weekday = WEEKDAY.format(d.date).replace(/\.$/, '');
+  const dateLabel = `${d.date.getUTCDate()}.${d.date.getUTCMonth()+1}.`;
+  if (compact && occupied) {
+    txt(col, `${weekday} ${dateLabel}`, 10, isFirst ? p.accent : p.fg, true);
+  } else {
+    txt(col, weekday, 11, isFirst ? p.accent : p.muted, true);
+  }
+  if (compact && !occupied) {
+    txt(col, dateLabel, 11, isFirst ? p.accent : p.fg, true);
+  } else if (!compact) {
+    txt(col, `${d.date.getUTCDate()}.`, 20, isFirst ? p.accent : p.fg, true);
+    txt(col, `${d.date.getUTCMonth()+1}.`, 10, p.muted);
+  }
+  if (!occupied) { col.addSpacer(); return; }
+  const limit = metrics.height >= 150 ? 2 : 1;
+  // When both types occur, keep one appointment and one explicitly labelled
+  // task deadline visible on larger families. No event records are created.
+  const visible = limit === 2 && d.events.length && d.deadlines.length
+    ? [d.events[0], d.deadlines[0]] : entries.slice(0, limit);
+  for (const e of visible) {
+    const chip = col.addStack();
+    chip.layoutVertically();
+    chip.backgroundColor = e.deadline ? p.accentSoft : p.card;
+    chip.cornerRadius = 5;
+    chip.setPadding(compact ? 2 : 3, 4, compact ? 2 : 3, 4);
+    chip.spacing = 0;
+    txt(chip, e.time, 9, p.accent, true);
+    txt(chip, e.title, 11, p.fg, true, metrics.height >= 150 ? 2 : 1);
+  }
+  if (entries.length > visible.length) txt(col, `+${entries.length - visible.length} weitere`, 10, p.muted);
+  col.addSpacer();
+}
+// Compact flow layout: preserve API order, wrap only at the available width.
+const TASK_GAP = 5;
+const TASK_FONT = 12;
+const TASK_INSET = 12;
+const TASK_MARK = 12;
+function estimatedTaskTextWidth(text) {
+  let em = 0;
+  for (const ch of text) {
+    if (/\s/u.test(ch)) em += 0.34;
+    else if (/[ilI1.,:;!|']/u.test(ch)) em += 0.32;
+    else if (/[MW@%&]/u.test(ch)) em += 0.94;
+    else if (/[A-ZÄÖÜ0-9]/u.test(ch)) em += 0.71;
+    else if (/[a-zäöüß]/u.test(ch)) em += 0.58;
+    else em += 1.05;
+  }
+  return Math.ceil(em * TASK_FONT * 1.08);
+}
+function planTasks(items, budget, rowLimit, format = formatTaskLine) {
+  const rows = [];
+  let row = null, usedHeight = 0, shown = 0;
+  for (const item of items) {
+    let label = format(item);
+    if (format === formatShoppingLine && estimatedTaskTextWidth(label) + TASK_INSET + TASK_MARK > budget
+        && label !== item.title) label = item.title;
+    const ideal = Math.max(34, estimatedTaskTextWidth(label) + TASK_INSET + TASK_MARK);
+    const width = Math.min(budget, ideal);
+    // Use the last available line even if a long title must be shortened.
+    const lines = ideal > budget && rowLimit - usedHeight > 1 ? 2 : 1;
+    const cost = width + (row && row.items.length ? TASK_GAP : 0);
+    if (!row || row.used + cost > budget || lines !== row.lines) {
+      if (usedHeight + lines > rowLimit) break;
+      row = {items: [], used: 0, lines};
+      rows.push(row); usedHeight += lines;
+    }
+    row.used += width + (row.items.length ? TASK_GAP : 0);
+    row.items.push({label, width, lines}); shown++;
+  }
+  return {rows, shown};
+}
+function overflowText(hidden, truncated, compact = false) {
+  const suffix = compact ? '' : ' weitere';
+  return truncated ? `≥${hidden + 1}${suffix}` : hidden ? `+${hidden}${suffix}` : '';
+}
+const LIST_GAP = 8;
+function listPlans(data, width, rows) {
+  const shoppingPresent = data.shopping.length || data.shoppingTruncated;
+  const tasksPresent = data.tasks.length || data.tasksTruncated;
+  if (!shoppingPresent) return [{title:'Aufgaben', width, plan:planTasks(data.tasks,width,rows), items:data.tasks, truncated:data.tasksTruncated, mark:'•'}];
+  if (!tasksPresent) return [{title:'Einkäufe', width, plan:planTasks(data.shopping,width,rows,formatShoppingLine), items:data.shopping, truncated:data.shoppingTruncated, mark:'–'}];
+  // Two independently flowing regions. Select a bounded width split by the
+  // number of actually visible titles, retaining a useful minimum for both.
+  const available = width - LIST_GAP;
+  let best = null;
+  for (const fraction of [0.50, 0.40, 0.60, 0.33, 0.67]) {
+    const tw = Math.floor(available * fraction), sw = available - tw;
+    if (Math.min(tw, sw) < 118 && fraction !== 0.50) continue;
+    const t = planTasks(data.tasks, tw, rows);
+    const s = planTasks(data.shopping, sw, rows, formatShoppingLine);
+    const score = t.shown + s.shown;
+    if (!best || score > best.score) best = {score, tw, sw, t, s};
+  }
+  return [
+    {title:'Aufgaben', width:best.tw, plan:best.t, items:data.tasks, truncated:data.tasksTruncated, mark:'•'},
+    {title:'Einkäufe', width:best.sw, plan:best.s, items:data.shopping, truncated:data.shoppingTruncated, mark:'–'}
+  ];
+}
+function addList(parent, spec, p, compact, stamp = '') {
+  const box = parent.addStack();
+  box.layoutVertically(); box.size = new Size(spec.width, 0); box.spacing = 3;
+  const header = box.addStack(); header.layoutHorizontally(); header.centerAlignContent();
+  txt(header, spec.title, compact ? 11 : 13, p.fg, true);
+  const more = overflowText(spec.items.length - spec.plan.shown, spec.truncated, spec.width < 180);
+  if (more) {
+    header.addSpacer(4);
+    txt(header, more, 10, p.muted);
+  }
+  header.addSpacer();
+  if (stamp) txt(header, stamp, 10, p.muted);
+  if (!spec.items.length && !spec.truncated) {
+    txt(box, 'Keine offenen Aufgaben.', 12, p.muted);
+  }
+  for (const packed of spec.plan.rows) {
+    const row = box.addStack(); row.layoutHorizontally(); row.topAlignContent(); row.spacing = TASK_GAP;
+    for (const item of packed.items) {
+      const chip = row.addStack(); chip.layoutHorizontally(); chip.centerAlignContent();
+      chip.size = new Size(item.width, 0);
+      chip.setPadding(2, 6, 2, 6); chip.spacing = 4;
+      chip.backgroundColor = spec.mark === '–' ? p.card2 : p.card; chip.cornerRadius = 6;
+      txt(chip, spec.mark, TASK_FONT, p.accent, true);
+      txt(chip, item.label, TASK_FONT, p.fg, false, item.lines);
+    }
+    row.addSpacer();
+  }
+}
+function addLists(parent, data, p, metrics, family) {
+  const compact = family === 'medium';
+  const both = (data.tasks.length || data.tasksTruncated) && (data.shopping.length || data.shoppingTruncated);
+  const onlyShopping = !(data.tasks.length || data.tasksTruncated) && (data.shopping.length || data.shoppingTruncated);
+  const rows = compact && (both || onlyShopping) ? 1 : Math.min(metrics.taskRows, 4);
+  const specs = listPlans(data, metrics.width, rows);
+  const stamp = `${STAMP.format(new Date())}${data.incomplete ? ' · unvollständig' : ''}`;
+  const box = parent.addStack(); box.layoutHorizontally(); box.topAlignContent(); box.spacing = LIST_GAP;
+  for (const spec of specs) addList(box, spec, p, compact, both || onlyShopping ? '' : stamp);
+  if (both || onlyShopping) txt(parent, `${onlyShopping ? 'Keine offenen Aufgaben · ' : ''}${stamp}`, 10, p.muted);
+}
+function makeWidget(c, data, message, family) {
+  const w = new ListWidget();
+  const p = palette();
+  w.backgroundColor = p.bg;
+  w.setPadding(8, 12, 8, 12);
+  w.spacing = 4;
+  w.refreshAfterDate = new Date(Date.now() + 30 * 60000);
+  if (c) w.url = c.home;
+  if (!data) {
+    w.addSpacer(); txt(w, message || 'Bitte in Scriptable verbinden.', 13, p.muted, false, 4); w.addSpacer();
+    return w;
+  }
+  const metrics = widgetMetrics(family, Device.screenSize());
+  const smallShopping = !metrics.taskRows && (data.shopping.length || data.shoppingTruncated);
+  if (smallShopping) metrics.height = 70;
+  const row = w.addStack(); row.layoutHorizontally(); row.topAlignContent(); row.spacing = GAP;
+  const cells = planDays(data.days, metrics.width);
+  cells.forEach((cell, i) => addDayCell(row, cell, p, metrics, i === 0));
+  if (metrics.taskRows) {
+    w.addSpacer(); addLists(w, data, p, metrics, family);
+  } else {
+    w.addSpacer();
+    if (smallShopping) {
+      const more = overflowText(Math.max(0, data.shopping.length - 1), data.shoppingTruncated, true);
+      txt(w, `Einkäufe${more ? ' · ' + more : ''}`, 10, p.accent, true);
+      if (data.shopping.length) txt(w, data.shopping[0].title, 11, p.fg, false, 1);
+    }
+    txt(w, `${STAMP.format(new Date())}${data.incomplete ? ' · unvollständig' : ''}`, 9, p.muted);
+  }
+  return w;
+}
+async function main() {
+  let c = null, data = null, message = null;
+  try {
+    c = loadConfig();
+    if (config.runsInApp && !config.runsInWidget) {
+      if (c) {
+        const a = new Alert();
+        a.title = 'Familienkalender';
+        a.addAction('Vorschau');
+        a.addAction('Gerätezugang ändern');
+        a.addDestructiveAction('Lokal entfernen');
+        a.addCancelAction('Abbrechen');
+        const choice = await a.presentAlert();
+        if (choice < 0) return;
+        if (choice === 2) { clearConfig(); c = null; return; }
+        if (choice === 1) {
+          const x = await setup(); if (!x) return; c = x.c; data = x.snapshot;
+        }
+      } else {
+        const x = await setup(); if (!x) return; c = x.c; data = x.snapshot;
+      }
+    }
+    if (config.runsInAccessoryWidget) message = 'Nur Startbildschirm-Widget verwenden.';
+    else if (c && !data) data = await fetchSnapshot(c);
+  } catch (e) {
+    message = typeof e.message === 'string' && /^(Bitte die|Ungültig|Unbekannter|Kalender|Keine |Gerätezugang)/.test(e.message) ? e.message : 'Einrichtung oder Abruf fehlgeschlagen.';
+    data = null;
+  }
+  const w = makeWidget(c, data, message, config.widgetFamily || 'extraLarge');
+  if (config.runsInWidget) Script.setWidget(w); else if (config.runsInApp) await w.presentExtraLarge();
+}
+await main();
+Script.complete();
