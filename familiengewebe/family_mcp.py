@@ -259,6 +259,16 @@ class FamilyClient:
         if (not isinstance(section, dict) or not isinstance(section.get("items"), list)
                 or type(section.get("truncated")) is not bool):
             raise FamilyError("Inkompatible Kalenderübersicht.")
+        if "task_deadlines" in result:
+            deadlines = result["task_deadlines"]
+            if (not self.full_access or not isinstance(deadlines, dict)
+                    or not isinstance(deadlines.get("items"), list)
+                    or type(deadlines.get("truncated")) is not bool):
+                raise FamilyError("Inkompatible Aufgabenfristen.")
+            for row in deadlines["items"]:
+                self._list_readback({"kind": "task", "item": row}, "task",
+                                    visibility="shared" if scope == "shared" else None,
+                                    done=False)
         return result
 
     @staticmethod
@@ -542,6 +552,8 @@ def make_server(client):
                            scope: Literal["visible", "shared"] = "visible",
                            operation_id: str | None = None) -> dict:
             """Gemeinsame und eigene private Termine lesen; scope=shared nur gemeinsame.
+            Persönliche Vollassistenz liefert zusätzlich task_deadlines (offene Aufgabenfristen).
+            Aufgaben mit liste_bearbeiten ändern, nicht als Termin.
             search: Zeitraum und optionale Titelsuche q. get: item_id oder eindeutiges q.
             Mehrere Definitionen oder unvollständige Suche liefern eine Auswahl.
             operation: eigene Operations-ID nach unklarem Schreiben lesen; committed

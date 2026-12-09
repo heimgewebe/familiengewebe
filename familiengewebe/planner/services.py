@@ -30,6 +30,13 @@ def visible(model, member, *, shared_only=False):
     return rows.filter(allowed)
 
 
+def task_deadlines(member, start, end, *, shared_only=False, query=""):
+    """Open due dates, projected from the existing task; never create events."""
+    return visible(Task, member, shared_only=shared_only).filter(
+        done=False, due__gte=start, due__lt=end, title__icontains=query
+    ).order_by("due", "created_at", "id")
+
+
 def calendar(member, start, end, *, shared_only=False, invalid_events=None):
     # Local dates in foreign zones may differ from the display date by two days.
     candidates = visible(Event, member, shared_only=shared_only).filter(

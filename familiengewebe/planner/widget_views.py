@@ -203,7 +203,8 @@ def calendar_assistant(request):
             if set(request.GET) - {"from", "days", "scope", "q"}:
                 raise InvalidOperation
             return shared_snapshot(request, member, own_private_events=projection == "visible",
-                                   calendar_only=True, query=_text(request.GET.get("q", ""), 200))
+                                   calendar_only=True, query=_text(request.GET.get("q", ""), 200),
+                                   include_task_deadlines=full)
         if request.headers.get("Origin") or request.COOKIES or request.GET:
             raise InvalidOperation
         with transaction.atomic():

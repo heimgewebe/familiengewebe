@@ -80,6 +80,8 @@ small {font-size:.8rem}
 .event-title {font-weight:650;color:var(--ink);text-decoration:none;display:block}
 .event-time,.privacy-label,.overlap {display:block;font-size:.76rem}
 .private-event {background:var(--private-bg);border-color:var(--private)}
+.task-deadline {border-inline-start-style:dashed}
+.task-deadline .event-time {font-weight:600}
 .privacy-label {color:var(--private)}
 .overlap {color:var(--danger);font-weight:700}
 .free-day {font-size:.86rem;margin:.35rem 0}

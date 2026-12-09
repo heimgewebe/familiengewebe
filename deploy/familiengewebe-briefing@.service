@@ -1,0 +1,13 @@
+[Unit]
+Description=Familiengewebe personal %i briefing
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+UMask=0077
+LoadCredential=member-id:/etc/familiengewebe/briefing-member
+LoadCredential=ntfy-topic:/etc/familiengewebe/briefing-ntfy-topic
+ExecStart=/usr/bin/python3 /opt/familiengewebe/deploy/family-briefing.py %i
+TimeoutStartSec=90

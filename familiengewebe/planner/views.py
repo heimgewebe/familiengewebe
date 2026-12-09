@@ -8,7 +8,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 from .models import Membership, Event, Task, ShoppingItem
 from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm
-from .services import membership, visible, calendar, create_entry, completion, update_event, update_item, remove_item, OperationConflict
+from .services import membership, visible, calendar, task_deadlines, create_entry, completion, update_event, update_item, remove_item, OperationConflict
 from .calendar_core import expand
 from .ical_export import serialize_calendar
 from .pwa_views import offline_binding
@@ -77,8 +77,14 @@ def _forms(start):
 def _context(member, start, end, forms=None, mode="week", section="", create=""):
     invalid = []
     events = calendar(member, start, end, invalid_events=invalid)[:201] if section in ("", "today", "calendar") else []
-    days = [(start + timedelta(days=i), [e for e in events[:200]
-             if e.start <= start + timedelta(days=i) < e.end]) for i in range((end-start).days)]
+    deadlines = (list(task_deadlines(member, start, end)[:201])
+                 if section in ("", "today", "calendar") else [])
+    by_due = {}
+    for task in deadlines[:200]:
+        by_due.setdefault(task.due, []).append(task)
+    days = [(day, [e for e in events[:200] if e.start <= day < e.end],
+             by_due.get(day, []))
+            for day in (start + timedelta(days=i) for i in range((end-start).days))]
     # Only visible timed intervals; overlaps are hints, not person conflicts.
     timed = [e for e in events[:200] if not e.all_day]
     overlaps = set()
@@ -102,7 +108,7 @@ def _context(member, start, end, forms=None, mode="week", section="", create="")
             "open_shopping": [row for row in shopping[:200] if not row.done],
             "done_shopping": [row for row in shopping[:200] if row.done],
             "tasks": tasks[:200], "shopping": shopping[:200],
-            "truncated": max(len(events), len(tasks), len(shopping)) > 200,
+            "truncated": max(len(events), len(deadlines), len(tasks), len(shopping)) > 200,
             "invalid_event_count": len(invalid),
             "repairable_events": [e for e in invalid if e.owner_id == member.pk],
             "forms": forms or _forms(calendar_focus if section == "calendar" else today if start <= today < end else start)}
@@ -112,12 +118,22 @@ def _context(member, start, end, forms=None, mode="week", section="", create="")
 @require_GET
 def home(request):
     memberships = Membership.objects.filter(user=request.user, active=True).select_related("household")
+    raw = request.GET.get("briefing_date")
+    query = "section=today"
+    if raw is not None:
+        try:
+            day = date.fromisoformat(raw)
+            if day.isoformat() != raw:
+                raise ValueError
+        except ValueError:
+            return HttpResponse("Ungültiges Briefing-Datum", status=400)
+        query = _navigation(day, "day", "calendar")
     # Only the unambiguous single-household case skips the chooser.
     if request.GET.get("choose") != "1":
         first = list(memberships[:2])
         if len(first) == 1:
-            return redirect(reverse("dashboard", args=[first[0].household_id]) + "?section=today")
-    return render(request, "planner/home.html", {"memberships": memberships})
+            return redirect(reverse("dashboard", args=[first[0].household_id]) + "?" + query)
+    return render(request, "planner/home.html", {"memberships": memberships, "household_query": query})
 
 
 @login_required
@@ -255,7 +271,7 @@ def snapshot(request, household_id):
     return response
 
 
-def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks=False, own_private_events=False, calendar_only=False, query=""):
+def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks=False, own_private_events=False, calendar_only=False, query="", include_task_deadlines=False):
     """Shared projection with separately authorized, opt-in personal categories."""
     try:
         start, end = _window(request, snapshot=True)
@@ -272,7 +288,18 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
     projected["invalid_count"] = len(invalid)
     projected["truncated"] = projected["truncated"] or bool(invalid)
     if calendar_only:
-        return JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin", "events": projected})
+        result = {"schema_version": 1, "from": start, "to_exclusive": end,
+                  "display_zone": "Europe/Berlin", "events": projected}
+        if include_task_deadlines:
+            rows = list(task_deadlines(member, start, end,
+                        shared_only=not own_private_events, query=query)[:51])
+            result["task_deadlines"] = {
+                "items": [{"id": str(row.pk), "title": row.title, "due": row.due,
+                           "visibility": row.visibility, "owned": row.owner_id == member.pk,
+                           "done": row.done, "revision": row.revision} for row in rows[:50]],
+                "truncated": len(rows) > 50,
+            }
+        return JsonResponse(result)
     response = JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin",
         "events": projected,
         "tasks": _project(visible(Task, member, shared_only=not own_private_tasks).filter(done=False), ("id", "title", "due", "revision")),

@@ -16,20 +16,20 @@
 {% if invalid_event_count %}<section class="notice" role="alert"><p>{{ invalid_event_count }} ungültige Termine werden nicht angezeigt. Kalenderansicht unvollständig.</p>{% for event in repairable_events %}<p><a href="{% url 'event_detail' household.id event.pk %}?{{ nav_query }}">{{ event.title }} korrigieren oder entfernen</a></p>{% endfor %}</section>{% endif %}
 {% if mode == "week" %}
 <nav class="week-strip" aria-label="Tage der Woche">
-{% for day, entries in days %}<a href="?section=calendar&amp;view=day&amp;from={{ day|date:'Y-m-d' }}" {% if day == today %}aria-current="date"{% endif %}><small>{{ day|date:"D" }}</small><strong>{{ day|date:"j" }}</strong><span class="day-dot {% if entries %}has-events{% endif %}" aria-hidden="true"></span></a>{% endfor %}
+{% for day, entries, deadlines in days %}<a href="?section=calendar&amp;view=day&amp;from={{ day|date:'Y-m-d' }}" {% if day == today %}aria-current="date"{% endif %}><small>{{ day|date:"D" }}</small><strong>{{ day|date:"j" }}</strong><span class="day-dot {% if entries or deadlines %}has-events{% endif %}" aria-hidden="true"></span></a>{% endfor %}
 </nav>
 {% endif %}
 {% if mode == "month" %}<div class="month-weekdays" aria-hidden="true"><span>Mo</span><span>Di</span><span>Mi</span><span>Do</span><span>Fr</span><span>Sa</span><span>So</span></div>{% endif %}
-{% if section == "today" %}<div class="section-heading today-calendar-heading"><h2>Termine</h2><a class="quiet-link" href="?section=calendar">Zur Wochenübersicht →</a></div>{% endif %}
+{% if section == "today" %}<div class="section-heading today-calendar-heading"><h2>Termine und Fristen</h2><a class="quiet-link" href="?section=calendar">Zur Wochenübersicht →</a></div>{% endif %}
 <section class="week calendar-{{ mode }}" aria-label="Kalender">
 {% for padding in month_padding %}<div class="calendar-padding" aria-hidden="true"></div>{% endfor %}
-{% for day, entries in days %}
-<article class="day {% if day == today %}is-today{% endif %} {% if not entries %}empty-day{% endif %}">
+{% for day, entries, deadlines in days %}
+<article class="day {% if day == today %}is-today{% endif %} {% if not entries and not deadlines %}empty-day{% endif %}">
   {% if section != "today" %}<div class="day-header">
     <h2><a href="?section=calendar&amp;view=day&amp;from={{ day|date:'Y-m-d' }}" {% if day == today %}aria-current="date"{% endif %}><span class="day-name">{{ day|date:"D" }}</span> <span class="day-number">{{ day|date:"j" }}</span><span class="day-month">. {{ day|date:"M" }}</span></a></h2>
     <a class="day-add" href="?section=calendar&amp;view=day&amp;from={{ day|date:'Y-m-d' }}&amp;create=event#new-event" aria-label="Termin am {{ day|date:'j. F' }} hinzufügen">+</a>
   </div>{% endif %}
-  <span class="month-count" aria-label="{{ entries|length }} Termine">{% if entries %}{{ entries|length }}<span aria-hidden="true"> ·</span>{% endif %}</span>
+  <span class="month-count" aria-label="{{ entries|length }} Termine, {{ deadlines|length }} Aufgabenfristen">{% if entries %}{{ entries|length }} T{% endif %}{% if entries and deadlines %} · {% endif %}{% if deadlines %}{{ deadlines|length }} F{% endif %}</span>
   <div class="day-entries">
   {% for event in entries %}
   <div class="event {% if event.visibility == 'private' %}private-event{% endif %}">
@@ -38,7 +38,15 @@
     {% if event.visibility == "private" %}<small class="privacy-label">Privat</small>{% endif %}
     {% if event.id in overlaps %}<small class="overlap">Zeitüberschneidung</small>{% endif %}
   </div>
-  {% empty %}<p class="muted free-day">Keine Termine</p>{% endfor %}
+  {% endfor %}
+  {% for task in deadlines %}
+  <div class="event task-deadline{% if task.visibility == 'private' %} private-event{% endif %}">
+    <small class="event-time">Fällig{% if task.due < today %} · überfällig{% endif %}</small>
+    {% if task.owner_id == member_id %}<a class="event-title" href="{% url 'item_detail' household.id 'task' task.id %}?{{ nav_query }}">{{ task.title }}</a>{% else %}<span class="event-title">{{ task.title }}</span>{% endif %}
+    <small class="privacy-label">Aufgabe{% if task.visibility == "private" %} · Privat{% endif %}</small>
+  </div>
+  {% endfor %}
+  {% if not entries and not deadlines %}<p class="muted free-day">Keine Termine oder Aufgabenfristen</p>{% endif %}
   </div>
 </article>
 {% endfor %}
