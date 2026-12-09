@@ -107,3 +107,40 @@ werden für den Simulator-Build erzeugt oder im Repo gespeichert. Eine
 erfolgreiche Kompilierung beweist noch keine Geräteinstallation, Keychain-
 Freigabe auf Hardware oder Widget-Aktualisierung im echten Launcher.
 PWA-Verknüpfungen ersetzen keine nativen Widgets.
+
+## Scriptable (iPadOS)
+
+Maßgebliche Quelle: [mobile/scriptable/familienkalender.js](../mobile/scriptable/familienkalender.js).
+Version 6 erweitert den bisherigen Familienkalender um offene gemeinsame
+Einkäufe (Titel, bei ausreichend Platz Menge) und Aufgabenfristen als
+gekennzeichnete Tageschips. Aufgaben bleiben Aufgaben, der Serververtrag und
+die beiden Widget-Scopes bleiben unverändert. Persönliche Widget-Zugänge
+zeigen weiterhin ausschließlich eigene private Aufgaben zusätzlich.
+Leere Einkaufslisten erhalten keine eigene Spalte. Bei Platzmangel wird
+die Anzahl weiterer Einträge angegeben; ≥ kennzeichnet eine Untergrenze
+bei serverseitiger Begrenzung auf 50 Einträge. Kleine Widgets priorisieren
+Kalender und einen Einkaufstitel, extragroße Widgets beide Listen.
+
+### Bestehendes Widget aktualisieren
+
+1. Den Inhalt der maßgeblichen JS-Datei aus dem integrierten Repository-Stand
+   übernehmen. Keine Zugangsdaten in den Quelltext einfügen.
+2. In Scriptable das bereits installierte Skript **familienkalender**
+   öffnen, seinen gesamten Inhalt ersetzen und speichern. Nicht umbenennen,
+   kein zweites Skript anlegen. Bei regulär freigegebenem Scriptable-Ordner
+   kann dieselbe Datei alternativ nach Hash-Prüfung dort ersetzt werden.
+3. Das Skript ausführen und **Vorschau** wählen. Bestehende Gerätezugänge
+   werden aus denselben Keychain-Schlüsseln geladen; nicht erneut verbinden
+   und nicht „Lokal entfernen“ wählen.
+4. Zum bestehenden Startbildschirm-Widget zurückkehren: Einkaufstitel,
+   Kalender, Fälligkeiten und Aufgaben prüfen; Antippen muss die normale
+   Familiengewebe-Web-App öffnen. Scriptable fordert Aktualisierung nach
+   30 Minuten an, iPadOS entscheidet über den tatsächlichen Zeitpunkt.
+
+Falls der Scriptable-Ordner nicht regulär von iPadOS freigegeben ist, bleibt
+Schritt 2 manuell. Keine App-Sandbox umgehen, keine Zugangsdaten exportieren.
+Die Vorschau und der tatsächliche Startbildschirm sind die visuelle Abnahme;
+synthetische Tests ersetzen sie nicht.
+
+Lokale Regressionstests: `node --test tests/scriptable_widget.test.mjs`.
+Keine Zusatzabhängigkeit und keine Änderung am Server notwendig.
