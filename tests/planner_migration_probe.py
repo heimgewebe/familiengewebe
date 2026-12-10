@@ -31,9 +31,12 @@ def main():
         series = apps.get_model("planner", "Event").objects.create(
             owner_id=member.pk, title="Existing monthly marker", start=date(2027, 1, 31),
             end=date(2027, 2, 1), frequency="monthly", repeat_count=3, revision=5)
+        Task = apps.get_model("planner", "Task")
+        task = Task.objects.create(owner_id=member.pk, title="Existing completed task",
+                                   due=date(2027, 1, 4), done=True, revision=9, visibility="private")
         executor = MigrationExecutor(connection)
         executor.migrate(executor.loader.graph.leaf_nodes())
-        from familiengewebe.planner.models import Event
+        from familiengewebe.planner.models import Event, Task
         from familiengewebe.planner.calendar_core import expand
         row = Event.objects.get(pk=event.pk)
         assert row.owner_id == member.pk and row.visibility == "private" and row.revision == 7
@@ -46,6 +49,20 @@ def main():
         recurring = Event.objects.get(pk=series.pk)
         assert recurring.series_end == date(2027, 6, 1) and recurring.revision == 5
         assert len(list(expand(recurring))) == 3
+        row = Task.objects.get(pk=task.pk)
+        assert row.done and row.revision == 9 and row.visibility == "private"
+        assert row.frequency == "none" and row.completed_at is None and row.next_task_id is None
+        assert row.owner_id == member.pk and row.due == date(2027, 1, 4)
+        from django.db.migrations.exceptions import IrreversibleError
+        row.frequency = "weekly"
+        row.save(update_fields=["frequency"])
+        try:
+            MigrationExecutor(connection).migrate([("planner", "0012_occurrence_overrides")])
+        except IrreversibleError:
+            pass
+        else:
+            raise AssertionError("Lossy downgrade of task recurrence accepted")
+        print("PASS existing task preserved; lossy recurrence rollback refused")
         connection.close()
         print("PASS existing all-day entry, ownership, visibility, revision and interval survive migration")
 

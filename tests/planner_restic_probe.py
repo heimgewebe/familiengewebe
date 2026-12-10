@@ -30,10 +30,13 @@ source_schema = os.environ["FAMILY_PROBE_SOURCE_SCHEMA"]
 applied = set(MigrationRecorder.Migration.objects.filter(app="planner").values_list("name", flat=True))
 if source_schema == "0008_assistant_scope":
     assert source_schema in applied and "0009_personal_assistant_scope" not in applied
-    HistoricalEvent = MigrationExecutor(connection).loader.project_state(
-        [("planner", source_schema)]).apps.get_model("planner", "Event")
+    historical_apps = MigrationExecutor(connection).loader.project_state(
+        [("planner", source_schema)]).apps
+    HistoricalEvent = historical_apps.get_model("planner", "Event")
+    SeedTask = historical_apps.get_model("planner", "Task")
 else:
     assert all(name in applied for app, name in MigrationExecutor(connection).loader.graph.leaf_nodes("planner"))
+    SeedTask = Task
 password = secrets.token_urlsafe(24)
 u = get_user_model().objects.create_user(username='synthetic-recovery', password=password)
 h = Household.objects.create(name='Synthetic recovery household')
@@ -51,12 +54,25 @@ def seed_event(owner, title, visibility, revision=1):
         Event.objects.create(**values)
 for title, visibility in [('shared fixture', 'shared'), ('private fixture', 'private')]:
     seed_event(m, title, visibility)
-    Task.objects.create(owner=m, title=title, visibility=visibility)
+    if source_schema == "current" and title == "private fixture":
+        from datetime import date
+        from unittest.mock import patch
+        from familiengewebe.planner.services import completion, update_item
+        recurring = Task.objects.create(owner=m, title=title, visibility=visibility,
+                                        due=date(2027, 1, 2), frequency="weekly")
+        with patch("familiengewebe.planner.services.timezone.localdate", return_value=date(2027, 1, 2)):
+            assert completion(m, Task, recurring.pk, recurring.revision, True)
+        recurring.refresh_from_db()
+        assert update_item(m, Task, recurring.pk, recurring.revision,
+                           {"title": "completed private fixture", "visibility": recurring.visibility,
+                            "due": recurring.due, "frequency": recurring.frequency})
+    else:
+        SeedTask.objects.create(owner_id=m.pk, title=title, visibility=visibility)
     ShoppingItem.objects.create(owner=m, title=title, visibility=visibility)
 other = get_user_model().objects.create_user(username="synthetic-other")
 other_member = Membership.objects.create(user=other, household=h)
 seed_event(other_member, "foreign fixture", "private", revision=7)
-Task.objects.create(owner=other_member, title="foreign fixture", visibility="private", revision=7)
+SeedTask.objects.create(owner_id=other_member.pk, title="foreign fixture", visibility="private", revision=7)
 ShoppingItem.objects.create(owner=other_member, title="foreign fixture", visibility="private", revision=7)
 client = Client()
 assert client.login(username=u.username, password=password)
@@ -98,28 +114,55 @@ if f["source_schema"] == "current":
     occurrences = list(expand(private_series))
     assert [(o.occurrence_date, o.start.isoformat()) for o in occurrences] == [
         ("2027-01-02", "2027-01-02"), ("2027-01-03", "2027-02-01")]
-    # Refuse a schema rollback that would silently discard the exceptions.
+    # The current schema contains real completion history: its own rollback
+    # guard must stop the downgrade before any fields disappear.
     from django.db import connection
     from django.db.migrations.executor import MigrationExecutor
     from django.db.migrations.exceptions import IrreversibleError
     try:
-        MigrationExecutor(connection).migrate([("planner", "0011_personal_full_scope")])
+        MigrationExecutor(connection).migrate([("planner", "0012_occurrence_overrides")])
+    except IrreversibleError as error:
+        assert "Erledigungshistorie" in str(error)
+    else:
+        raise AssertionError("Downgrade discarded task history")
+    # Keep the older guard regression: the restored data also contains an
+    # occurrence override. Evaluate the original guard on its historical model.
+    from importlib import import_module
+    from types import SimpleNamespace
+    old_apps = MigrationExecutor(connection).loader.project_state(
+        [("planner", "0012_occurrence_overrides")]).apps
+    try:
+        import_module("familiengewebe.planner.migrations.0012_occurrence_overrides").protect_overrides(
+            old_apps, SimpleNamespace(connection=connection))
     except IrreversibleError:
         pass
     else:
-        raise AssertionError("Downgrade discarded occurrence overrides")
+        raise AssertionError("Occurrence override guard accepted loss")
     private_series.refresh_from_db()
     assert private_series.occurrence_overrides["2027-01-03"]["start"] == "2027-02-01"
-    print("PASS downgrade refuses loss of occurrence overrides")
+    print("PASS downgrade refuses loss of task history; occurrence override guard retained")
 else:
     assert private_series.occurrence_overrides == {} and private_series.series_start is None
 
 for model in (Event, Task, ShoppingItem):
-    assert set(model.objects.values_list('title','visibility')) == {
-        ('shared fixture','shared'), ('private fixture','private'), ('foreign fixture','private')}
-    assert model.objects.filter(owner=m).count() == 2
+    expected = {('shared fixture','shared'), ('private fixture','private'), ('foreign fixture','private')}
+    if model is Task and f["source_schema"] == "current":
+        expected.add(("completed private fixture", "private"))
+    assert set(model.objects.values_list('title','visibility')) == expected
+    assert model.objects.filter(owner=m).count() == len(expected) - 1
     foreign = model.objects.get(title="foreign fixture")
     assert foreign.owner_id != m.pk and foreign.owner.household_id == h.pk and foreign.revision == 7
+if f["source_schema"] == "current":
+    history = Task.objects.get(owner=m, title="completed private fixture")
+    successor = Task.objects.get(owner=m, title="private fixture")
+    assert history.done and history.completed_at and history.frequency == "weekly"
+    assert history.next_task_id == successor.pk and history.due.isoformat() == "2027-01-02"
+    assert not successor.done and successor.completed_at is None and successor.frequency == "weekly"
+    assert successor.due.isoformat() == "2027-01-09" and successor.visibility == "private"
+    print("PASS restored recurring task and actual completion history")
+else:
+    assert not Task.objects.exclude(frequency="none").exists()
+    assert not Task.objects.filter(completed_at__isnull=False).exists()
 path = reverse('snapshot', args=[h.pk])
 query = {'from':'2027-01-02','days':'7'}
 old = Client()
@@ -159,7 +202,10 @@ assert {x["title"] for x in events.json()["events"]["items"]} == {"shared fixtur
 for kind, model in (("task", Task), ("shopping", ShoppingItem)):
     rows = get("calendar_assistant", full, {"kind": kind})
     assert rows.status_code == 200 and rows["Cache-Control"] == "no-store"
-    assert {x["title"] for x in rows.json()["items"]} == {"shared fixture", "private fixture"}
+    expected_titles = {"shared fixture", "private fixture"}
+    if model is Task and f["source_schema"] == "current":
+        expected_titles.add("completed private fixture")
+    assert {x["title"] for x in rows.json()["items"]} == expected_titles
     private = str(model.objects.get(title="private fixture").pk)
     foreign = str(model.objects.get(title="foreign fixture").pk)
     assert get("calendar_assistant", full, {"kind": kind, "item_id": foreign}).status_code == 404

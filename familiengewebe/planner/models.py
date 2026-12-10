@@ -112,8 +112,36 @@ class Event(Owned):
 class Task(Owned):
     due = models.DateField(null=True, blank=True)
     done = models.BooleanField(default=False)
+    frequency = models.CharField(max_length=7, choices=[
+        ("none", "Keine"), ("daily", "Täglich"), ("weekly", "Wöchentlich"),
+        ("monthly", "Monatlich"), ("yearly", "Jährlich")], default="none")
+    completed_at = models.DateTimeField(null=True, blank=True, editable=False)
+    # Historical reference, not a cascading relationship. A deleted successor
+    # stops the routine; an older completion must not silently restart it.
+    next_task_id = models.UUIDField(null=True, blank=True, editable=False, unique=True)
+
+    def clean(self):
+        if self.frequency != "none":
+            if self.due is None:
+                raise ValidationError({"due": "Eine wiederkehrende Aufgabe braucht eine Frist."})
+            from .calendar_core import next_task_due
+            try:
+                next_task_due(self.due, self.frequency, self.due)
+            except (ValueError, OverflowError) as error:
+                raise ValidationError({"due": str(error)}) from None
 
     class Meta(Owned.Meta):
+        constraints = Owned.Meta.constraints + [
+            models.CheckConstraint(
+                condition=Q(frequency="none") | Q(frequency__in=["daily", "weekly", "monthly", "yearly"], due__isnull=False),
+                name="task_valid_frequency"),
+            models.CheckConstraint(
+                condition=Q(next_task_id__isnull=True) | (Q(done=True) & ~Q(frequency="none")),
+                name="task_valid_successor"),
+            models.CheckConstraint(
+                condition=Q(completed_at__isnull=True) | Q(done=True),
+                name="task_valid_completion_time"),
+        ]
         ordering = ["done", "due", "created_at", "id"]
 
 

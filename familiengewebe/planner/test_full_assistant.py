@@ -380,6 +380,38 @@ class FullListTests(PersonalAssistantTests):
         revoke_device(self.a, self.full[0])
         self.assertEqual(self.read_list("task").status_code, 401)
 
+    def test_recurring_task_api_and_replay(self):
+        from .models import Task
+        from unittest.mock import patch
+        raw = {"kind": "task", "action": "create", "operation_id": str(uuid4()),
+               "visibility": "private", "fields": {"title": "Synthetic recurring",
+               "due": "2027-01-31", "frequency": "monthly"}}
+        result = self.post(raw, self.path, self.full)
+        self.assertEqual(result.status_code, 200, result.content)
+        row = result.json()["item"]
+        self.assertEqual(row["frequency"], "monthly")
+        self.assertIsNone(row["completed_at"])
+        update = self.write_list("task", "update", item_id=row["id"], fields={"title": "Recurring renamed"})
+        self.assertEqual(update.status_code, 200, update.content)
+        self.assertEqual(update.json()["item"]["frequency"], "monthly")
+        finish = {"kind": "task", "action": "completion", "operation_id": str(uuid4()),
+                  "item_id": row["id"], "revision": 2, "done": True}
+        with patch("familiengewebe.planner.services.timezone.localdate", return_value=date(2027, 2, 1)):
+            completed = self.post(finish, self.path, self.full)
+            self.assertEqual(completed.status_code, 200, completed.content)
+            self.assertTrue(completed.json()["item"]["done"])
+            self.assertIsNotNone(completed.json()["item"]["completed_at"])
+            self.assertTrue(self.post(finish, self.path, self.full).json()["replayed"])
+        successor = self.read_list("task", status="open").json()["items"][0]
+        self.assertEqual((successor["due"], successor["frequency"], successor["visibility"]),
+                         ("2027-03-31", "monthly", "private"))
+        self.assertEqual(self.read_list("task", self.other_full).json()["items"], [])
+        self.assertEqual(Task.objects.count(), 2)
+        undo = self.write_list("task", "completion", item_id=row["id"], done=False, revision=3)
+        self.assertEqual(undo.status_code, 200, undo.content)
+        self.assertFalse(undo.json()["item"]["done"])
+        self.assertEqual(Task.objects.count(), 1)
+
     def test_full_list_lifecycle_and_receipts(self):
         from .models import Task, ShoppingItem
         for kind, model, field, initial, changed in (

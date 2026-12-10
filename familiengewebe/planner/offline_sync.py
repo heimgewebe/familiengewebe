@@ -20,7 +20,7 @@ MODELS = {"event": Event, "task": Task, "shopping": ShoppingItem}
 FORMS = {"event": EventForm, "task": TaskForm, "shopping": ShoppingForm}
 CREATE_FIELDS = {
     "event": {"title", "start", "end", "start_time", "end_time", "zone", "frequency", "repeat_count"},
-    "task": {"title", "due"},
+    "task": {"title", "due", "frequency"},
     "shopping": {"title", "quantity"},
 }
 MAX_BODY = 8192
@@ -163,7 +163,9 @@ def offline_sync(request, household_id):
         with transaction.atomic():
             # Serialize replay for one membership and recheck revocation
             # within the same transaction as the mutation/receipt.
-            member = Membership.objects.select_for_update().get(
+            # NO KEY UPDATE still serializes membership changes, but permits the
+            # FK key-share lock of another member's recurring-task successor.
+            member = Membership.objects.select_for_update(no_key=True).get(
                 user=request.user, household_id=household_id, active=True)
             if not request.user.is_active:
                 raise Http404

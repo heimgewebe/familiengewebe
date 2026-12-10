@@ -98,9 +98,22 @@ class EventForm(EntryForm):
 
 
 class TaskForm(EntryForm):
+    frequency = forms.ChoiceField(required=False, choices=Task._meta.get_field("frequency").choices,
+                                  label="Wiederholung")
+
+    def clean(self):
+        data = super().clean()
+        frequency = data.get("frequency") or (
+            self.instance.frequency if not self.instance._state.adding else "none")
+        data["frequency"] = frequency
+        if self.instance.done and (frequency != self.instance.frequency
+                or (frequency != "none" and data.get("due") != self.instance.due)):
+            self.add_error("frequency", "Wiederholung und Frist erledigter Serienaufgaben nicht ändern.")
+        return data
+
     class Meta:
         model = Task
-        fields = ["title", "visibility", "due"]
+        fields = ["title", "visibility", "due", "frequency"]
         labels = {"title": "Aufgabe", "visibility": "Sichtbarkeit", "due": "Frist"}
         widgets = {"due": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
                    "title": forms.TextInput(attrs={"placeholder": "Aufgabe hinzufügen …"})}

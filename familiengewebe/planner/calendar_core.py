@@ -47,6 +47,25 @@ def occurrence_days(start, frequency, count):
     return [d.date() for d in rrule(FREQUENCIES[frequency], dtstart=datetime.combine(start, time()), count=count)]
 
 
+def next_task_due(due, frequency, today):
+    """First recurrence strictly after both the current due date and today.
+
+    Late completions skip missed dates, never claim they were completed.
+    RFC recurrence semantics match the calendar (e.g. month ends can skip).
+    Changing the open task's due date explicitly resets the anchor.
+    """
+    if frequency not in FREQUENCIES or not 1900 <= due.year <= 2100:
+        raise ValueError("Ungültige Wiederholungsfrist.")
+    limit = max(due, today)
+    if limit.year > 2100:
+        raise ValueError("Wiederholungsfrist außerhalb des unterstützten Zeitraums.")
+    value = rrule(FREQUENCIES[frequency], dtstart=datetime.combine(due, time()),
+                  until=datetime(2100, 12, 31)).after(datetime.combine(limit, time()))
+    if value is None:
+        raise ValueError("Keine weitere Frist im unterstützten Zeitraum.")
+    return value.date()
+
+
 def series_end_date(start, end, frequency, count):
     """Last local end date, irrespective of cancellations (safe query bound)."""
     return occurrence_days(start, frequency, count)[-1] + (end - start)

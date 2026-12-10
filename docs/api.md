@@ -186,3 +186,32 @@ ein altes Anwendungsrelease darf nicht gegen bereits geänderte Serien
 schreiben. Recovery und Versionswechsel sind vor produktiver Freigabe
 nachzuweisen. Unklare Schreibantworten enthalten auch das tatsächlich
 gebundene ursprüngliche Vorkommensdatum, sofern vorhanden.
+
+### Wiederkehrende Aufgaben
+
+Aufgaben können im Web und mit persönlicher Vollassistenz zusätzlich
+`frequency=none|daily|weekly|monthly|yearly` verwenden. Eine Wiederholung
+benötigt eine Fälligkeit. Erledigung erzeugt atomar genau eine offene
+Folgeaufgabe mit gleicher Eigentümerschaft, Sichtbarkeit, Titel und Regel.
+Der erledigte Eintrag bleibt als tatsächliches Vorkommen mit `completed_at`
+erhalten; alte erledigte Aufgaben haben keinen erfundenen Zeitstempel.
+Die Folgefrist liegt strikt nach der bisherigen Frist und dem heutigen
+lokalen Datum. Ausgelassene Fristen gelten nicht als erledigt. Monats- und
+Jahresregeln überspringen ungültige Kalendertage wie die Terminserien.
+Eine geänderte offene Frist ist der neue Anker. Nur offene Aufgaben können
+neu mit Wiederholung versehen werden.
+
+Die bisherigen Erledigungsoperationen (Web, Offline, beide Assistenten)
+bleiben kompatibel. Ein Replay oder eine konkurrierende alte Revision
+erzeugt keine zweite Folgeaufgabe. Rücknahme entfernt nur die unveränderte
+offene Folgeaufgabe; wurde sie geändert, erledigt oder gelöscht, folgt 409.
+Die nächste offene Aufgabe kann der Eigentümer bearbeiten, einmalig
+machen oder löschen, um die Routine zu beenden. Vergangene Vorkommen sind
+keine laufenden Regeln. Beim Assistenten für die aktuelle Aufgabe
+`status=open` wählen. Widget und Kalender zeigen weiterhin die reale
+offene Frist, nicht vorausberechnete Phantomaufgaben.
+
+Migration 0013 erhält bisherige Aufgaben und Operations-IDs. Rückmigration
+nach 0012 verweigert Datenverlust, sobald Wiederholungsregeln oder
+Erledigungszeitpunkte existieren; ein altes Anwendungsrelease darf ab
+Nutzung dieser Felder nicht gegen das neue Schema schreiben.

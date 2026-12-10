@@ -59,6 +59,22 @@ class OfflineSyncTests(TestCase):
                 self.assertEqual(self.post({**payload, "fields": {**fields, "title": "Changed"}}).status_code, 409)
         self.assertEqual(CreationReceipt.objects.count(), 3)
 
+    def test_recurring_completion_replay_creates_one_successor(self):
+        row = Task.objects.create(owner=self.mb, title="Synthetic recurring", due=date(2027, 1, 2),
+                                  frequency="weekly")
+        payload = self.change(row, "task", "completion", done=True)
+        result = self.post(payload)
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(self.post(payload).json(), result.json())
+        row.refresh_from_db()
+        successor = Task.objects.get(pk=row.next_task_id)
+        self.assertEqual((successor.owner, successor.visibility, successor.frequency),
+                         (row.owner, row.visibility, "weekly"))
+        self.assertEqual(Task.objects.count(), 2)
+        self.assertEqual(Task.objects.filter(done=False).count(), 1)
+        self.assertEqual(self.post(self.change(row, "task", "completion", done=False)).status_code, 200)
+        self.assertEqual(Task.objects.count(), 1)
+
     def test_completion_and_event_rename_replay(self):
         for model, kind in [(Task, "task"), (ShoppingItem, "shopping")]:
             row = model.objects.create(owner=self.mb, title="Shared")
@@ -117,7 +133,7 @@ class OfflineSyncTests(TestCase):
         row = Task.objects.create(owner=self.ma, title="Shared")
         payload = self.change(row, "task", "completion", done=True)
         self.assertEqual(self.post(payload).status_code, 200)
-        Task.objects.filter(pk=row.pk).update(visibility="private", done=False, revision=3)
+        Task.objects.filter(pk=row.pk).update(visibility="private", done=False, completed_at=None, revision=3)
         self.assertEqual(self.post(payload).status_code, 404)
         row.refresh_from_db()
         self.assertFalse(row.done)

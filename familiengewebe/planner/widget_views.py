@@ -314,6 +314,8 @@ def _list_definition(row, member):
              "owned": row.owner_id == member.pk, "revision": row.revision, "done": row.done}
     if isinstance(row, Task):
         value["due"] = row.due
+        value["frequency"] = row.frequency
+        value["completed_at"] = row.completed_at
     else:
         value["quantity"] = row.quantity
     return value
@@ -405,7 +407,8 @@ def _list_write(member, raw, operation):
             raise InvalidOperation
         for value in fields.values():
             _text(value, 200)
-        names = ("title", "visibility", "due" if kind == "task" else "quantity")
+        names = (("title", "visibility", "due", "frequency") if kind == "task"
+                 else ("title", "visibility", "quantity"))
         form = form_class({**{k: getattr(row, k) for k in names}, **fields}, instance=row)
         if not form.is_valid():
             raise InvalidOperation
