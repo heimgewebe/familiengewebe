@@ -54,6 +54,35 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(self.client.auth, "Basic "+base64.b64encode(
             (CONFIG["login"]+":"+CONFIG["password"]).encode()).decode())
 
+    def test_day_plan_one_read_and_scope_boundary(self):
+        client = FamilyClient(dict(CONFIG, scope="personal_full"), opener=self.opener)
+        row = {"id":str(uuid4()), "title":"Synthetic", "due":"2027-01-02",
+               "visibility":"private", "owned":True, "revision":1, "done":False,
+               "frequency":"none", "due_state":"on_day"}
+        plan = {"schema_version":1, "from":"2027-01-02", "to_exclusive":"2027-01-03",
+                "display_zone":"Europe/Berlin",
+                "events":{"items":[], "truncated":False},
+                "tasks":{"items":[row], "truncated":False},
+                "shopping":{"items":[], "truncated":False},
+                "unoccupied_timed_intervals":[]}
+        self.opener.open.return_value = Response(plan)
+        self.assertEqual(client.calendar_action("day_plan", from_date="2027-01-02"), plan)
+        request = self.opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, CONFIG["origin"]+
+                         "/api/v1/calendar-assistant/?days=1&scope=visible&plan=day&from=2027-01-02")
+        self.assertEqual(request.get_method(), "GET")
+        self.assertEqual(self.opener.open.call_count, 1)
+        with self.assertRaises(FamilyError):
+            client.calendar_action("day_plan", q="not a plan")
+        with self.assertRaises(FamilyError):
+            FamilyClient(dict(CONFIG, scope="calendar_assist"), opener=self.opener).calendar_action("day_plan")
+        self.opener.open.return_value = Response(plan)
+        with self.assertRaises(FamilyError):
+            client.calendar_action("day_plan", scope="shared")
+        self.opener.open.return_value = Response({**plan, "events":{"items":[], "truncated":True}})
+        with self.assertRaises(FamilyError):
+            client.calendar_action("day_plan")
+
     def test_snapshot_fixed_origin_no_model_credentials(self):
         payload = {"schema_version": 1, **{k: {"items": [], "truncated": False}
                     for k in ("events", "tasks", "shopping")}}
