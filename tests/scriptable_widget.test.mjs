@@ -26,7 +26,7 @@ const ctx = vm.createContext({
   Device: { screenSize: () => ({width:820,height:1180}) },
   Keychain: { contains: k => keychain.has(k), get: k => keychain.get(k) }
 });
-vm.runInContext(body + '\nthis.api={project, planDays, planTasks, listPlans, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries};', ctx);
+vm.runInContext(body + '\nthis.api={project, planDays, planTasks, listPlans, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, adaptiveMetrics, listRowBudget, orderedEvents, formatTaskLine};', ctx);
 const api = ctx.api;
 const now = new Date('2026-03-29T10:00:00Z'); // Berlin DST transition
 const group = (items = [], truncated = false) => ({items,truncated});
@@ -137,4 +137,62 @@ test('invalid range and oversized response rejected, no stale calendar',()=>{
   assert.throws(()=>api.project({...snapshot(),from:'2026-03-28'},now));
   assert.throws(()=>api.project(snapshot([],[],Array.from({length:51},()=>({title:'Test'}))),now));
   assert.throws(()=>api.project({...snapshot(),display_zone:'UTC'},now));
+});
+
+test('urgent tasks precede undated tasks, today is explicit, timestamp is fetch time',()=>{
+  const d=api.project(snapshot([],[
+    {title:'Ohne Frist',due:null},{title:'Später',due:'2026-04-04'},
+    {title:'Heute',due:'2026-03-29'},{title:'Alt',due:'2026-03-27'}]),now);
+  assert.deepEqual(json(d.tasks.map(x=>[x.title,x.urgency])),[
+    ['Alt','overdue'],['Heute','today'],['Später','later'],['Ohne Frist','undated']]);
+  assert.equal(d.fetchedAt,+now);
+  const texts=labels(widget(d,'extraLarge'));
+  assert.ok(texts.includes('!'));
+  assert.ok(texts.includes('Heute · Heute'));
+  const stamp=new Intl.DateTimeFormat('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',timeZone:'Europe/Berlin'}).format(now);
+  assert.ok(texts.includes(stamp));
+});
+
+test('sparse calendar yields space to lists only within the existing height budget',()=>{
+  const tasks=Array.from({length:50},(_,i)=>({title:'Aufgabe '+i+' '+ 'W'.repeat(50),due:null}));
+  const screen={width:820,height:1180};
+  for (const family of ['extraLarge','large']) {
+    const data=api.project(snapshot([],tasks),now);
+    const base=api.widgetMetrics(family,screen), chosen=api.adaptiveMetrics(data,family,screen);
+    assert.ok(chosen.height<base.height);
+    assert.ok(chosen.taskRows>4);
+    assert.ok(chosen.height+28*chosen.taskRows<=base.height+28*4);
+    assert.ok(api.listPlans(data,chosen.width,chosen.taskRows)[0].plan.shown>api.listPlans(data,base.width,4)[0].plan.shown);
+    const dense=api.project(snapshot([allDay('Erster','2026-03-29','2026-03-30'),allDay('Zweiter','2026-03-29','2026-03-30')],tasks),now);
+    const full=api.adaptiveMetrics(dense,family,screen);
+    assert.equal(full.height,base.height);
+    assert.equal(full.taskRows,4);
+  }
+  const sparse=api.project(snapshot([],[]),now);
+  assert.equal(api.adaptiveMetrics(sparse,'extraLarge',screen).height,api.widgetMetrics('extraLarge',screen).height);
+});
+
+test('finished events remain available but the next timed event takes precedence only on complete data',()=>{
+  const events=[
+    {title:'Vorbei',start:'2026-03-29',end:'2026-03-30',start_at:'2026-03-29T08:00:00Z',end_at:'2026-03-29T09:00:00Z',all_day:false},
+    {title:'Nächster',start:'2026-03-29',end:'2026-03-30',start_at:'2026-03-29T11:00:00Z',end_at:'2026-03-29T12:00:00Z',all_day:false},
+    allDay('Ganztag','2026-03-29','2026-03-30')];
+  const d=api.project(snapshot(events),now);
+  assert.equal(d.days[0].events[0].past,true);
+  assert.equal(api.orderedEvents(d.days[0])[0].title,'Nächster');
+  assert.equal(api.orderedEvents(d.days[0])[0].next,true);
+  assert.ok(labels(widget(d,'extraLarge')).includes('→ 13:00'));
+  const truncated=snapshot(events); truncated.events.truncated=true;
+  const partial=api.project(truncated,now);
+  assert.ok(!partial.days[0].events.some(e=>e.next));
+  assert.ok(!labels(widget(partial,'extraLarge')).includes('→ 13:00'));
+});
+
+test('list tap targets are credential-free same-origin and small retains one target',()=>{
+  const d=api.project(snapshot([],[{title:'Aufgabe'}],[{title:'Einkauf'}]),now);
+  const urls=node=>[...(node.url?[node.url]:[]),...(node.children||[]).flatMap(urls)];
+  const full=urls(widget(d,'extraLarge'));
+  assert.ok(full.includes('https://example.invalid/?section=tasks'));
+  assert.ok(full.includes('https://example.invalid/?section=shopping'));
+  assert.deepEqual(urls(widget(d,'small')),['https://example.invalid/']);
 });

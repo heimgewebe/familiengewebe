@@ -1,4 +1,5 @@
 from datetime import date
+from unittest.mock import patch
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
@@ -185,3 +186,53 @@ class DailyUITests(TestCase):
             self.assertEqual(self.client.post(create, data).status_code, 302)
             self.assertFalse(model.objects.filter(pk=item.pk).exists())
             self.assertFalse(model.objects.filter(title=data["title"]).exists())
+
+    def test_mobile_direct_section_links_and_household_authority(self):
+        for section in ("tasks", "shopping", "calendar"):
+            self.assertRedirects(self.client.get(reverse("home") + "?section=" + section),
+                                 self.dashboard + "?section=" + section, fetch_redirect_response=False)
+        self.assertEqual(self.client.get(reverse("home") + "?section=external").status_code, 400)
+        other = Household.objects.create(name="Another accessible household")
+        Membership.objects.create(user=self.a, household=other)
+        foreign = Household.objects.create(name="Other member's household")
+        Membership.objects.create(user=self.b, household=foreign)
+        page = self.client.get(reverse("home") + "?section=shopping")
+        self.assertContains(page, self.dashboard + "?section=shopping")
+        self.assertContains(page, reverse("dashboard", args=[other.pk]) + "?section=shopping")
+        self.assertNotContains(page, str(foreign.pk))
+
+    def test_dated_tasks_first_before_ui_cap_and_honest_count(self):
+        Task.objects.bulk_create([Task(owner=self.ma, title=f"Undated {n}") for n in range(201)])
+        today = date(2027, 1, 2)
+        Task.objects.create(owner=self.ma, title="Tomorrow", due=date(2027, 1, 3))
+        Task.objects.create(owner=self.mb, title="Due today", due=today)
+        Task.objects.create(owner=self.ma, title="Past due", due=date(2027, 1, 1), visibility="private")
+        Task.objects.create(owner=self.mb, title="Other private", due=date(2027, 1, 1), visibility="private")
+        with patch("familiengewebe.planner.views.timezone.localdate", return_value=today):
+            page = self.client.get(self.dashboard + "?section=today")
+        self.assertEqual([row.title for row in page.context["open_tasks"][:3]],
+                         ["Past due", "Due today", "Tomorrow"])
+        self.assertContains(page, "Heute fällig")
+        self.assertContains(page, "überfällig")
+        self.assertContains(page, "200+ offen")
+        self.assertNotContains(page, "Other private")
+        self.assertTrue(page.context["task_open_more"])
+
+    def test_list_search_precedes_cap_keeps_scope_and_mark_navigation(self):
+        ShoppingItem.objects.bulk_create([ShoppingItem(owner=self.ma, title=f"Other {n}") for n in range(201)])
+        item = ShoppingItem.objects.create(owner=self.ma, title="Needle bread")
+        ShoppingItem.objects.create(owner=self.mb, title="Needle private", visibility="private")
+        search = "?section=shopping&view=day&from=2027-01-02&q=needle"
+        page = self.client.get(self.dashboard + search)
+        self.assertEqual([row.pk for row in page.context["open_shopping"]], [item.pk])
+        self.assertNotContains(page, "Needle private")
+        self.assertFalse(page.context["shopping_open_more"])
+        mark = reverse("mark", args=[self.h.pk, "shopping", item.pk])
+        response = self.client.post(mark + search, {"revision":1, "done":"true"})
+        self.assertRedirects(response, self.dashboard + "?view=day&from=2027-01-02&section=shopping&q=needle",
+                             fetch_redirect_response=False)
+        page = self.client.get(response.url)
+        self.assertContains(page, "Needle bread")
+        self.assertContains(page, "Keine offenen Treffer")
+        self.assertEqual([row.pk for row in page.context["done_shopping"]], [item.pk])
+        self.assertEqual(self.client.get(self.dashboard + "?section=shopping&q=" + "a"*201).status_code, 400)

@@ -15,13 +15,13 @@
 {% endif %}
 {% if section == "today" or not section %}
 <div class="columns daily-lists">
-  {% include "planner/list_panel.html" with kind="task" rows=open_tasks completed=done_tasks form=forms.task label="Aufgaben" %}
-  {% include "planner/list_panel.html" with kind="shopping" rows=open_shopping completed=done_shopping form=forms.shopping label="Einkauf" %}
+  {% include "planner/list_panel.html" with kind="task" rows=open_tasks completed=done_tasks form=forms.task label="Aufgaben" more=task_open_more done_more=task_done_more %}
+  {% include "planner/list_panel.html" with kind="shopping" rows=open_shopping completed=done_shopping form=forms.shopping label="Einkauf" more=shopping_open_more done_more=shopping_done_more %}
 </div>
 {% elif section == "tasks" %}
-  {% include "planner/list_panel.html" with kind="task" rows=open_tasks completed=done_tasks form=forms.task label="Aufgaben" dedicated=True %}
+  {% include "planner/list_panel.html" with kind="task" rows=open_tasks completed=done_tasks form=forms.task label="Aufgaben" more=task_open_more done_more=task_done_more dedicated=True %}
 {% elif section == "shopping" %}
-  {% include "planner/list_panel.html" with kind="shopping" rows=open_shopping completed=done_shopping form=forms.shopping label="Einkauf" dedicated=True %}
+  {% include "planner/list_panel.html" with kind="shopping" rows=open_shopping completed=done_shopping form=forms.shopping label="Einkauf" more=shopping_open_more done_more=shopping_done_more dedicated=True %}
 {% endif %}
 {% if truncated %}<p class="notice" role="status">Weitere Einträge vorhanden. Anzeige begrenzt.</p>{% endif %}
 {% if section == "settings" %}

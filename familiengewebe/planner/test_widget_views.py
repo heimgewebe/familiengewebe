@@ -59,6 +59,17 @@ class WidgetAccessTests(TestCase):
         self.assertEqual(self.get(days="365").status_code, 400)
         self.assertEqual(self.get(scope="private").status_code, 400)
 
+    def test_widget_prioritizes_dated_tasks_before_projection_cap(self):
+        Task.objects.bulk_create([Task(owner=self.ma, title=f"Undated {n}") for n in range(51)])
+        Task.objects.create(owner=self.ma, title="Due later", due=date(2027, 1, 3))
+        Task.objects.create(owner=self.mb, title="Due first", due=date(2027, 1, 2))
+        Task.objects.create(owner=self.mb, title="Private hidden", due=date(2027, 1, 1), visibility="private")
+        group = self.get().json()["tasks"]
+        self.assertEqual([row["title"] for row in group["items"][:2]], ["Due first", "Due later"])
+        self.assertEqual(len(group["items"]), 50)
+        self.assertTrue(group["truncated"])
+        self.assertNotIn("Private hidden", {row["title"] for row in group["items"]})
+
     def test_personal_widget_reads_only_own_open_private_tasks(self):
         for owner, visibility, title in [
             (self.ma, "shared", "Own shared"),

@@ -2,8 +2,10 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-green; icon-glyph: calendar-alt;
 // Familiengewebe: read-only presentation of the existing shared widget API.
-// Version 6: shopping and task deadlines. No remote script updates or credentials.
+// Version 7: prioritized tasks, adaptive space, and direct section navigation.
+// No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
+const VERSION = 7;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -66,29 +68,52 @@ function project(raw, now = new Date()) {
   if (groups.some(g => !g || !Array.isArray(g.items) || typeof g.truncated !== 'boolean' || g.items.length > 50)) fail('Ungültige Kalenderdaten');
 
   const days = Array.from({ length: n }, (_, i) => ({ date: new Date(start + i * DAY), events: [], deadlines: [] }));
+  const timed = [];
+  const eventIncomplete = raw.events.truncated || (Number(raw.events.invalid_count) || 0) > 0;
   for (const e of raw.events.items) {
     if (!e || typeof e.title !== 'string' || typeof e.all_day !== 'boolean') fail('Ungültiger Termin');
     const a = day(e.start), b = day(e.end);
     if (b <= a || a >= end || b <= start) fail('Ungültiger Terminzeitraum');
-    let time = 'Ganztägig';
+    let time = 'Ganztägig', instant = null, finish = null;
+    const projected = [];
     if (!e.all_day) {
-      const instant = new Date(e.start_at);
+      instant = new Date(e.start_at);
       if (typeof e.start_at !== 'string' || !Number.isFinite(+instant) || berlinDate(instant) !== e.start) fail('Ungültige Terminuhrzeit');
       time = CLOCK.format(instant);
+      if (typeof e.end_at === 'string') {
+        const endAt = new Date(e.end_at);
+        if (Number.isFinite(+endAt) && +endAt > +instant) finish = +endAt;
+      }
     }
     for (const d of days) {
       if (+d.date >= a && +d.date < b) {
-        d.events.push({
+        const entry = {
           title: e.title.trim().slice(0, 150) || 'Termin',
-          time: e.all_day || +d.date === a ? time : 'Fortsetzung'
-        });
+          time: e.all_day || +d.date === a ? time : 'Fortsetzung',
+          past: finish !== null && finish <= +now,
+          next: false
+        };
+        d.events.push(entry);
+        if (+d.date === a) projected.push(entry);
       }
     }
+    if (instant !== null && +instant >= +now && projected.length)
+      timed.push({ instant: +instant, entry: projected[0] });
+  }
+  // Never claim a globally next event from an incomplete calendar projection.
+  if (!eventIncomplete && timed.length) {
+    timed.sort((a,b) => a.instant - b.instant);
+    timed[0].entry.next = true;
   }
   // The widget contract already excludes completed entries. Defensive filtering
   // also prevents displaying a completed row if supplied with an explicit flag.
   const tasks = raw.tasks.items.filter(item => item && item.done !== true)
-    .map(item => ({ title: readTitle(item, 'Aufgabe'), date: readOptionalDate(item) }));
+    .map(item => {
+      const date = readOptionalDate(item);
+      const urgency = !date ? 'undated' : date < raw.from ? 'overdue' : date === raw.from ? 'today' : 'later';
+      return { title: readTitle(item, 'Aufgabe'), date, urgency };
+    })
+    .sort((a,b) => (a.date || '9999-12-31').localeCompare(b.date || '9999-12-31'));
   for (const task of tasks) {
     if (!task.date) continue;
     const index = (day(task.date) - start) / DAY;
@@ -99,9 +124,9 @@ function project(raw, now = new Date()) {
   const shopping = raw.shopping.items.filter(item => item && item.done !== true)
     .map(item => ({ title: readTitle(item, 'Einkauf'),
       quantity: typeof item.quantity === 'string' ? item.quantity.trim().replace(/\s+/g, ' ').slice(0, 100) : '' }));
-  return { days, tasks, shopping, tasksTruncated: raw.tasks.truncated,
+  return { days, tasks, shopping, fetchedAt: +now, tasksTruncated: raw.tasks.truncated,
     shoppingTruncated: raw.shopping.truncated,
-    incomplete: raw.events.truncated || raw.tasks.truncated || raw.shopping.truncated || (Number(raw.events.invalid_count) || 0) > 0 };
+    incomplete: eventIncomplete || raw.tasks.truncated || raw.shopping.truncated };
 }
 async function fetchSnapshot(c) {
   const requestURL = c.url + "?days=31";
@@ -155,7 +180,9 @@ function palette() {
     accentSoft: dyn('#DDEDE1', '#20382F'),
     card: dyn('#E8F0E8', '#294338'),
     card2: dyn('#EEF4EE', '#223730'),
-    line: dyn('#D3E1D5', '#365348')
+    line: dyn('#D3E1D5', '#365348'),
+    overdue: dyn('#973C29', '#FFC5B1'),
+    overdueSoft: dyn('#F2E0D9', '#54352D')
   };
 }
 function txt(parent, s, size, color, bold = false, lines = 1, opacity = 1) {
@@ -168,7 +195,7 @@ function txt(parent, s, size, color, bold = false, lines = 1, opacity = 1) {
   return t;
 }
 // Scriptable exposes widget family, not the measured layout rectangle.
-// Keep the existing conservative iPad size estimates and calendar region.
+// Keep the conservative iPad size estimates; redistribute only their budget.
 function widgetMetrics(family, screen) {
   const short = Math.min(screen.width, screen.height);
   const long = Math.max(screen.width, screen.height);
@@ -179,7 +206,12 @@ function widgetMetrics(family, screen) {
   return {width: knownIPad ? 127 : 110, height: 105, taskRows: 0, columns: 1};
 }
 const GAP = 4;
-function dayEntries(d) { return [...d.events, ...d.deadlines]; }
+function orderedEvents(d) {
+  // Prefer upcoming/running events to ended timed events, and retain all-day
+  // entries and deadlines rather than removing past appointments altogether.
+  return [...d.events].sort((a,b) => Number(b.next) - Number(a.next) || Number(a.past) - Number(b.past));
+}
+function dayEntries(d) { return [...orderedEvents(d), ...d.deadlines]; }
 function minimumDayWidth(d) {
   const entries = dayEntries(d);
   if (!entries.length) return 34;
@@ -205,6 +237,7 @@ function planDays(days, budget) {
   return cells;
 }
 function formatTaskLine(item) {
+  if (item.urgency === 'today') return `Heute · ${item.title}`;
   if (item.date) {
     const parts = item.date.split('-');
     return `${parts[2]}.${parts[1]}. · ${item.title}`;
@@ -220,7 +253,8 @@ function addDayCell(parent, cell, p, metrics, isFirst) {
   const col = parent.addStack();
   col.layoutVertically();
   col.size = new Size(cell.width, metrics.height);
-  col.backgroundColor = isFirst ? p.accentSoft : p.card2;
+  const weekend = d.date.getUTCDay() === 0 || d.date.getUTCDay() === 6;
+  col.backgroundColor = isFirst ? p.accentSoft : weekend ? p.bg : p.card2;
   col.cornerRadius = 7;
   const compact = metrics.height < 100;
   col.setPadding(compact ? 4 : 6, occupied ? 5 : 3, compact ? 3 : 5, occupied ? 5 : 3);
@@ -243,21 +277,22 @@ function addDayCell(parent, cell, p, metrics, isFirst) {
   // When both types occur, keep one appointment and one explicitly labelled
   // task deadline visible on larger families. No event records are created.
   const visible = limit === 2 && d.events.length && d.deadlines.length
-    ? [d.events[0], d.deadlines[0]] : entries.slice(0, limit);
+    ? [orderedEvents(d)[0], d.deadlines[0]] : entries.slice(0, limit);
   for (const e of visible) {
     const chip = col.addStack();
     chip.layoutVertically();
-    chip.backgroundColor = e.deadline ? p.accentSoft : p.card;
+    chip.backgroundColor = e.deadline || e.next ? p.accentSoft : p.card;
+    if (e.next) { chip.borderWidth = 1; chip.borderColor = p.accent; }
     chip.cornerRadius = 5;
     chip.setPadding(compact ? 2 : 3, 4, compact ? 2 : 3, 4);
     chip.spacing = 0;
-    txt(chip, e.time, 9, p.accent, true);
-    txt(chip, e.title, 11, p.fg, true, metrics.height >= 150 ? 2 : 1);
+    txt(chip, e.next ? `→ ${e.time}` : e.time, 9, e.past ? p.muted : p.accent, true);
+    txt(chip, e.title, 11, e.past ? p.muted : p.fg, !e.past, metrics.height >= 150 ? 2 : 1);
   }
   if (entries.length > visible.length) txt(col, `+${entries.length - visible.length} weitere`, 10, p.muted);
   col.addSpacer();
 }
-// Compact flow layout: preserve API order, wrap only at the available width.
+// Compact flow layout: preserve prioritized order, wrap at available width.
 const TASK_GAP = 5;
 const TASK_FONT = 12;
 const TASK_INSET = 12;
@@ -292,7 +327,7 @@ function planTasks(items, budget, rowLimit, format = formatTaskLine) {
       rows.push(row); usedHeight += lines;
     }
     row.used += width + (row.items.length ? TASK_GAP : 0);
-    row.items.push({label, width, lines}); shown++;
+    row.items.push({label, width, lines, urgency: item.urgency}); shown++;
   }
   return {rows, shown};
 }
@@ -323,12 +358,19 @@ function listPlans(data, width, rows) {
     {title:'Einkäufe', width:best.sw, plan:best.s, items:data.shopping, truncated:data.shoppingTruncated, mark:'–'}
   ];
 }
-function addList(parent, spec, p, compact, stamp = '') {
+function addList(parent, spec, p, compact, stamp = '', home = null) {
   const box = parent.addStack();
   box.layoutVertically(); box.size = new Size(spec.width, 0); box.spacing = 3;
+  // Section URLs are same-origin, contain no credentials, and retain browser
+  // session authentication and the normal household chooser.
+  if (home) box.url = home + '?section=' + (spec.mark === '–' ? 'shopping' : 'tasks');
   const header = box.addStack(); header.layoutHorizontally(); header.centerAlignContent();
   txt(header, spec.title, compact ? 11 : 13, p.fg, true);
   const more = overflowText(spec.items.length - spec.plan.shown, spec.truncated, spec.width < 180);
+  if (spec.width >= 180 || !more) {
+    const count = spec.truncated ? `≥${spec.items.length+1}` : String(spec.items.length);
+    header.addSpacer(4); txt(header, count, 10, p.muted);
+  }
   if (more) {
     header.addSpacer(4);
     txt(header, more, 10, p.muted);
@@ -344,22 +386,43 @@ function addList(parent, spec, p, compact, stamp = '') {
       const chip = row.addStack(); chip.layoutHorizontally(); chip.centerAlignContent();
       chip.size = new Size(item.width, 0);
       chip.setPadding(2, 6, 2, 6); chip.spacing = 4;
-      chip.backgroundColor = spec.mark === '–' ? p.card2 : p.card; chip.cornerRadius = 6;
-      txt(chip, spec.mark, TASK_FONT, p.accent, true);
-      txt(chip, item.label, TASK_FONT, p.fg, false, item.lines);
+      const overdue = item.urgency === 'overdue', today = item.urgency === 'today';
+      chip.backgroundColor = overdue ? p.overdueSoft : today ? p.accentSoft : spec.mark === '–' ? p.card2 : p.card;
+      chip.cornerRadius = 6;
+      txt(chip, overdue ? '!' : spec.mark, TASK_FONT, overdue ? p.overdue : p.accent, true);
+      txt(chip, item.label, TASK_FONT, overdue ? p.overdue : p.fg, today || overdue, item.lines);
     }
     row.addSpacer();
   }
 }
-function addLists(parent, data, p, metrics, family) {
+function listRowBudget(data, metrics, family) {
+  const shopping = data.shopping.length || data.shoppingTruncated;
+  return family === 'medium' && shopping ? 1 : Math.min(metrics.taskRows, family === 'medium' ? 2 : 7);
+}
+function adaptiveMetrics(data, family, screen) {
+  const base = widgetMetrics(family, screen);
+  if (!['large','extraLarge'].includes(family)) return base;
+  // Keep the existing maximum calendar height and a conservative 28-point
+  // allowance for every extra list row unit. Reclaim space only if the
+  // visible calendar loses no entries and the lists gain visible content.
+  const cells = planDays(data.days, base.width);
+  const density = Math.max(0, ...cells.map(c => dayEntries(c.day).length));
+  const baseline = {...base, taskRows: Math.min(base.taskRows,4)};
+  if (density > 1) return baseline;
+  const height = density === 0 ? 70 : 118;
+  const candidate = {...baseline, height, taskRows:Math.min(7, baseline.taskRows + Math.floor((base.height-height)/28))};
+  const shown = m => listPlans(data,m.width,m.taskRows).reduce((n,s) => n+s.plan.shown,0);
+  return shown(candidate) > shown(baseline) ? candidate : baseline;
+}
+function addLists(parent, data, p, metrics, family, home) {
   const compact = family === 'medium';
   const both = (data.tasks.length || data.tasksTruncated) && (data.shopping.length || data.shoppingTruncated);
   const onlyShopping = !(data.tasks.length || data.tasksTruncated) && (data.shopping.length || data.shoppingTruncated);
-  const rows = compact && (both || onlyShopping) ? 1 : Math.min(metrics.taskRows, 4);
+  const rows = listRowBudget(data, metrics, family);
   const specs = listPlans(data, metrics.width, rows);
-  const stamp = `${STAMP.format(new Date())}${data.incomplete ? ' · unvollständig' : ''}`;
+  const stamp = `${STAMP.format(new Date(data.fetchedAt))}${data.incomplete ? ' · unvollständig' : ''}`;
   const box = parent.addStack(); box.layoutHorizontally(); box.topAlignContent(); box.spacing = LIST_GAP;
-  for (const spec of specs) addList(box, spec, p, compact, both || onlyShopping ? '' : stamp);
+  for (const spec of specs) addList(box, spec, p, compact, both || onlyShopping ? '' : stamp, home);
   if (both || onlyShopping) txt(parent, `${onlyShopping ? 'Keine offenen Aufgaben · ' : ''}${stamp}`, 10, p.muted);
 }
 function makeWidget(c, data, message, family) {
@@ -374,14 +437,14 @@ function makeWidget(c, data, message, family) {
     w.addSpacer(); txt(w, message || 'Bitte in Scriptable verbinden.', 13, p.muted, false, 4); w.addSpacer();
     return w;
   }
-  const metrics = widgetMetrics(family, Device.screenSize());
+  const metrics = adaptiveMetrics(data, family, Device.screenSize());
   const smallShopping = !metrics.taskRows && (data.shopping.length || data.shoppingTruncated);
   if (smallShopping) metrics.height = 70;
   const row = w.addStack(); row.layoutHorizontally(); row.topAlignContent(); row.spacing = GAP;
   const cells = planDays(data.days, metrics.width);
   cells.forEach((cell, i) => addDayCell(row, cell, p, metrics, i === 0));
   if (metrics.taskRows) {
-    w.addSpacer(); addLists(w, data, p, metrics, family);
+    w.addSpacer(); addLists(w, data, p, metrics, family, c && c.home);
   } else {
     w.addSpacer();
     if (smallShopping) {
@@ -389,7 +452,7 @@ function makeWidget(c, data, message, family) {
       txt(w, `Einkäufe${more ? ' · ' + more : ''}`, 10, p.accent, true);
       if (data.shopping.length) txt(w, data.shopping[0].title, 11, p.fg, false, 1);
     }
-    txt(w, `${STAMP.format(new Date())}${data.incomplete ? ' · unvollständig' : ''}`, 9, p.muted);
+    txt(w, `${STAMP.format(new Date(data.fetchedAt))}${data.incomplete ? ' · unvollständig' : ''}`, 9, p.muted);
   }
   return w;
 }
@@ -400,7 +463,7 @@ async function main() {
     if (config.runsInApp && !config.runsInWidget) {
       if (c) {
         const a = new Alert();
-        a.title = 'Familienkalender';
+        a.title = `Familienkalender · V${VERSION}`;
         a.addAction('Vorschau');
         a.addAction('Gerätezugang ändern');
         a.addDestructiveAction('Lokal entfernen');

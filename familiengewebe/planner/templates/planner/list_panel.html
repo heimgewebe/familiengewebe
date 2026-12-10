@@ -1,8 +1,15 @@
 <section class="panel list-panel" aria-label="{{ label }}">
-<div class="section-heading">{% if dedicated %}<h2>Offen</h2>{% else %}<h2><a href="?section={% if kind == 'task' %}tasks{% else %}shopping{% endif %}">{{ label }}</a></h2>{% endif %}<span class="count">{{ rows|length }} offen</span></div>
+<div class="section-heading">{% if dedicated %}<h2>Offen</h2>{% else %}<h2><a href="?section={% if kind == 'task' %}tasks{% else %}shopping{% endif %}">{{ label }}</a></h2>{% endif %}<span class="count">{{ rows|length }}{% if more %}+{% endif %} offen</span></div>
 {% include "planner/create_entry.html" %}
+{% if dedicated %}<form method="get" class="list-search" role="search">
+<input type="hidden" name="section" value="{{ section }}"><input type="hidden" name="view" value="{{ mode }}"><input type="hidden" name="from" value="{{ start|date:'Y-m-d' }}">
+<label for="list-search-{{ kind }}" class="visually-hidden">{{ label }} durchsuchen</label>
+<input id="list-search-{{ kind }}" name="q" type="search" value="{{ list_query }}" maxlength="200" placeholder="{{ label }} durchsuchen …">
+<button type="submit" class="quiet">Suchen</button>{% if list_query %}<a class="quiet-link" href="?section={{ section }}">Alle</a>{% endif %}
+</form>{% endif %}
 <div class="entry-list">
-{% if section == "today" %}{% for item in rows|slice:":4" %}{% include "planner/item.html" %}{% empty %}<p class="empty-state">Keine offenen Einträge.</p>{% endfor %}{% if rows|length > 4 %}<p><a class="quiet-link" href="?section={% if kind == 'task' %}tasks{% else %}shopping{% endif %}">Alle {{ rows|length }} offenen Einträge →</a></p>{% endif %}{% else %}{% for item in rows %}{% include "planner/item.html" %}{% empty %}<p class="empty-state">{% if kind == "task" %}Alles erledigt. Neue Aufgaben finden hier ihren Platz.{% else %}Die Einkaufsliste ist leer.{% endif %}</p>{% endfor %}{% endif %}
+{% if section == "today" %}{% for item in rows|slice:":4" %}{% include "planner/item.html" %}{% empty %}<p class="empty-state">Keine offenen Einträge.</p>{% endfor %}{% if rows|length > 4 %}<p><a class="quiet-link" href="?section={% if kind == 'task' %}tasks{% else %}shopping{% endif %}">Alle {{ rows|length }}{% if more %}+{% endif %} offenen Einträge →</a></p>{% endif %}{% else %}{% for item in rows %}{% include "planner/item.html" %}{% empty %}<p class="empty-state">{% if list_query %}Keine offenen Treffer.{% elif kind == "task" %}Alles erledigt. Neue Aufgaben finden hier ihren Platz.{% else %}Die Einkaufsliste ist leer.{% endif %}</p>{% endfor %}{% endif %}
 </div>
-{% if completed and section != "today" %}<details class="completed"><summary>Erledigt ({{ completed|length }})</summary>{% for item in completed %}{% include "planner/item.html" %}{% endfor %}</details>{% endif %}
+{% if completed and section == "today" %}<p><a class="quiet-link" href="?section={% if kind == 'task' %}tasks{% else %}shopping{% endif %}#completed-{{ kind }}">Erledigte anzeigen / rückgängig machen</a></p>{% endif %}
+{% if completed and section != "today" %}<details class="completed" id="completed-{{ kind }}"{% if list_query %} open{% endif %}><summary>Erledigt ({{ completed|length }}{% if done_more %}+{% endif %})</summary>{% for item in completed %}{% include "planner/item.html" %}{% endfor %}</details>{% endif %}
 </section>

@@ -127,6 +127,12 @@ input[type=hidden] {display:none}
 .item-done .check-button span {background:var(--accent);color:var(--on-accent)}
 .done {text-decoration:line-through;color:var(--muted)}
 .overdue,.errorlist {color:var(--danger)}
+.item-meta .overdue,.due-today {font-weight:650}
+.due-today {color:var(--accent)}
+.list-search {display:flex;align-items:center;gap:.45rem;margin:.75rem 0;flex-wrap:wrap}
+.list-search input {flex:1;min-width:9rem;width:auto}
+.list-search button {flex-shrink:0}
+.visually-hidden {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .errorlist {margin:.3rem 0;font-size:.9rem}
 .field-error input,.field-error select {border-color:var(--danger)}
 .completed {border-top:1px solid var(--line);margin-top:.5rem;padding-top:.4rem}
