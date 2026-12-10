@@ -221,9 +221,13 @@ def mark(request, household_id, kind, item_id):
     form = CompletionForm(request.POST)
     if not form.is_valid():
         return HttpResponse("Ungültige Änderung", status=400)
-    if not completion(member, model, item_id, form.cleaned_data["revision"],
-                      form.cleaned_data["done"] == "true"):
-        return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
+    try:
+        success = completion(member, model, item_id, form.cleaned_data["revision"],
+                             form.cleaned_data["done"] == "true")
+    except (ValueError, OverflowError):
+        return HttpResponse("Ungültige Wiederholungsfrist.", status=400)
+    if not success:
+        return HttpResponse("Eintrag oder Folgeaufgabe wurde geändert. Bitte neu laden.", status=409)
     return redirect(_dashboard_url(household_id, start, mode, section, query))
 
 
@@ -271,7 +275,8 @@ def item_detail(request, household_id, kind, item_id):
     if not form.is_valid():
         context["form"] = form
         return render(request, "planner/item_detail.html", context, status=400)
-    fields = ("title", "visibility", "due" if kind == "task" else "quantity")
+    fields = (("title", "visibility", "due", "frequency") if kind == "task"
+              else ("title", "visibility", "quantity"))
     if not update_item(member, model, item_id, revision,
                        {field: getattr(form.instance, field) for field in fields}):
         return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)

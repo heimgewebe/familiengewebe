@@ -20,7 +20,7 @@ MODELS = {"event": Event, "task": Task, "shopping": ShoppingItem}
 FORMS = {"event": EventForm, "task": TaskForm, "shopping": ShoppingForm}
 CREATE_FIELDS = {
     "event": {"title", "start", "end", "start_time", "end_time", "zone", "frequency", "repeat_count"},
-    "task": {"title", "due"},
+    "task": {"title", "due", "frequency"},
     "shopping": {"title", "quantity"},
 }
 MAX_BODY = 8192

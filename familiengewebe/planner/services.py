@@ -8,7 +8,7 @@ from django.utils import timezone
 from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from .models import Membership, Event, Task, ShoppingItem, Owned, CreationReceipt
-from .calendar_core import expand, MAX_CANDIDATES, series_bounds, occurrence_value, event_zone
+from .calendar_core import expand, MAX_CANDIDATES, series_bounds, occurrence_value, event_zone, next_task_due
 from datetime import timedelta
 
 
@@ -83,6 +83,9 @@ def create_entry(member, form):
     }[type(row)]
     kind = {Event: "event", Task: "task", ShoppingItem: "shopping"}[type(row)]
     payload = {key: getattr(row, key) for key in ("title", "visibility", *fields)}
+    # The ordinary-task digest stays exactly compatible with old receipts.
+    if isinstance(row, Task) and row.frequency != "none":
+        payload["frequency"] = row.frequency
     canonical = json.dumps(payload, cls=DjangoJSONEncoder, sort_keys=True,
                            separators=(",", ":"), ensure_ascii=False)
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -99,6 +102,7 @@ def create_entry(member, form):
     return row.pk
 
 
+@transaction.atomic
 def completion(member, model, item_id, revision, done, *, shared_only=False):
     if model not in (Task, ShoppingItem) or type(done) is not bool or revision < 1:
         raise ValueError("Invalid completion")
@@ -109,6 +113,42 @@ def completion(member, model, item_id, revision, done, *, shared_only=False):
     target = model.objects.filter(pk=item_id, revision=revision, pk__in=rows.values("pk"))
     if shared_only:
         target = target.filter(visibility=Owned.Visibility.SHARED)
+    if model is Task:
+        # All clients share this transaction; a replay or stale revision can
+        # never generate a second successor. Lock the concrete row only.
+        row = rows.select_for_update(of=("self",)).first()
+        if row is None:
+            raise Http404
+        if row.revision != revision:
+            return False
+        changes = {}
+        successor = None
+        undo = None
+        if done and not row.done:
+            changes["completed_at"] = timezone.now()
+            if row.frequency != "none":
+                successor = Task(owner=row.owner, title=row.title, visibility=row.visibility,
+                                 due=next_task_due(row.due, row.frequency, timezone.localdate()),
+                                 frequency=row.frequency)
+                changes["next_task_id"] = successor.pk
+        elif not done and row.done:
+            changes["completed_at"] = None
+            if row.frequency != "none":
+                # Undo only the untouched, still-open direct successor. A
+                # later edit, deletion or completion must not be overwritten.
+                undo = Task.objects.select_for_update().filter(
+                    pk=row.next_task_id, owner_id=row.owner_id, revision=1,
+                    visibility=row.visibility, done=False, next_task_id__isnull=True).first()
+                if undo is None:
+                    return False
+                changes["next_task_id"] = None
+        if not target.update(done=done, revision=F("revision") + 1, **changes):
+            return False
+        if successor is not None:
+            successor.save(force_insert=True)
+        if undo is not None:
+            undo.delete()
+        return True
     if target.update(done=done, revision=F("revision") + 1):
         return True
     if not rows.exists():
@@ -215,7 +255,7 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
 
 def update_item(member, model, item_id, revision, changes):
     """Edit only one's own list entry; completion remains a shared action."""
-    allowed = {Task: {"title", "visibility", "due"},
+    allowed = {Task: {"title", "visibility", "due", "frequency"},
                ShoppingItem: {"title", "visibility", "quantity"}}
     if model not in allowed or not 1 <= revision < 2147483647:
         raise ValueError("Invalid item change")

@@ -621,17 +621,21 @@ def make_server(client):
                                  status: Literal["all", "open", "done"] = "all",
                                  title: str | None = None, due: str | None = None,
                                  quantity: str | None = None,
+                                 frequency: Literal["none", "daily", "weekly", "monthly", "yearly"] | None = None,
                                  visibility: Literal["shared", "private"] | None = None,
                                  done: bool | None = None, revision: int | None = None,
                                  operation_id: str | None = None) -> dict:
                 """Listen auf ausdrücklichen Wunsch ändern. create: title und visibility;
-                due (YYYY-MM-DD) nur Aufgabe, quantity nur Einkauf. update: Teiländerung,
+                due (YYYY-MM-DD) und frequency nur Aufgabe, quantity nur Einkauf.
+                Wiederholung benötigt Frist; Erledigen erzeugt genau eine nächste Aufgabe.
+                Bei Titelsuche für Erledigung bevorzugt status=open. update: Teiländerung,
                 leere due/quantity löschen die Angabe. completion: done true/false.
                 remove: eigenen Eintrag endgültig löschen. Ziel per ID oder eindeutigem q,
                 optional status und scope als Suchfilter. Keine fremden privaten Einträge.
                 operation_id optional für dieselbe exakte Operation, nicht mit q kombinieren.
                 Bei outcome_unknown zuerst liste_lesen(action=operation) verwenden."""
-                fields = {k: v for k, v in {"title": title, "due": due, "quantity": quantity}.items()
+                fields = {k: v for k, v in {"title": title, "due": due, "quantity": quantity,
+                                           "frequency": frequency}.items()
                           if v is not None}
                 try:
                     return client.list_action(kind, action, item_id=item_id, q=q, scope=scope,

@@ -6,6 +6,7 @@
 <div class="item-content"><span {% if item.done %}class="done"{% endif %}>{{ item.title }}</span>
 <div class="item-meta">{% if item.visibility == "private" %}<small class="privacy-label">Privat</small>{% endif %}
 {% if item.due %}<small {% if not item.done and item.due < today %}class="overdue"{% elif not item.done and item.due == today %}class="due-today"{% endif %}>{% if not item.done and item.due == today %}Heute fällig{% else %}{{ item.due|date:"j. M" }}{% if not item.done and item.due < today %} · überfällig{% endif %}{% endif %}</small>{% endif %}
+{% if kind == "task" and item.frequency != "none" %}<small>{{ item.get_frequency_display }} · {% if item.done %}Vorkommen erledigt{% else %}Wiederholung{% endif %}</small>{% endif %}
 {% if item.quantity %}<small>{{ item.quantity }}</small>{% endif %}</div></div>
 {% if item.owner_id == member_id %}<a class="item-edit" href="{% url 'item_detail' household.id kind item.id %}?{{ nav_query }}" aria-label="Bearbeiten: {{ item.title }}" title="Bearbeiten"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4zM14 6l4 4"/></svg></a>{% endif %}
 </div>
