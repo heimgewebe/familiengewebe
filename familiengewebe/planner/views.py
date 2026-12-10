@@ -8,7 +8,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 from .models import Membership, Event, Task, ShoppingItem
 from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm
-from .services import membership, visible, calendar, task_deadlines, create_entry, completion, update_event, update_item, remove_item, OperationConflict
+from .services import membership, visible, ordered_tasks, calendar, task_deadlines, create_entry, completion, update_event, update_item, remove_item, OperationConflict
 from .calendar_core import expand
 from .ical_export import serialize_calendar
 from .pwa_views import offline_binding
@@ -58,15 +58,26 @@ def _section(request):
     return section
 
 
-def _navigation(start, mode, section=""):
+def _list_query(request, section):
+    if section not in ("tasks", "shopping"):
+        return ""
+    query = request.GET.get("q", "").strip()
+    if len(query) > 200 or any(ord(char) < 32 for char in query):
+        raise ValueError("Invalid list query")
+    return query
+
+
+def _navigation(start, mode, section="", query=""):
     params = {"view": mode, "from": start.isoformat()}
     if section:
         params["section"] = section
+    if query and section in ("tasks", "shopping"):
+        params["q"] = query
     return urlencode(params)
 
 
-def _dashboard_url(household_id, start, mode, section=""):
-    return reverse("dashboard", kwargs={"household_id": household_id}) + "?" + _navigation(start, mode, section)
+def _dashboard_url(household_id, start, mode, section="", query=""):
+    return reverse("dashboard", kwargs={"household_id": household_id}) + "?" + _navigation(start, mode, section, query)
 
 
 def _forms(start):
@@ -74,7 +85,7 @@ def _forms(start):
             "task": TaskForm(auto_id="id_task_%s"), "shopping": ShoppingForm(auto_id="id_shopping_%s")}
 
 
-def _context(member, start, end, forms=None, mode="week", section="", create=""):
+def _context(member, start, end, forms=None, mode="week", section="", create="", query=""):
     invalid = []
     events = calendar(member, start, end, invalid_events=invalid)[:201] if section in ("", "today", "calendar") else []
     deadlines = (list(task_deadlines(member, start, end)[:201])
@@ -94,14 +105,19 @@ def _context(member, start, end, forms=None, mode="week", section="", create="")
                 overlaps.update((first.id, second.id))
     previous = ((start - timedelta(days=1)).replace(day=1) if mode == "month"
                 else start - (end-start))
-    tasks = list(visible(Task, member)[:201]) if section in ("", "today", "tasks") else []
-    shopping = list(visible(ShoppingItem, member)[:201]) if section in ("", "today", "shopping") else []
+    tasks = list(ordered_tasks(member).filter(title__icontains=query)[:201]) if section in ("", "today", "tasks") else []
+    shopping = list(visible(ShoppingItem, member).filter(title__icontains=query)[:201]) if section in ("", "today", "shopping") else []
     today = timezone.localdate()
     calendar_focus = today if section == "calendar" and start <= today < end else start
     return {"household": member.household, "member_id": member.pk, "start": start, "end": end,
             "previous": previous, "next": end, "last": end - timedelta(days=1), "days": days,
             "mode": mode, "heading": {"day":"Unser Tag","week":"Unsere Woche","month":"Unser Monat"}[mode],
-            "nav_query": _navigation(start, mode, section), "overlaps": overlaps, "month_padding": range(start.weekday()) if mode == "month" else [],
+            "nav_query": _navigation(start, mode, section, query), "list_query": query,
+            "task_open_more": len(tasks) > 200 and not tasks[200].done,
+            "shopping_open_more": len(shopping) > 200 and not shopping[200].done,
+            "task_done_more": len(tasks) > 200 and tasks[200].done,
+            "shopping_done_more": len(shopping) > 200 and shopping[200].done,
+            "overlaps": overlaps, "month_padding": range(start.weekday()) if mode == "month" else [],
             "section": section, "today": today, "calendar_focus": calendar_focus, "create": create,
             "open_tasks": [row for row in tasks[:200] if not row.done],
             "done_tasks": [row for row in tasks[:200] if row.done],
@@ -119,7 +135,10 @@ def _context(member, start, end, forms=None, mode="week", section="", create="")
 def home(request):
     memberships = Membership.objects.filter(user=request.user, active=True).select_related("household")
     raw = request.GET.get("briefing_date")
-    query = "section=today"
+    section = request.GET.get("section", "today")
+    if section not in ("today", "calendar", "tasks", "shopping"):
+        return HttpResponse("Ungültige Ansicht", status=400)
+    query = urlencode({"section": section})
     if raw is not None:
         try:
             day = date.fromisoformat(raw)
@@ -142,7 +161,9 @@ def dashboard(request, household_id):
     member = membership(request.user, household_id)
     try:
         start, end, mode = _window(request)
-        context = _context(member, start, end, mode=mode, section=_section(request), create=request.GET.get("create", ""))
+        section = _section(request)
+        context = _context(member, start, end, mode=mode, section=section,
+                           create=request.GET.get("create", ""), query=_list_query(request, section))
     except (ValueError, OverflowError):
         return HttpResponse("Ungültiger Zeitraum", status=400)
     return render(request, "planner/dashboard.html", context)
@@ -158,6 +179,7 @@ def add(request, household_id, kind):
         return HttpResponse("Ungültiger Zeitraum", status=400)
     try:
         section = _section(request)
+        query = _list_query(request, section)
     except ValueError:
         return HttpResponse("Ungültige Ansicht", status=400)
     classes = {"event": EventForm, "task": TaskForm, "shopping": ShoppingForm}
@@ -174,7 +196,7 @@ def add(request, household_id, kind):
     forms = _forms(timezone.localdate() if start <= timezone.localdate() < end else start)
     forms[kind] = form
     try:
-        context = _context(member, start, end, forms, mode=mode, section=section, create=kind)
+        context = _context(member, start, end, forms, mode=mode, section=section, create=kind, query=query)
     except (ValueError, OverflowError):
         return HttpResponse("Ungültiger Zeitraum", status=400)
     return render(request, "planner/dashboard.html", context, status=400)
@@ -190,6 +212,7 @@ def mark(request, household_id, kind, item_id):
         return HttpResponse("Ungültiger Zeitraum", status=400)
     try:
         section = _section(request)
+        query = _list_query(request, section)
     except ValueError:
         return HttpResponse("Ungültige Ansicht", status=400)
     model = {"task": Task, "shopping": ShoppingItem}.get(kind)
@@ -201,7 +224,7 @@ def mark(request, household_id, kind, item_id):
     if not completion(member, model, item_id, form.cleaned_data["revision"],
                       form.cleaned_data["done"] == "true"):
         return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
-    return redirect(_dashboard_url(household_id, start, mode, section))
+    return redirect(_dashboard_url(household_id, start, mode, section, query))
 
 
 @login_required
@@ -214,13 +237,14 @@ def item_detail(request, household_id, kind, item_id):
     try:
         start, end, mode = _window(request)
         section = _section(request)
+        query = _list_query(request, section)
     except (ValueError, OverflowError):
         return HttpResponse("Ungültige Ansicht", status=400)
     row = get_object_or_404(model, pk=item_id, owner=member)
-    nav = _navigation(start, mode, section)
+    nav = _navigation(start, mode, section, query)
     context = {"household": member.household, "item": row, "kind": kind,
                "nav_query": nav, "section": section,
-               "back_url": _dashboard_url(household_id, start, mode, section)}
+               "back_url": _dashboard_url(household_id, start, mode, section, query)}
     if request.method == "GET":
         context["form"] = form_class(instance=row)
         return render(request, "planner/item_detail.html", context)
@@ -302,7 +326,7 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
         return JsonResponse(result)
     response = JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin",
         "events": projected,
-        "tasks": _project(visible(Task, member, shared_only=not own_private_tasks).filter(done=False), ("id", "title", "due", "revision")),
+        "tasks": _project(ordered_tasks(member, shared_only=not own_private_tasks).filter(done=False), ("id", "title", "due", "revision")),
         "shopping": _project(visible(ShoppingItem, member, shared_only=True).filter(done=False), ("id", "title", "quantity", "revision"))})
     if offline_editing:
         # Web-only capability hint, without changing the exact shared JSON contract.

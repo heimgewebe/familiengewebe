@@ -58,6 +58,23 @@ await nav(home+"?section=shopping");
 await wait("document.querySelector('h1').innerText==='Einkauf'");
 await ev("(()=>{const f=document.querySelector('form[action*=\"/add/shopping/\"]');f.querySelector('[name=title]').value='Browser quick shopping';f.requestSubmit()})()");
 await wait("!!document.querySelector('[aria-label=\"Erledigen: Browser quick shopping\"]')");
+await cdp("Page.navigate",{url:base+"/?section=shopping"});
+await wait("location.pathname==="+JSON.stringify(home)+" && document.querySelector('h1')?.innerText==='Einkauf' && !!document.querySelector('.list-search')");
+for (const [width,height,mobile] of [[320,740,true],[390,844,true],[820,1180,true]]) {
+  await cdp("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile});
+  await wait("innerWidth==="+width);
+  assert(await ev("document.documentElement.scrollWidth<=innerWidth"));
+}
+await ev("(()=>{const form=document.querySelector('.list-search');form.querySelector('[name=q]').value='Browser quick shopping';form.requestSubmit()})()");
+await wait("new URLSearchParams(location.search).get('q')==='Browser quick shopping' && !!document.querySelector('.entry-list [aria-label=\"Erledigen: Browser quick shopping\"]')");
+assert.equal(await ev("document.querySelectorAll('.entry-list .item').length"),1);
+await ev("document.querySelector('[aria-label=\"Erledigen: Browser quick shopping\"]').click()");
+await wait("new URLSearchParams(location.search).get('q')==='Browser quick shopping' && document.querySelector('.completed')?.open && !!document.querySelector('[aria-label=\"Wieder öffnen: Browser quick shopping\"]')");
+await ev("document.querySelector('[aria-label=\"Wieder öffnen: Browser quick shopping\"]').click()");
+await wait("new URLSearchParams(location.search).get('q')==='Browser quick shopping' && !!document.querySelector('[aria-label=\"Erledigen: Browser quick shopping\"]')");
+await ev("document.querySelector('.list-search a').click()");
+await wait("!new URLSearchParams(location.search).has('q') && document.querySelector('h1')?.innerText==='Einkauf'");
+console.log("PASS direct widget list link, mobile list search, scoped completion and undo");
 await nav(home+"?section=calendar&view=month&from=2027-01-02");
 await wait("!!document.querySelector('.calendar-month')");
 for (const [width,height,mobile] of [[320,740,true],[390,844,true],[820,1180,true],[1180,820,false],[1280,800,false]]) {

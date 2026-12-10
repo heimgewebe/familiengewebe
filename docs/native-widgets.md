@@ -144,3 +144,28 @@ synthetische Tests ersetzen sie nicht.
 
 Lokale Regressionstests: `node --test tests/scriptable_widget.test.mjs`.
 Keine Zusatzabhängigkeit und keine Änderung am Server notwendig.
+
+### Scriptable V7 und direkte Listenansicht
+
+V7 priorisiert datierte offene Aufgaben (überfällig, heute, später; ohne Frist
+zuletzt) vor der 50er-Grenze im vorhandenen Snapshot. Überfällige Einträge
+haben einen sichtbaren Warnmarker. Abgelaufene Uhrzeittermine bleiben
+vorhanden, werden aber zurückgenommen; nur bei vollständiger Kalenderprojektion
+wird der nächste bevorstehende Uhrzeittermin hervorgehoben. Der Zeitstempel
+bezeichnet den erfolgreichen Abruf. Bei dünn belegtem Kalender kann die
+bestehende geschätzte Höhenfläche auf großen Widgets zugunsten der Listen
+umverteilt werden, ohne zusätzliche Zeileneinheiten außerhalb des bisherigen
+Budgets zu beanspruchen. Das ersetzt keine native Geräte-Layoutabnahme.
+
+Listenbereiche verlinken auf die authentifizierte Web-Startseite mit
+`?section=tasks` bzw. `?section=shopping`. Bei mehreren Mitgliedschaften
+bleibt die Haushaltsauswahl erhalten. Kein Token oder Haushaltsparameter im
+Link; kleine Widgets behalten den allgemeinen Startseitenlink. Die
+Vorschau nennt die installierte Skriptversion. Kein neues Enrollment,
+keine Remote-Code-Aktualisierung.
+
+Die vorhandene PWA bietet auf den dedizierten Listenseiten eine
+serverseitige Titelsuche vor der Anzeigegrenze und bewahrt die Suchnavigation
+beim Abhaken bzw. Bearbeiten. Eine Neuanlage wechselt zur vollständigen
+Liste. Suchbegriffe bleiben im privaten Browser-Nutzerweg. Die vorhandenen
+Sichtbarkeitsregeln und Offline-Datenverträge werden nicht erweitert.

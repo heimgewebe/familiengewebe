@@ -30,6 +30,12 @@ def visible(model, member, *, shared_only=False):
     return rows.filter(allowed)
 
 
+def ordered_tasks(member, *, shared_only=False):
+    """Dated tasks first, consistently on SQLite and PostgreSQL, before any cap."""
+    return visible(Task, member, shared_only=shared_only).order_by(
+        "done", F("due").asc(nulls_last=True), "created_at", "id")
+
+
 def task_deadlines(member, start, end, *, shared_only=False, query=""):
     """Open due dates, projected from the existing task; never create events."""
     return visible(Task, member, shared_only=shared_only).filter(
