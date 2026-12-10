@@ -215,3 +215,69 @@ class RecurringTaskConcurrencyTests(TransactionTestCase):
         self.assertEqual(Task.objects.count(), 2)
         self.assertEqual(Task.objects.filter(done=False).count(), 1)
         self.assertEqual(CreationReceipt.objects.count(), 1)
+
+    def test_assistant_completion_no_membership_lock_cycle(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("Requires real PostgreSQL row locking")
+        from base64 import b64encode
+        from .calendar_devices import authenticate_device, issue_device
+
+        owner, other = household()
+        # The two writer implementations share authentication, but acquire the
+        # target row at different points. Exercise both and the personal variant.
+        for endpoint, scope in (
+            ("assistant_access", "assistant"),
+            ("personal_assistant_access", "personal_assist"),
+            ("calendar_assistant", "personal_full"),
+        ):
+            with self.subTest(scope=scope):
+                row = Task.objects.create(owner=owner, title="Synthetic " + scope,
+                                          frequency="weekly", due=date(2027, 1, 1))
+                credentials = {m.pk: issue_device(m.user, m.pk, "Synthetic", scope=scope)
+                               for m in (owner, other)}
+                operations = {m.pk: uuid4() for m in (owner, other)}
+                owner_ready, task_locked = Event(), Event()
+
+                def ordered_auth(*args, **kwargs):
+                    member = authenticate_device(*args, **kwargs)
+                    if member is not None and kwargs.get("lock"):
+                        # Both requests already hold their own authenticated
+                        # membership lock. Reproduce the problematic order.
+                        if member.pk == owner.pk:
+                            owner_ready.set()
+                            if not task_locked.wait(10):
+                                raise AssertionError("Non-owner did not lock task")
+                        else:
+                            if not owner_ready.wait(10):
+                                raise AssertionError("Owner did not lock membership")
+                            Task.objects.select_for_update().get(pk=row.pk)
+                            task_locked.set()
+                    return member
+
+                def finish(member):
+                    close_old_connections()
+                    try:
+                        header = "Basic " + b64encode(
+                            ":".join(credentials[member.pk]).encode()).decode()
+                        return Client().post(reverse(endpoint), {
+                            "action": "completion", "kind": "task",
+                            "operation_id": str(operations[member.pk]),
+                            "item_id": str(row.pk), "revision": 1, "done": True,
+                        }, content_type="application/json", secure=True,
+                            HTTP_AUTHORIZATION=header).status_code
+                    finally:
+                        close_old_connections()
+
+                with patch("familiengewebe.planner.widget_views.authenticate_device", ordered_auth):
+                    with ThreadPoolExecutor(max_workers=2) as pool:
+                        results = list(pool.map(finish, (owner, other)))
+                self.assertEqual(results, [409, 200])
+                row.refresh_from_db()
+                self.assertTrue(row.done)
+                successor = Task.objects.get(pk=row.next_task_id)
+                self.assertEqual((successor.owner_id, successor.visibility, successor.frequency),
+                                 (owner.pk, row.visibility, "weekly"))
+                self.assertFalse(successor.done)
+                self.assertEqual(Task.objects.filter(title=row.title).count(), 2)
+                self.assertEqual(CreationReceipt.objects.filter(
+                    operation_id__in=operations.values()).count(), 1)

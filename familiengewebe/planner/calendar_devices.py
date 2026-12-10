@@ -48,7 +48,9 @@ def active_device(login, *, scope=CalendarDevice.Scope.CALDAV, lock=False):
         return None
     rows = CalendarDevice.objects.select_related("member")
     if lock:
-        rows = rows.select_for_update()
+        # Keep revocation, member deactivation and concurrent writers serialized,
+        # but allow FK key-share checks when another member creates a successor.
+        rows = rows.select_for_update(no_key=True)
     return rows.filter(
         pk=pk, scope=scope, revoked_at__isnull=True, member__active=True, member__user__is_active=True
     ).first()
