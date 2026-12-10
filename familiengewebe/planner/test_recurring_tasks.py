@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 import hashlib
 import json
-from threading import Barrier
+from threading import Barrier, Event
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -11,7 +11,7 @@ from django.contrib.auth import get_user_model
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db import close_old_connections, connection
 from django.http import Http404
-from django.test import TestCase, TransactionTestCase
+from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 
 from .calendar_core import next_task_due
@@ -163,3 +163,55 @@ class RecurringTaskConcurrencyTests(TransactionTestCase):
         self.assertCountEqual(result, [True, False])
         self.assertEqual(Task.objects.count(), 2)
         self.assertEqual(Task.objects.filter(done=False).count(), 1)
+
+    def test_offline_owner_and_member_completion_no_membership_lock_cycle(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("Requires real PostgreSQL row locking")
+        owner, other = household()
+        row = Task.objects.create(owner=owner, title="Synthetic offline routine",
+                                  frequency="weekly", due=date(2027, 1, 1))
+        home = owner.household_id
+        url = reverse("offline_sync", args=[home])
+        owner_ready, task_locked = Event(), Event()
+
+        def ordered_completion(member, *args, **kwargs):
+            # Each request already holds its own membership lock. Force the
+            # non-owner to take the task lock before the owner can acquire it.
+            if member.pk == owner.pk:
+                owner_ready.set()
+                if not task_locked.wait(10):
+                    raise AssertionError("Non-owner did not acquire the task lock")
+            else:
+                if not owner_ready.wait(10):
+                    raise AssertionError("Owner did not acquire the membership lock")
+                Task.objects.select_for_update().get(pk=row.pk)
+                task_locked.set()
+            return completion(member, *args, **kwargs)
+
+        def finish(member):
+            close_old_connections()
+            try:
+                client = Client(enforce_csrf_checks=True)
+                client.force_login(member.user)
+                binding = client.get(reverse("snapshot", args=[home]), secure=True)[
+                    "X-Familiengewebe-Offline-Binding"]
+                bootstrap = client.get(url, secure=True,
+                                       HTTP_X_FAMILIENGEWEBE_OFFLINE_BINDING=binding)
+                response = client.post(url, {
+                    "action": "completion", "kind": "task", "operation_id": str(uuid4()),
+                    "item_id": str(row.pk), "revision": 1, "done": True,
+                }, content_type="application/json", secure=True,
+                    HTTP_X_FAMILIENGEWEBE_OFFLINE_BINDING=binding,
+                    HTTP_X_CSRFTOKEN=bootstrap.json()["csrf"],
+                    HTTP_REFERER="https://testserver/")
+                return response.status_code
+            finally:
+                close_old_connections()
+
+        with patch("familiengewebe.planner.offline_sync.completion", ordered_completion):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = list(pool.map(finish, (owner, other)))
+        self.assertCountEqual(results, [200, 409])
+        self.assertEqual(Task.objects.count(), 2)
+        self.assertEqual(Task.objects.filter(done=False).count(), 1)
+        self.assertEqual(CreationReceipt.objects.count(), 1)
