@@ -2,6 +2,7 @@
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from types import SimpleNamespace
+from .appearance import presentation, resolved_color
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from dateutil.rrule import rrule, DAILY, WEEKLY, MONTHLY, YEARLY
 
@@ -106,7 +107,9 @@ def override_event(event, value):
     return SimpleNamespace(pk=event.pk, owner_id=event.owner_id, revision=event.revision,
         visibility=event.visibility, title=value["title"], start=start, end=end,
         start_at=begin, end_at=finish, zone=value["zone"], frequency="none",
-        repeat_count=1, cancelled_dates=[], occurrence_overrides={})
+        repeat_count=1, cancelled_dates=[], occurrence_overrides={},
+        color=resolved_color(event), important=getattr(event, "important", False),
+        warning_minutes=getattr(event, "warning_minutes", None))
 
 
 def occurrence_value(event, day):
@@ -128,7 +131,9 @@ def occurrence_value(event, day):
     return SimpleNamespace(pk=event.pk, owner_id=event.owner_id, revision=event.revision,
         visibility=event.visibility, title=event.title, start=start, end=end,
         start_at=begin, end_at=finish, zone=event.zone, frequency="none",
-        repeat_count=1, cancelled_dates=[], occurrence_overrides={})
+        repeat_count=1, cancelled_dates=[], occurrence_overrides={},
+        color=resolved_color(event), important=getattr(event, "important", False),
+        warning_minutes=getattr(event, "warning_minutes", None))
 
 
 @dataclass(frozen=True)
@@ -147,6 +152,13 @@ class Occurrence:
     zone: str
     all_day: bool
     frequency: str
+    color: str = ""
+    important: bool = False
+    warning_minutes: int | None = None
+
+    @property
+    def appearance(self):
+        return presentation(self)
 
 
 def expand(event, window_start=None, window_end=None):
@@ -174,6 +186,7 @@ def expand(event, window_start=None, window_end=None):
             or not set(overrides).issubset({d.isoformat() for d in days})
             or (event.frequency == "none" and overrides)):
         raise ValueError("Ungültige Serienausnahmen.")
+    color = resolved_color(event)
     for day in days:
         end_day = day + delta
         if timed:
@@ -204,4 +217,6 @@ def expand(event, window_start=None, window_end=None):
         yield Occurrence(str(event.pk) if event.frequency == "none" else f"{event.pk}:{day.isoformat()}",
                          str(event.pk), event.title, event.visibility, event.owner_id, event.revision,
                          day.isoformat(), display_start, display_end, begin, finish,
-                         event.zone if timed else "", not timed, event.frequency)
+                         event.zone if timed else "", not timed, event.frequency,
+                         color, getattr(event, "important", False),
+                         getattr(event, "warning_minutes", None))

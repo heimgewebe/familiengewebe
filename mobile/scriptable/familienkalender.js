@@ -2,10 +2,10 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-green; icon-glyph: calendar-alt;
 // Familiengewebe: read-only presentation of the existing shared widget API.
-// Version 8: adaptive readable list typography, preserving calendar and section navigation.
+// Version 9: quiet compact chips and optional member/entry appearance metadata.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 8;
+const VERSION = 9;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -60,6 +60,20 @@ function readOptionalDate(item) {
   }
   return null;
 }
+function entryAppearance(item, now) {
+  // Optional additive metadata: an old backend keeps the neutral V7 palette.
+  const a = item && item.appearance;
+  if (!a || typeof a !== 'object' || Array.isArray(a)) return undefined;
+  const color = typeof a.color === 'string' && /^#[0-9a-f]{6}$/i.test(a.color) ? a.color : '';
+  const important = a.important === true && a.done !== true && item.done !== true;
+  const at = typeof a.attention_at === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/.test(a.attention_at)
+    ? Date.parse(a.attention_at) : NaN;
+  const valid = Number.isFinite(at) && Number.isInteger(a.warning_minutes)
+    && a.warning_minutes >= 1 && a.warning_minutes <= 10080 && typeof a.expires === 'boolean';
+  const near = important && valid && +now < at && at - +now <= a.warning_minutes * 60000;
+  const overdue = important && valid && +now >= at && !a.expires;
+  return {color, important, near, overdue};
+}
 function project(raw, now = new Date()) {
   if (!raw || raw.schema_version !== 1 || raw.display_zone !== 'Europe/Berlin') fail('Unbekannter Kalender-Datenvertrag');
   const start = day(raw.from), end = day(raw.to_exclusive), n = (end - start) / DAY;
@@ -91,7 +105,7 @@ function project(raw, now = new Date()) {
           title: e.title.trim().slice(0, 150) || 'Termin',
           time: e.all_day || +d.date === a ? time : 'Fortsetzung',
           past: finish !== null && finish <= +now,
-          next: false
+          next: false, appearance: entryAppearance(e, now)
         };
         d.events.push(entry);
         if (+d.date === a) projected.push(entry);
@@ -111,19 +125,19 @@ function project(raw, now = new Date()) {
     .map(item => {
       const date = readOptionalDate(item);
       const urgency = !date ? 'undated' : date < raw.from ? 'overdue' : date === raw.from ? 'today' : 'later';
-      return { title: readTitle(item, 'Aufgabe'), date, urgency };
+      return { title: readTitle(item, 'Aufgabe'), date, urgency, appearance: entryAppearance(item, now) };
     })
     .sort((a,b) => (a.date || '9999-12-31').localeCompare(b.date || '9999-12-31'));
   for (const task of tasks) {
     if (!task.date) continue;
     const index = (day(task.date) - start) / DAY;
     if (index >= 0 && index < days.length) {
-      days[index].deadlines.push({ title: task.title, time: 'Fällig', deadline: true });
+      days[index].deadlines.push({ title: task.title, time: 'Fällig', deadline: true, appearance: task.appearance });
     }
   }
   const shopping = raw.shopping.items.filter(item => item && item.done !== true)
     .map(item => ({ title: readTitle(item, 'Einkauf'),
-      quantity: typeof item.quantity === 'string' ? item.quantity.trim().replace(/\s+/g, ' ').slice(0, 100) : '' }));
+      quantity: typeof item.quantity === 'string' ? item.quantity.trim().replace(/\s+/g, ' ').slice(0, 100) : '', appearance: entryAppearance(item, now) }));
   return { days, tasks, shopping, fetchedAt: +now, tasksTruncated: raw.tasks.truncated,
     shoppingTruncated: raw.shopping.truncated,
     incomplete: eventIncomplete || raw.tasks.truncated || raw.shopping.truncated };
@@ -185,6 +199,19 @@ function palette() {
     overdueSoft: dyn('#F2E0D9', '#54352D')
   };
 }
+function tintedChip(appearance) {
+  if (!appearance || !/^#[0-9a-f]{6}$/i.test(appearance.color)) return null;
+  const rgb = [1,3,5].map(i => parseInt(appearance.color.slice(i,i+2),16));
+  const mix = (base, weight) => rgb.map((n,i) => Math.round(base[i]*(1-weight)+n*weight));
+  const hex = ns => '#'+ns.map(n=>n.toString(16).padStart(2,'0')).join('');
+  const foreground = ns => {
+    const v=ns.map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4);
+    return .2126*v[0]+.7152*v[1]+.0722*v[2]>.179?'#000000':'#FFFFFF';
+  };
+  const light=mix([246,244,239],.30), dark=mix([34,55,47],.42);
+  return {bg:Color.dynamic(new Color(hex(light)),new Color(hex(dark))),
+    fg:Color.dynamic(new Color(foreground(light)),new Color(foreground(dark)))};
+}
 function txt(parent, s, size, color, bold = false, lines = 1, opacity = 1) {
   const t = parent.addText(String(s));
   t.font = bold ? Font.semiboldSystemFont(size) : Font.systemFont(size);
@@ -192,6 +219,7 @@ function txt(parent, s, size, color, bold = false, lines = 1, opacity = 1) {
   t.textOpacity = opacity;
   t.lineLimit = lines;
   t.minimumScaleFactor = 0.72;
+  t.leftAlignText();
   return t;
 }
 // Scriptable exposes widget family, not the measured layout rectangle.
@@ -281,13 +309,18 @@ function addDayCell(parent, cell, p, metrics, isFirst) {
   for (const e of visible) {
     const chip = col.addStack();
     chip.layoutVertically();
-    chip.backgroundColor = e.deadline || e.next ? p.accentSoft : p.card;
-    if (e.next) { chip.borderWidth = 1; chip.borderColor = p.accent; }
+    const look = tintedChip(e.appearance);
+    const attention = e.appearance && (e.appearance.near || e.appearance.overdue);
+    chip.backgroundColor = look ? look.bg : e.deadline || e.next ? p.accentSoft : p.card;
+    if (attention) { chip.borderWidth = 2; chip.borderColor = p.overdue; }
+    else if (e.next) { chip.borderWidth = 1; chip.borderColor = p.accent; }
     chip.cornerRadius = 5;
     chip.setPadding(compact ? 2 : 3, 4, compact ? 2 : 3, 4);
     chip.spacing = 0;
-    txt(chip, e.next ? `→ ${e.time}` : e.time, 9, e.past ? p.muted : p.accent, true);
-    txt(chip, e.title, 11, e.past ? p.muted : p.fg, !e.past, metrics.height >= 150 ? 2 : 1);
+    const mark = attention ? '! ' : e.appearance && e.appearance.important ? '★ ' : '';
+    txt(chip, mark + (e.next ? `→ ${e.time}` : e.time), 9,
+      look ? look.fg : e.past ? p.muted : p.accent, true);
+    txt(chip, e.title, 11, look ? look.fg : e.past ? p.muted : p.fg, !e.past, metrics.height >= 150 ? 2 : 1);
   }
   if (entries.length > visible.length) txt(col, `+${entries.length - visible.length} weitere`, 10, p.muted);
   col.addSpacer();
@@ -329,7 +362,7 @@ function planTasks(items, budget, rowLimit, format = formatTaskLine, style = DEF
       rows.push(row); usedHeight += lines;
     }
     row.used += width + (row.items.length ? TASK_GAP : 0);
-    row.items.push({label, width, lines, urgency: item.urgency}); shown++;
+    row.items.push({label, width, lines, urgency: item.urgency, appearance: item.appearance}); shown++;
   }
   return {rows, shown};
 }
@@ -391,10 +424,15 @@ function addList(parent, spec, p, compact, stamp = '', home = null, style = DEFA
       const inset = style.font > TASK_FONT ? 4 : 2;
       chip.setPadding(inset, 6, inset, 6); chip.spacing = 4;
       const overdue = item.urgency === 'overdue', today = item.urgency === 'today';
-      chip.backgroundColor = overdue ? p.overdueSoft : today ? p.accentSoft : spec.mark === '–' ? p.card2 : p.card;
+      const a = item.appearance, look = tintedChip(a);
+      const attention = a && (a.near || a.overdue);
+      chip.backgroundColor = look ? look.bg : overdue ? p.overdueSoft : today ? p.accentSoft : spec.mark === '–' ? p.card2 : p.card;
       chip.cornerRadius = 6;
-      txt(chip, overdue ? '!' : spec.mark, style.font, overdue ? p.overdue : p.accent, true);
-      txt(chip, item.label, style.font, overdue ? p.overdue : p.fg, today || overdue, item.lines);
+      if (attention) { chip.borderWidth = 2; chip.borderColor = p.overdue; }
+      const mark = attention || overdue ? '!' : a && a.important ? '★' : spec.mark;
+      txt(chip, mark, style.font, look ? look.fg : overdue ? p.overdue : p.accent, true);
+      txt(chip, item.label, style.font, look ? look.fg : overdue ? p.overdue : p.fg, today || overdue || attention, item.lines);
+      chip.addSpacer();
     }
     row.addSpacer();
   }
@@ -429,13 +467,13 @@ function adaptiveMetrics(data, family, screen) {
   // Keep the normal day header and two-line calendar chips on enlarged
   // layouts. At most one entry per day may trade unused height for the lists.
   const compactHeight = density === 0 ? 105 : density === 1 ? 150 : base.height;
-  const few = !data.tasksTruncated && !data.shoppingTruncated
-    && data.tasks.length <= 4 && data.shopping.length <= 4;
-  for (const font of [18, 16, 14]) {
+  // V9 restores the compact V7 flow; no full-width single-item bars.
+  // Typography is a modest improvement, not the dominant layout goal.
+  for (const font of [14, 13]) {
     // Includes line height, vertical padding, row gap and a conservative
     // extra header allowance. Never exceed V7's estimated combined budget.
     const rowHeight = Math.ceil(font * 1.5 + 10);
-    for (const stacked of few ? [true, false] : [false]) {
+    for (const stacked of [false]) {
       for (const height of [...new Set([base.height, compactHeight])]) {
         const taskRows = Math.min(7, Math.floor((totalHeight - height - 8) / rowHeight));
         if (taskRows < 1) continue;
@@ -479,11 +517,9 @@ function makeWidget(c, data, message, family) {
   const cells = planDays(data.days, metrics.width);
   cells.forEach((cell, i) => addDayCell(row, cell, p, metrics, i === 0));
   if (metrics.taskRows) {
-    // Keep lists immediately below the calendar instead of leaving a large
-    // flexible band between the two areas when typography is enlarged.
-    if (metrics.listStyle) w.addSpacer(8); else w.addSpacer();
+    // Restore the quiet V7 separation and keep the calendar dominant.
+    w.addSpacer();
     addLists(w, data, p, metrics, family, c && c.home);
-    if (metrics.listStyle) w.addSpacer();
   } else {
     w.addSpacer();
     if (smallShopping) {

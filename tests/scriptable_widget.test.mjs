@@ -10,7 +10,7 @@ const body = source.replace(/await main\(\);\s*Script\.complete\(\);\s*$/, '');
 class Stack {
   constructor() { this.children = []; this.spacing = 0; }
   addStack() { const s = new Stack(); this.children.push(s); return s; }
-  addText(text) { const t = { text }; this.children.push(t); return t; }
+  addText(text) { const t = { text, leftAlignText() { this.leftAligned = true; } }; this.children.push(t); return t; }
   addSpacer() {}
   layoutHorizontally() { this.horizontal = true; }
   layoutVertically() { this.horizontal = false; }
@@ -18,7 +18,7 @@ class Stack {
   topAlignContent() {}
   setPadding(...padding) { this.padding = padding; }
 }
-class Color { static dynamic(a) { return a; } }
+class Color { constructor(hex) { this.hex=hex; } static dynamic(a) { return a; } }
 class Size { constructor(width, height) { Object.assign(this, {width, height}); } }
 const keychain = new Map();
 const ctx = vm.createContext({
@@ -199,7 +199,7 @@ test('list tap targets are credential-free same-origin and small retains one tar
 });
 
 
-test('sparse real-world shape uses larger readable lists without changing calendar or links',()=>{
+test('sparse real-world shape uses compact readable lists without changing calendar or links',()=>{
   const raw={...snapshot([],[
     {title:'Fällige Aufgabe',due:'2026-04-03'},{title:'Zweite Aufgabe'},{title:'Dritte Aufgabe'}
   ],[{title:'Erster Artikel'},{title:'Zweiter Artikel'},{title:'Dritter Artikel'}]),
@@ -207,18 +207,17 @@ test('sparse real-world shape uses larger readable lists without changing calend
   const d=api.project(raw,now),screen={width:820,height:1180};
   const m=api.adaptiveMetrics(d,'extraLarge',screen);
   const base=api.widgetMetrics('extraLarge',screen);
-  assert.ok(m.listStyle.font>=16);
-  assert.equal(m.listStyle.stacked,true);
+  assert.ok(m.listStyle.font>=13 && m.listStyle.font<=14);
+  assert.equal(m.listStyle.stacked,false);
   assert.ok(m.height>=150 && m.height<=base.height);
   assert.ok(m.height+Math.ceil(m.listStyle.font*1.5+10)*m.taskRows+8<=base.height+28*4);
   assert.deepEqual(json(api.planDays(d.days,m.width)),json(api.planDays(d.days,base.width)));
   const specs=api.listPlans(d,m.width,m.taskRows,m.listStyle);
   assert.deepEqual(json(specs.map(s=>s.plan.shown)),[3,3]);
   for (const spec of specs) {
-    assert.equal(spec.plan.rows.length,3);
     for (const row of spec.plan.rows) {
-      assert.equal(row.items.length,1);
-      assert.equal(row.items[0].width,spec.width);
+      assert.ok(row.used<=spec.width);
+      assert.ok(row.items.every(item=>item.width<spec.width));
     }
   }
   const w=widget(d,'extraLarge');
@@ -259,4 +258,25 @@ test('enlargement never trades either list visibility for typography on sparse o
       }
     }
   }
+});
+
+test('optional personal colors and time-critical importance are independent; old API is neutral',()=>{
+  const base={color:"#C486AA",important:true,warning_minutes:60,attention_at:"2026-03-29T10:30:00Z",expires:false,done:false};
+  const d=api.project(snapshot([],[
+    {title:"Near",appearance:base},{title:"Ordinary",appearance:{...base,important:false}},
+    {title:"Past",appearance:{...base,attention_at:"2026-03-29T09:00:00Z"}},
+    {title:"Invalid",appearance:{...base,color:"url(bad)",attention_at:"invalid"}}
+  ],[{title:"Old client"}]),now);
+  const a=d.tasks.find(x=>x.title==="Near").appearance;
+  assert.equal(a.color,"#C486AA"); assert.equal(a.near,true);assert.equal(a.overdue,false);
+  assert.equal(d.tasks.find(x=>x.title==="Ordinary").appearance.near,false);
+  assert.equal(d.tasks.find(x=>x.title==="Past").appearance.overdue,true);
+  assert.equal(d.tasks.find(x=>x.title==="Invalid").appearance.color,"");
+  assert.equal(d.tasks.find(x=>x.title==="Invalid").appearance.near,false);
+  assert.equal(d.shopping[0].appearance,undefined);
+  const w=widget(d,"extraLarge");
+  const nodes=node=>node.children?[node,...node.children.flatMap(nodes)]:[node];
+  const all=nodes(w);
+  assert.ok(all.some(n=>n.borderWidth===2 && n.backgroundColor && n.backgroundColor.hex!=="#E8F0E8"));
+  assert.ok(all.some(n=>n.text==="Near" && n.leftAligned===true));
 });

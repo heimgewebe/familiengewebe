@@ -9,6 +9,7 @@ from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from .models import Membership, Event, Task, ShoppingItem, Owned, CreationReceipt
 from .calendar_core import expand, MAX_CANDIDATES, series_bounds, occurrence_value, event_zone, next_task_due
+from .appearance import normalize_color, MAX_WARNING_MINUTES
 from datetime import timedelta
 
 
@@ -32,7 +33,7 @@ def visible(model, member, *, shared_only=False):
 
 def ordered_tasks(member, *, shared_only=False):
     """Dated tasks first, consistently on SQLite and PostgreSQL, before any cap."""
-    return visible(Task, member, shared_only=shared_only).order_by(
+    return visible(Task, member, shared_only=shared_only).select_related("owner").order_by(
         "done", F("due").asc(nulls_last=True), "created_at", "id")
 
 
@@ -40,7 +41,7 @@ def task_deadlines(member, start, end, *, shared_only=False, query=""):
     """Open due dates, projected from the existing task; never create events."""
     return visible(Task, member, shared_only=shared_only).filter(
         done=False, due__gte=start, due__lt=end, title__icontains=query
-    ).order_by("due", "created_at", "id")
+    ).select_related("owner").order_by("due", "created_at", "id")
 
 
 def calendar(member, start, end, *, shared_only=False, invalid_events=None):
@@ -48,7 +49,7 @@ def calendar(member, start, end, *, shared_only=False, invalid_events=None):
     candidates = visible(Event, member, shared_only=shared_only).filter(
         Q(series_start__lt=end + timedelta(days=2)) |
         Q(series_start__isnull=True, start__lt=end + timedelta(days=2)),
-        removed=False, series_end__gte=start - timedelta(days=2))
+        removed=False, series_end__gte=start - timedelta(days=2)).select_related("owner")
     rows = list(candidates[:MAX_CANDIDATES + 1])
     if len(rows) > MAX_CANDIDATES:
         raise ValueError("Zu viele Kalenderreihen für diese Abfrage.")
@@ -86,6 +87,11 @@ def create_entry(member, form):
     # The ordinary-task digest stays exactly compatible with old receipts.
     if isinstance(row, Task) and row.frequency != "none":
         payload["frequency"] = row.frequency
+    # Preserve pre-0014 operation digests when style fields are absent/default.
+    for field, default in (("color", ""), ("important", False), ("warning_minutes", None)):
+        value = getattr(row, field)
+        if value != default:
+            payload[field] = value
     canonical = json.dumps(payload, cls=DjangoJSONEncoder, sort_keys=True,
                            separators=(",", ":"), ensure_ascii=False)
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -129,7 +135,8 @@ def completion(member, model, item_id, revision, done, *, shared_only=False):
             if row.frequency != "none":
                 successor = Task(owner=row.owner, title=row.title, visibility=row.visibility,
                                  due=next_task_due(row.due, row.frequency, timezone.localdate()),
-                                 frequency=row.frequency)
+                                 frequency=row.frequency, color=row.color,
+                                 important=row.important, warning_minutes=row.warning_minutes)
                 changes["next_task_id"] = successor.pk
         elif not done and row.done:
             changes["completed_at"] = None
@@ -226,13 +233,31 @@ def event_update_data(row, fields):
     return form_data
 
 
+PRESENTATION_FIELDS = {"color", "important", "warning_minutes"}
+
+
+def validated_presentation_changes(changes):
+    """Style edits share existing owner/revision CAS; no permission expansion."""
+    changes = dict(changes)
+    if "color" in changes:
+        changes["color"] = normalize_color(changes["color"])
+    if "important" in changes and type(changes["important"]) is not bool:
+        raise ValueError("Invalid importance")
+    if "warning_minutes" in changes:
+        n = changes["warning_minutes"]
+        if n is not None and (type(n) is not int or not 1 <= n <= MAX_WARNING_MINUTES):
+            raise ValueError("Invalid warning interval")
+    return changes
+
+
 def update_event(member, item_id, revision, changes, *, shared_only=False):
     """Only the owner edits definitions; all edits check the target revision."""
     if not 1 <= revision < 2147483647:
         raise ValueError("Invalid revision")
     if set(changes) - {"title", "visibility", "start", "end", "start_at", "end_at",
-                       "zone", "frequency", "repeat_count", "cancelled_dates", "occurrence_overrides", "removed"}:
+                       "zone", "frequency", "repeat_count", "cancelled_dates", "occurrence_overrides", "removed"} - PRESENTATION_FIELDS:
         raise ValueError("Invalid event change")
+    changes = validated_presentation_changes(changes)
     rows = Event.objects.filter(pk=item_id, owner=member, removed=False)
     if shared_only:
         rows = rows.filter(visibility=Owned.Visibility.SHARED)
@@ -259,8 +284,12 @@ def update_item(member, model, item_id, revision, changes):
                ShoppingItem: {"title", "visibility", "quantity"}}
     if model not in allowed or not 1 <= revision < 2147483647:
         raise ValueError("Invalid item change")
-    if set(changes) != allowed[model]:
+    fields = set(changes)
+    # Ordinary edits still require their complete existing field set.
+    # Presentation-only updates are an explicit bounded variant of the same CAS.
+    if fields != PRESENTATION_FIELDS and (fields - PRESENTATION_FIELDS != allowed[model]):
         raise ValueError("Invalid item fields")
+    changes = validated_presentation_changes(changes)
     rows = model.objects.filter(pk=item_id, owner=member)
     if rows.filter(revision=revision).update(**changes, revision=F("revision") + 1):
         return True

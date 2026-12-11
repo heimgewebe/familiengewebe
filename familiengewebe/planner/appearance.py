@@ -1,0 +1,81 @@
+"""One presentation contract; no scheduling, permissions or copied domain state."""
+import re
+from datetime import datetime, time, timedelta, timezone
+from django.core.exceptions import ValidationError
+
+HEX = re.compile(r"#[0-9a-fA-F]{6}\Z", re.ASCII)
+MAX_THEMES = 16
+MAX_WARNING_MINUTES = 10080
+
+
+def valid_color(value):
+    return isinstance(value, str) and HEX.fullmatch(value) is not None
+
+
+def normalize_color(value):
+    if value == "":
+        return ""
+    if not valid_color(value):
+        raise ValidationError("Farbe bitte als #RRGGBB wählen.")
+    return value.upper()
+
+
+def validate_color(value):
+    normalize_color(value)
+
+
+def validate_themes(value):
+    if not isinstance(value, dict) or len(value) > MAX_THEMES:
+        raise ValidationError("Höchstens 16 Themenfarben.")
+    for name, color in value.items():
+        if (not isinstance(name, str) or not name.strip() or name != name.strip()
+                or len(name) > 40 or any(ord(c) < 32 or ord(c) == 127 for c in name)
+                or not valid_color(color)):
+            raise ValidationError("Ungültige Themenfarbe.")
+
+
+def resolved_color(entry):
+    # Invalid legacy or out-of-band values never reach CSS. Inheritance is
+    # dynamic; an explicit entry color is independent of later palette edits.
+    color = getattr(entry, "color", "")
+    if valid_color(color):
+        return color.upper()
+    owner = getattr(entry, "owner", None)
+    color = getattr(owner, "display_color", "")
+    return color.upper() if valid_color(color) else ""
+
+
+def _instant(day):
+    from .calendar_core import HOUSEHOLD_ZONE, local_instant
+    return local_instant(day, time.min, HOUSEHOLD_ZONE)
+
+
+def _iso(value):
+    return value.astimezone(timezone.utc).isoformat() if value is not None else ""
+
+
+def presentation(entry):
+    """Metadata for already-authorized rows/occurrences only.
+
+    Timed appointments warn before their beginning; all-day entries before
+    their exclusive end. Date-only tasks expire at the end of the Berlin
+    day. Undated tasks and shopping may be important, not time-critical.
+    A completed task retains its stored style but never warns.
+    """
+    important = bool(getattr(entry, "important", False))
+    minutes = getattr(entry, "warning_minutes", None)
+    is_event = hasattr(entry, "start") and hasattr(entry, "end")
+    target = None
+    try:
+        if is_event:
+            target = getattr(entry, "start_at", None) or _instant(entry.end)
+        elif getattr(entry, "due", None) is not None:
+            target = _instant(entry.due + timedelta(days=1))
+    except (ValueError, OverflowError, TypeError):
+        # A malformed date cannot fabricate an urgent moment.
+        target = None
+    if type(minutes) is not int or not 1 <= minutes <= MAX_WARNING_MINUTES:
+        minutes = 60 if is_event and getattr(entry, "start_at", None) is not None else 1440
+    return {"color": resolved_color(entry), "important": important,
+            "warning_minutes": minutes, "attention_at": _iso(target),
+            "expires": is_event, "done": bool(getattr(entry, "done", False))}
