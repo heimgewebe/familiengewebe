@@ -5,7 +5,7 @@ No database access, local family cache, public HTTP listener or generic proxy.
 from __future__ import annotations
 
 import base64
-from datetime import date
+from datetime import date, timedelta
 from http.client import HTTPException
 import json
 import os
@@ -271,6 +271,38 @@ class FamilyClient:
                                     done=False)
         return result
 
+    def calendar_day_plan(self, *, from_date=None, scope="visible"):
+        self._list_only("task", scope)
+        query = {"days": 1, "scope": scope, "plan": "day"}
+        if from_date is not None:
+            query["from"] = date.fromisoformat(from_date).isoformat()
+        result = self._request("?" + urlencode(query))
+        try:
+            day = date.fromisoformat(result["from"])
+            if (from_date is not None and day.isoformat() != query["from"]
+                    or result["to_exclusive"] != (day + timedelta(days=1)).isoformat()):
+                raise ValueError
+            for key in ("events", "tasks", "shopping"):
+                section = result[key]
+                if not isinstance(section["items"], list) or type(section["truncated"]) is not bool:
+                    raise ValueError
+            gaps = result["unoccupied_timed_intervals"]
+            if result["events"]["truncated"]:
+                if gaps is not None:
+                    raise ValueError
+            elif not isinstance(gaps, list):
+                raise ValueError
+            for key, kind in (("tasks", "task"), ("shopping", "shopping")):
+                for row in result[key]["items"]:
+                    self._list_readback({"kind": kind, "item": row}, kind,
+                                        visibility="shared" if scope == "shared" else None,
+                                        done=False)
+                    if row["visibility"] == "private" and not row["owned"]:
+                        raise ValueError
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            raise FamilyError("Inkompatibler Tagesplan.") from None
+        return result
+
     @staticmethod
     def _event_readback(result, *, item_id=None, operation=None, visibility=None):
         try:
@@ -352,6 +384,12 @@ class FamilyClient:
                         scope="visible", fields=None, visibility=None,
                         occurrence_date=None, revision=None, operation_id=None):
         self._calendar_only()
+        if action == "day_plan":
+            if (item_id is not None or q is not None or fields or visibility is not None
+                    or occurrence_date is not None or revision is not None or operation_id is not None
+                    or type(days) is not int or days not in (1, 7)):
+                raise FamilyError("Tagesplan akzeptiert nur ein Datum und Sichtbarkeit.")
+            return self.calendar_day_plan(from_date=from_date, scope=scope)
         if action == "operation":
             if (item_id is not None or q is not None or fields or visibility is not None
                     or occurrence_date is not None or revision is not None or scope != "visible"
@@ -546,7 +584,7 @@ def make_server(client):
         # Keep read-only queries separate from effects so they do not inherit
         # destructive tool annotations. The scoped server rejects list writes.
         @server.tool(annotations=read_only)
-        def kalender_lesen(action: Literal["search", "get", "operation"] = "search",
+        def kalender_lesen(action: Literal["search", "get", "operation", "day_plan"] = "search",
                            item_id: str | None = None, q: str | None = None,
                            days: int = 7, from_date: str | None = None,
                            scope: Literal["visible", "shared"] = "visible",
@@ -554,6 +592,10 @@ def make_server(client):
             """Gemeinsame und eigene private Termine lesen; scope=shared nur gemeinsame.
             Persönliche Vollassistenz liefert zusätzlich task_deadlines (offene Aufgabenfristen).
             Aufgaben mit liste_bearbeiten ändern, nicht als Termin.
+            day_plan: Vollassistenz, ein Tag (from_date, Standard heute), Termine,
+            offene Aufgaben nach Frist und Einkauf in einer Abfrage. Zeitlücken
+            sind nur unbelegte sichtbare Uhrzeitbereiche, keine garantierte
+            persönliche Verfügbarkeit. Bei unvollständigem Kalender keine Lücken.
             search: Zeitraum und optionale Titelsuche q. get: item_id oder eindeutiges q.
             Mehrere Definitionen oder unvollständige Suche liefern eine Auswahl.
             operation: eigene Operations-ID nach unklarem Schreiben lesen; committed
