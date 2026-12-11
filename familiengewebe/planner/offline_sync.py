@@ -14,7 +14,8 @@ from django.views.decorators.http import require_http_methods
 from .forms import EventForm, ShoppingForm, TaskForm
 from .models import CreationReceipt, Event, Membership, Owned, ShoppingItem, Task
 from .pwa_views import offline_binding
-from .services import OperationConflict, completion, create_entry, update_event, visible
+from .services import (OperationConflict, completion, create_entry, update_event, visible,
+                       validated_presentation_changes, PRESENTATION_FIELDS)
 
 MODELS = {"event": Event, "task": Task, "shopping": ShoppingItem}
 FORMS = {"event": EventForm, "task": TaskForm, "shopping": ShoppingForm}
@@ -82,23 +83,31 @@ def _parse(request):
     return raw
 
 
-def _create(member, kind, operation, raw, *, visibility=Owned.Visibility.SHARED):
+def _appearance_fields(kind):
+    return PRESENTATION_FIELDS - {"warning_minutes"} if kind == "shopping" else PRESENTATION_FIELDS
+
+
+def _create(member, kind, operation, raw, *, visibility=Owned.Visibility.SHARED, allow_appearance=False):
     # Visibility is a trusted caller decision, never a free payload field.
     if visibility not in Owned.Visibility.values:
         raise InvalidOperation
     if set(raw) != {"action", "kind", "operation_id", "fields"}:
         raise InvalidOperation
     fields = raw["fields"]
-    if not isinstance(fields, dict) or set(fields) - CREATE_FIELDS[kind]:
+    style_fields = _appearance_fields(kind) if allow_appearance else set()
+    if not isinstance(fields, dict) or set(fields) - CREATE_FIELDS[kind] - style_fields:
         raise InvalidOperation
+    style = validated_presentation_changes({k: v for k, v in fields.items() if k in style_fields})
     # Explicit primitive allowlist; never accept visibility, owner or arbitrary model fields.
     for key, value in fields.items():
+        if key in style_fields:
+            continue
         if key == "repeat_count":
             if type(value) is not int or not 1 <= value <= 100:
                 raise InvalidOperation
         else:
             _text(value, 200)
-    form = FORMS[kind]({**fields, "visibility": visibility,
+    form = FORMS[kind]({**fields, **style, "visibility": visibility,
                         "operation_id": operation})
     if not form.is_valid():
         raise InvalidOperation

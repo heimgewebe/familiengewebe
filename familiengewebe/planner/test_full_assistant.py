@@ -492,7 +492,8 @@ class FullListTests(PersonalAssistantTests):
             def open(self, request, timeout):
                 uri = urlsplit(request.full_url)
                 path = uri.path + ("?" + uri.query if uri.query else "")
-                headers = {"secure": True, "HTTP_AUTHORIZATION": request.get_header("Authorization")}
+                headers = {"secure": True, "HTTP_AUTHORIZATION": request.get_header("Authorization"),
+                           "HTTP_X_FAMILIENGEWEBE_APPEARANCE": request.get_header("X-familiengewebe-appearance", "")}
                 calls.append(request.get_method())
                 if request.get_method() == "GET":
                     response = django_client.get(path, **headers)
@@ -510,8 +511,11 @@ class FullListTests(PersonalAssistantTests):
                                  "password": credential[1], "scope": "personal_full"}, opener=Opener())
         client, other = adapter(self.full), adapter(self.other_full)
         for kind in ("task", "shopping"):
-            row = client.list_action(kind, "create", fields={"title": "Synthetic fixture"}, visibility="private")["item"]
+            row = client.list_action(kind, "create", fields={"title": "Synthetic fixture",
+                "color": "#12ab34", "important": True}, visibility="private")["item"]
             self.assertEqual((row["revision"], row["owned"]), (1, True))
+            self.assertEqual(row["appearance"]["configured_color"], "#12AB34")
+            self.assertTrue(row["appearance"]["important"])
             key = row["id"]
             self.assertEqual(other.list_search(kind)["items"], [])
             with self.assertRaisesRegex(FamilyError, "nicht verfügbar"):
@@ -519,6 +523,8 @@ class FullListTests(PersonalAssistantTests):
             calls.clear()
             row = client.list_action(kind, "update", q="Synthetic", fields={"title": "Synthetic renamed"})["item"]
             self.assertEqual((row["id"], row["title"], row["revision"]), (key, "Synthetic renamed", 2))
+            self.assertEqual(row["appearance"]["configured_color"], "#12AB34")
+            self.assertTrue(row["appearance"]["important"])
             self.assertEqual(calls, ["GET", "POST"])
             self.assertTrue(client.list_action(kind, "completion", item_id=key, done=True)["item"]["done"])
             self.assertFalse(client.list_action(kind, "completion", item_id=key, done=False)["item"]["done"])
@@ -631,3 +637,108 @@ class FullListTests(PersonalAssistantTests):
         self.assertEqual(CreationReceipt.objects.count(), 1)
         revoke_device(self.a, self.full[0])
         self.assertEqual(status(self.full).status_code, 401)
+
+
+    def test_v9_full_assistant_appearance_owner_revision_and_legacy(self):
+        from .models import Task, ShoppingItem, CreationReceipt
+        self.ma.display_color="#12AB34"
+        self.ma.theme_colors={"Not projected":"#F1F1F1"}
+        self.ma.save(update_fields=["display_color","theme_colors"])
+        self.mb.display_color="#AB12CD";self.mb.save(update_fields=["display_color"])
+        raw={"kind":"task","action":"create","operation_id":str(uuid4()),"visibility":"private",
+             "fields":{"title":"Synthetic style","due":"2027-01-02","color":"#aabbcc",
+                       "important":True,"warning_minutes":90}}
+        response=self.post(raw,self.path,self.full)
+        self.assertEqual(response.status_code,200,response.content)
+        row=response.json()["item"]; key=row["id"]
+        self.assertEqual((row["appearance"]["configured_color"],row["appearance"]["important"],
+                          row["appearance"]["configured_warning_minutes"]),("#AABBCC",True,90))
+        self.assertEqual(self.post(raw,self.path,self.full).json(),response.json())
+        self.assertEqual(self.post({**raw,"fields":{**raw["fields"],"color":"#000000"}},
+                                    self.path,self.full).status_code,409)
+        self.assertNotIn("appearance",self.read_list("task",item_id=key).json()["item"])
+        def read(kind,credential=None,**query):
+            return self.client.get(self.path,{"kind":kind,**query},secure=True,
+                HTTP_AUTHORIZATION=self.auth(credential or self.full),
+                HTTP_X_FAMILIENGEWEBE_APPEARANCE="1")
+        self.assertEqual(read("task",item_id=key).json()["item"]["appearance"],row["appearance"])
+        self.assertEqual(read("task",self.other_full,item_id=key).status_code,404)
+        self.assertEqual(read("task",item_id=key,scope="shared").status_code,404)
+        shared=Task.objects.create(owner=self.mb,title="Shared synthetic",important=True)
+        other=read("task",item_id=str(shared.pk)).json()["item"]["appearance"]
+        self.assertEqual(other["color"],"#AB12CD")
+        self.assertNotIn("configured_color",other)
+        self.assertEqual(self.write_list("task","update",self.full,item_id=str(shared.pk),
+            fields={"color":"#112233"}).status_code,404)
+        update={"kind":"task","action":"update","operation_id":str(uuid4()),"item_id":key,
+                "revision":1,"fields":{"color":"","important":False,"warning_minutes":None}}
+        result=self.post(update,self.path,self.full)
+        self.assertEqual(result.status_code,200,result.content)
+        a=result.json()["item"]["appearance"]
+        self.assertEqual((a["configured_color"],a["color"],a["important"],a["configured_warning_minutes"]),
+                         ("","#12AB34",False,None))
+        self.assertEqual(self.post({**update,"operation_id":str(uuid4())},self.path,self.full).status_code,409)
+        for field in ({"color":"url(x)"},{"important":"true"},{"warning_minutes":True},{"warning_minutes":10081}):
+            self.assertEqual(self.write_list("task","update",item_id=key,fields=field).status_code,400)
+        item=Task.objects.get(pk=key)
+        self.assertEqual((item.revision,item.visibility,item.color,item.important),(2,"private","",False))
+        self.assertEqual(self.write_list("shopping","create",visibility="shared",
+            fields={"title":"Synthetic shopping","important":True,"warning_minutes":5}).status_code,400)
+        self.assertFalse(ShoppingItem.objects.exists())
+        self.assertEqual(CreationReceipt.objects.count(),2)
+
+    def test_v9_calendar_appearance_series_and_no_scope_expansion(self):
+        from .models import Event
+        def event(action,credential=None,**fields):
+            return self.post({"kind":"event","action":action,"operation_id":str(uuid4()),**fields},
+                             self.path,credential or self.full)
+        fields={"title":"Synthetic event","start":"2027-01-02","frequency":"daily","repeat_count":2,
+                "color":"#112233","important":True,"warning_minutes":60}
+        self.assertEqual(event("create",self.calendar,visibility="private",fields=fields).status_code,400)
+        r=event("create",visibility="private",fields=fields)
+        self.assertEqual(r.status_code,200,r.content)
+        key=r.json()["event"]["id"]
+        self.assertEqual(r.json()["event"]["appearance"]["configured_color"],"#112233")
+        updated=event("update",item_id=key,revision=1,fields={"color":"#445566","important":False})
+        self.assertEqual(updated.status_code,200,updated.content)
+        self.assertEqual(event("edit_occurrence",item_id=key,occurrence_date="2027-01-02",
+                               fields={"color":"#ABCDEF"}).status_code,400)
+        self.assertEqual(event("update",self.other_full,item_id=key,fields={"important":True}).status_code,404)
+        row=Event.objects.get(pk=key)
+        self.assertEqual((row.color,row.important,row.warning_minutes,row.frequency,row.repeat_count),
+                         ("#445566",False,60,"daily",2))
+        self.assertEqual(self.get(self.path,self.full).status_code,200)
+        result=self.client.get(self.path,{"from":"2027-01-02","days":"7"},secure=True,
+            HTTP_AUTHORIZATION=self.auth(self.full),HTTP_X_FAMILIENGEWEBE_APPEARANCE="1")
+        self.assertEqual(result.status_code,200)
+        self.assertTrue(all(x["appearance"]["color"]=="#445566" for x in result.json()["events"]["items"]))
+
+    def test_v9_day_plan_appearance_combined_candidate(self):
+        # This is deliberately a real HTTP regression of the already merged
+        # #36 day-plan endpoint. It must run on the combined GitHub merge tree.
+        from .models import Task, ShoppingItem, Event
+        self.ma.display_color="#12AB34";self.ma.save(update_fields=["display_color"])
+        for owner,visibility,title in ((self.ma,"private","Own"),(self.mb,"shared","Shared"),
+                                      (self.mb,"private","Foreign"),(self.other,"shared","Other household")):
+            Task.objects.create(owner=owner,title=title,visibility=visibility,due=date(2027,1,2),important=True)
+            ShoppingItem.objects.create(owner=owner,title=title,visibility=visibility,color="#123456",important=True)
+            Event.objects.create(owner=owner,title=title,visibility=visibility,
+                                 start=date(2027,1,2),end=date(2027,1,3),color="#ABCDEF",important=True)
+        query={"from":"2027-01-02","days":"1","plan":"day"}
+        def get(scope,style):
+            headers={"HTTP_AUTHORIZATION":self.auth(self.full)}
+            if style:headers["HTTP_X_FAMILIENGEWEBE_APPEARANCE"]="1"
+            return self.client.get(self.path,{**query,"scope":scope},secure=True,**headers)
+        legacy=get("visible",False);styled=get("visible",True)
+        self.assertEqual(legacy.status_code,200,legacy.content)
+        self.assertEqual(styled.status_code,200,styled.content)
+        for group in ("events","tasks","shopping"):
+            old=legacy.json()[group]["items"]; new=styled.json()[group]["items"]
+            self.assertEqual([{k:v for k,v in row.items() if k!="appearance"} for row in new],old)
+            self.assertEqual({row["title"] for row in new},{"Own","Shared"})
+            self.assertTrue(all(row["appearance"]["important"] for row in new))
+            self.assertTrue(all("configured_color" not in row["appearance"] for row in new))
+        self.assertEqual(styled.json()["unoccupied_timed_intervals"],legacy.json()["unoccupied_timed_intervals"])
+        shared=get("shared",True).json()
+        for group in ("events","tasks","shopping"):
+            self.assertEqual({row["title"] for row in shared[group]["items"]},{"Shared"})

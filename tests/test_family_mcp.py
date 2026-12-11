@@ -334,5 +334,43 @@ class AdapterTests(unittest.TestCase):
         self.opener.open.assert_called_once()
 
 
+    def test_v9_full_style_write_verifies_exact_fields_and_never_blindly_retries(self):
+        from familiengewebe.family_mcp import UncertainWrite
+        client=FamilyClient(dict(CONFIG,scope="personal_full"),opener=self.opener)
+        key=str(uuid4())
+        def response(request,**kw):
+            body=json.loads(request.data)
+            self.assertEqual(request.get_header("X-familiengewebe-appearance"),"1")
+            self.assertEqual(body["fields"],{"color":"#aabbcc","important":True,"warning_minutes":90})
+            return Response({"schema_version":1,"kind":"task","operation_id":body["operation_id"],
+                "item":{"id":key,"title":"Synthetic","visibility":"private","revision":2,"owned":True,
+                        "done":False,"appearance":{"configured_color":"#AABBCC","important":True,
+                        "configured_warning_minutes":90}}})
+        self.opener.open.side_effect=response
+        fields={"color":"#aabbcc","important":True,"warning_minutes":90}
+        result=client.list_action("task","update",item_id=key,revision=1,fields=fields)
+        self.assertEqual(result["item"]["appearance"]["configured_color"],"#AABBCC")
+        for bad in ({"important":1},{"color":"url(x)"},{"warning_minutes":True}):
+            with self.assertRaises(FamilyError):
+                client.list_action("task","update",item_id=key,revision=1,fields=bad)
+        self.opener.open.assert_called_once()
+        def missing(request,**kw):
+            body=json.loads(request.data)
+            return Response({"schema_version":1,"kind":"task","operation_id":body["operation_id"],
+                "item":{"id":key,"title":"Synthetic","visibility":"private","revision":2,"owned":True,"done":False}})
+        self.opener.open.reset_mock();self.opener.open.side_effect=missing
+        with self.assertRaises(UncertainWrite) as caught:
+            client.list_action("task","update",item_id=key,revision=1,fields=fields)
+        self.assertEqual(caught.exception.result["status"],"outcome_unknown")
+        self.opener.open.assert_called_once()
+
+    def test_v9_narrow_calendar_cannot_write_appearance(self):
+        client=FamilyClient(dict(CONFIG,scope="calendar_assist"),opener=self.opener)
+        with self.assertRaises(FamilyError):
+            client.calendar_action("create",visibility="private",
+                fields={"title":"Synthetic","start":"2027-01-02","important":True})
+        self.opener.open.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

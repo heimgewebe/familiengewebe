@@ -12,6 +12,7 @@ from .services import membership, visible, ordered_tasks, calendar, task_deadlin
 from .calendar_core import expand
 from .ical_export import serialize_calendar
 from .pwa_views import offline_binding
+from .appearance import appearance_requested, attach_plan_list_appearance
 
 
 def private_responses(get_response):
@@ -316,7 +317,7 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
         event_fields += ("visibility",)
     # Explicit read opt-in only; do not extend the existing offline cache
     # or legacy exact projections. Never serialize the member's theme palette.
-    appearance_fields = ("appearance",) if not offline_editing and request.GET.get("appearance") == "1" else ()
+    appearance_fields = ("appearance",) if not offline_editing and appearance_requested(request) else ()
     event_fields += appearance_fields
     if calendar_only:
         events = [event for event in events if query.casefold() in event.title.casefold()]
@@ -332,9 +333,12 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
             result["task_deadlines"] = {
                 "items": [{"id": str(row.pk), "title": row.title, "due": row.due,
                            "visibility": row.visibility, "owned": row.owner_id == member.pk,
-                           "done": row.done, "revision": row.revision} for row in rows[:50]],
+                           "done": row.done, "revision": row.revision,
+                           **({"appearance": row.appearance} if appearance_fields else {})} for row in rows[:50]],
                 "truncated": len(rows) > 50,
             }
+        if appearance_fields:
+            attach_plan_list_appearance(result, member, shared_only=not own_private_events)
         return JsonResponse(result)
     response = JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin",
         "events": projected,

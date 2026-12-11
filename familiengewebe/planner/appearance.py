@@ -79,3 +79,40 @@ def presentation(entry):
     return {"color": resolved_color(entry), "important": important,
             "warning_minutes": minutes, "attention_at": _iso(target),
             "expires": is_event, "done": bool(getattr(entry, "done", False))}
+
+
+def appearance_requested(request):
+    return (request.GET.get("appearance") == "1"
+            or request.headers.get("X-Familiengewebe-Appearance") == "1")
+
+
+def definition_appearance(row, member):
+    value = presentation(row)
+    if row.owner_id == member.pk:
+        value["configured_color"] = row.color
+        value["configured_warning_minutes"] = row.warning_minutes
+    return value
+
+
+def attach_plan_list_appearance(result, member, *, shared_only):
+    """Add optional metadata to the already bounded day-plan lists.
+
+    Match only the same authorized identities and observed revisions. If a
+    concurrent edit removed access or changed the row, omit its optional
+    appearance rather than attach unrelated or newer presentation state.
+    No extra query for a projection without day-plan groups.
+    """
+    from .models import Task, ShoppingItem
+    from .services import visible
+    for key, model in (("tasks", Task), ("shopping", ShoppingItem)):
+        group = result.get(key)
+        if not group or not group["items"]:
+            continue
+        items = group["items"]
+        rows = visible(model, member, shared_only=shared_only).filter(
+            pk__in=[item["id"] for item in items], done=False).select_related("owner")
+        by_identity = {(str(row.pk), row.revision): row for row in rows}
+        for item in items:
+            row = by_identity.get((item["id"], item["revision"]))
+            if row is not None:
+                item["appearance"] = presentation(row)
