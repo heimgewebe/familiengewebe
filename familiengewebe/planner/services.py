@@ -44,12 +44,14 @@ def task_deadlines(member, start, end, *, shared_only=False, query=""):
     ).select_related("owner").order_by("due", "created_at", "id")
 
 
-def calendar(member, start, end, *, shared_only=False, invalid_events=None):
+def calendar(member, start, end, *, shared_only=False, invalid_events=None, important_only=False):
     # Local dates in foreign zones may differ from the display date by two days.
     candidates = visible(Event, member, shared_only=shared_only).filter(
         Q(series_start__lt=end + timedelta(days=2)) |
         Q(series_start__isnull=True, start__lt=end + timedelta(days=2)),
         removed=False, series_end__gte=start - timedelta(days=2)).select_related("owner")
+    if important_only:
+        candidates = candidates.filter(important=True)
     rows = list(candidates[:MAX_CANDIDATES + 1])
     if len(rows) > MAX_CANDIDATES:
         raise ValueError("Zu viele Kalenderreihen für diese Abfrage.")
@@ -75,6 +77,8 @@ class OperationConflict(Exception):
 @transaction.atomic
 def create_entry(member, form):
     row = form.save(commit=False)
+    if form.cleaned_data.get("theme") and form.appearance_member_id != member.pk:
+        raise PermissionDenied
     row.owner = member
     row.full_clean()
     fields = {

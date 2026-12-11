@@ -5,6 +5,8 @@
 <div class="form-grid">{% include "planner/field.html" with field=form.start_time %}{% include "planner/field.html" with field=form.end_time %}</div>
 <p class="muted form-note">Ohne Uhrzeiten ist der Termin ganztägig.</p>
 {% include "planner/field.html" with field=form.visibility %}
+{% if form.color %}<details class="advanced" {% if form.color.errors or form.important.value or form.warning_minutes.value or form.color.value or form.theme.value %}open{% endif %}>
+<summary>Farbe und Wichtigkeit</summary>{% include "planner/appearance_fields.html" %}</details>{% endif %}
 <details class="advanced" {% if form.errors or form.frequency.value and form.frequency.value != "none" or form.zone.value and form.zone.value != "Europe/Berlin" %}open{% endif %}>
 <summary>Wiederholung und Zeitzone</summary>
 {% include "planner/field.html" with field=form.frequency %}

@@ -2,18 +2,52 @@ import uuid
 from datetime import timedelta
 from django import forms
 from .models import Event, Task, ShoppingItem
+from .appearance import normalize_color, MAX_WARNING_MINUTES, valid_color
 from .calendar_core import event_zone, local_instant, occurrence_days
 
 
 class EntryForm(forms.ModelForm):
     operation_id = forms.UUIDField(required=False, widget=forms.HiddenInput, initial=uuid.uuid4)
 
-    def __init__(self, *args, **kwargs):
+    color = forms.CharField(required=False, max_length=7, label="Eintragsfarbe",
+        help_text="Leer lassen für die persönliche Standardfarbe.",
+        widget=forms.TextInput(attrs={"data-color-field": "", "placeholder": "#RRGGBB",
+                                      "pattern": "#[0-9a-fA-F]{6}"}))
+    important = forms.BooleanField(required=False, label="Wichtig")
+    warning_minutes = forms.IntegerField(required=False, min_value=1, max_value=MAX_WARNING_MINUTES,
+        label="Vorwarnzeit in Minuten", help_text="Leer lassen für die passende Standard-Vorwarnzeit.")
+
+    def __init__(self, *args, appearance_member=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.appearance_member_id = getattr(appearance_member, "pk", None)
+        self.theme_choices = {}
         if self.instance._state.adding:
             self.fields["operation_id"].required = True
+            if appearance_member is not None:
+                self.theme_choices = {name: color for name, color in appearance_member.theme_colors.items()
+                                      if valid_color(color)}
+                if self.theme_choices:
+                    self.fields["theme"] = forms.ChoiceField(required=False,
+                        label="Gespeicherte Themenfarbe",
+                        choices=[("", "Keine Vorlage")] + [(name, name) for name in sorted(self.theme_choices)])
+            if isinstance(self.instance, ShoppingItem):
+                # An undated shopping article can be important but has no deadline.
+                self.fields.pop("warning_minutes", None)
         else:
-            self.fields.pop("operation_id", None)
+            # Existing revision-bound editing and occurrence editing retain
+            # their exact contracts; the same owner's appearance editor handles style.
+            for field in ("operation_id", "color", "important", "warning_minutes"):
+                self.fields.pop(field, None)
+
+    def clean(self):
+        data = super().clean()
+        if "color" in data:
+            color = self.theme_choices.get(data.get("theme"), data["color"])
+            try:
+                data["color"] = normalize_color(color)
+            except forms.ValidationError as exc:
+                self.add_error("color", exc)
+        return data
 
     def clean_title(self):
         title = self.cleaned_data["title"].strip()
@@ -31,7 +65,8 @@ class EventForm(EntryForm):
 
     class Meta:
         model = Event
-        fields = ["title", "visibility", "start", "start_time", "end", "end_time", "zone", "frequency", "repeat_count"]
+        fields = ["title", "visibility", "start", "start_time", "end", "end_time", "zone", "frequency", "repeat_count",
+                  "color", "important", "warning_minutes"]
         labels = {"title": "Termin", "visibility": "Sichtbarkeit", "start": "Beginn",
                   "end": "Enddatum (bei Ganztag exklusiv)"}
         widgets = {k: forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d") for k in ("start", "end")}
@@ -113,7 +148,7 @@ class TaskForm(EntryForm):
 
     class Meta:
         model = Task
-        fields = ["title", "visibility", "due", "frequency"]
+        fields = ["title", "visibility", "due", "frequency", "color", "important", "warning_minutes"]
         labels = {"title": "Aufgabe", "visibility": "Sichtbarkeit", "due": "Frist"}
         widgets = {"due": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
                    "title": forms.TextInput(attrs={"placeholder": "Aufgabe hinzufügen …"})}
@@ -122,7 +157,7 @@ class TaskForm(EntryForm):
 class ShoppingForm(EntryForm):
     class Meta:
         model = ShoppingItem
-        fields = ["title", "visibility", "quantity"]
+        fields = ["title", "visibility", "quantity", "color", "important"]
         labels = {"title": "Artikel", "visibility": "Sichtbarkeit", "quantity": "Menge"}
         widgets = {"title": forms.TextInput(attrs={"placeholder": "Artikel hinzufügen …"})}
 

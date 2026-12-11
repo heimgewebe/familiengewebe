@@ -99,3 +99,40 @@ class AppearanceTests(TestCase):
         self.a.theme_colors={};self.a.save(update_fields=["theme_colors"])
         ShoppingItem.objects.create(owner=self.a,title="Synthetic",important=True)
         with self.assertRaises(IrreversibleError):guard(apps,editor)
+
+    def test_create_appearance_and_legacy_edit_do_not_reset(self):
+        from uuid import uuid4
+        self.client.force_login(self.a.user)
+        url=reverse("add",args=[self.a.household_id,"task"])+"?section=tasks"
+        key=str(uuid4())
+        payload={"title":"New synthetic","visibility":"shared","due":"2027-02-01",
+                 "operation_id":key,"color":"#12ab34","important":"on","warning_minutes":"90"}
+        self.assertEqual(self.client.post(url,payload,secure=True).status_code,302)
+        item=Task.objects.get(title="New synthetic")
+        self.assertEqual((item.color,item.important,item.warning_minutes),("#12AB34",True,90))
+        self.assertEqual(self.client.post(url,payload,secure=True).status_code,302)
+        self.assertEqual(self.client.post(url,{**payload,"color":"#FFFFFF"},secure=True).status_code,409)
+        edit=reverse("item_detail",args=[self.a.household_id,"task",item.pk])
+        self.assertEqual(self.client.post(edit,{"title":"Renamed","visibility":"shared",
+            "due":"2027-02-01","action":"edit","revision":"1"},secure=True).status_code,302)
+        item.refresh_from_db()
+        self.assertEqual((item.color,item.important,item.warning_minutes),("#12AB34",True,90))
+        page=self.client.get(reverse("dashboard",args=[self.a.household_id])+"?section=tasks",secure=True)
+        self.assertContains(page,"data-color-field")
+        self.assertContains(page,"Vorwarnzeit in Minuten")
+
+    def test_theme_creation_form_is_bound_to_the_actual_member(self):
+        from uuid import uuid4
+        from django.core.exceptions import PermissionDenied
+        from .forms import TaskForm
+        from .services import create_entry
+        self.a.theme_colors={"Travel":"#AABBCC"}
+        self.a.save(update_fields=["theme_colors"])
+        payload={"title":"Synthetic theme","visibility":"shared","operation_id":str(uuid4()),"theme":"Travel"}
+        form=TaskForm(payload,appearance_member=self.a)
+        self.assertTrue(form.is_valid(),form.errors)
+        with self.assertRaises(PermissionDenied):create_entry(self.b,form)
+        key=create_entry(self.a,form)
+        self.assertEqual(Task.objects.get(pk=key).color,"#AABBCC")
+        forged=TaskForm({**payload,"theme":"Other"},appearance_member=self.a)
+        self.assertFalse(forged.is_valid())

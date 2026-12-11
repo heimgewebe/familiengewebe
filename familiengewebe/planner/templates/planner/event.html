@@ -1,6 +1,7 @@
 {% extends "planner/base.html" %}{% block content %}
 <p><a href="{% url 'dashboard' household.id %}?{{ nav_query }}">Zur Übersicht</a></p>
 <h1>Termin bearbeiten</h1>
+<p><a class="quiet-link" href="{% url 'appearance_settings' household.id %}?kind=event&amp;id={{ event.id }}">Farbe und Wichtigkeit bearbeiten →</a></p>
 {% if invalid_event %}<p role="alert">Dieser Termin ist ungültig. Bitte korrigieren oder entfernen.</p>{% endif %}
 {% if form %}<section class="panel"><form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ event.revision }}"><input type="hidden" name="action" value="edit">{% include "planner/event_fields.html" %}<button>Speichern</button></form></section>{% endif %}
 {% if occurrence_form %}<section class="panel"><h2>Nur Vorkommen vom {{ selected_occurrence }} bearbeiten</h2><p>Die Sichtbarkeit bleibt die der Serie. Andere Vorkommen ändern sich nicht.</p><form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ event.revision }}"><input type="hidden" name="action" value="edit_occurrence"><input type="hidden" name="occurrence_date" value="{{ selected_occurrence }}"><input type="hidden" name="date_semantics" value="inclusive">{{ occurrence_form.as_p }}<button>Nur dieses Vorkommen speichern</button></form></section>{% endif %}
