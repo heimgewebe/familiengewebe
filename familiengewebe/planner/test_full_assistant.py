@@ -8,6 +8,71 @@ from .test_personal_assistant import PersonalAssistantTests
 
 
 class FullCalendarTests(PersonalAssistantTests):
+    def test_day_plan_reuses_visibility_and_merges_timed_intervals(self):
+        from .models import Task, ShoppingItem
+        path = reverse("calendar_assistant")
+        full = issue_device(self.a, self.ma.pk, "Full", scope="personal_full")
+        narrow = issue_device(self.a, self.ma.pk, "Calendar", scope="calendar_assist")
+        day = date(2027, 1, 2)
+        for owner, visibility, title in ((self.ma, "private", "Own private"),
+                (self.mb, "shared", "Other shared"), (self.mb, "private", "Foreign private"),
+                (self.other, "shared", "Other household")):
+            Task.objects.create(owner=owner, title=title, visibility=visibility, due=day)
+            ShoppingItem.objects.create(owner=owner, title=title, visibility=visibility)
+            Event.objects.create(owner=owner, title=title, visibility=visibility,
+                                 start=day, end=date(2027, 1, 3))
+        Task.objects.create(owner=self.ma, title="Before", due=date(2027, 1, 1))
+        Task.objects.create(owner=self.ma, title="Done", due=day, done=True)
+        for start_time, end_time in (("09:00", "11:00"), ("10:30", "12:00")):
+            response = self.post({"kind":"event", "action":"create",
+                "operation_id":str(uuid4()), "visibility":"shared",
+                "fields":{"title":"Timed", "start":day.isoformat(),
+                          "start_time":start_time, "end_time":end_time}}, path, full)
+            self.assertEqual(response.status_code, 200, response.content)
+        response = self.get(path, full, plan="day", days="1")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response["Cache-Control"], "no-store")
+        plan = response.json()
+        self.assertEqual(plan["from"], day.isoformat())
+        self.assertEqual(plan["tasks"]["items"][0]["due_state"], "before_day")
+        self.assertEqual({row["title"] for row in plan["tasks"]["items"]},
+                         {"Own private", "Other shared", "Before"})
+        self.assertEqual({row["title"] for row in plan["shopping"]["items"]},
+                         {"Own private", "Other shared"})
+        self.assertEqual({row["title"] for row in plan["events"]["items"]},
+                         {"Own private", "Other shared", "Timed"})
+        self.assertEqual(plan["unoccupied_timed_intervals"], [
+            {"start_at":"2027-01-01T23:00:00Z", "end_at":"2027-01-02T08:00:00Z"},
+            {"start_at":"2027-01-02T11:00:00Z", "end_at":"2027-01-02T23:00:00Z"}])
+        shared = self.get(path, full, plan="day", days="1", scope="shared").json()
+        for key in ("tasks", "shopping", "events"):
+            self.assertNotIn("Own private", {row["title"] for row in shared[key]["items"]})
+        self.assertEqual(self.get(path, narrow, plan="day", days="1").status_code, 400)
+        for kw in ({"days":"7"}, {"days":"1", "q":"x"}, {"days":"1", "kind":"task"}):
+            self.assertEqual(self.get(path, full, plan="day", **kw).status_code, 400)
+        self.assertNotIn("tasks", self.get(path, full, days="1").json())
+
+    def test_day_plan_prioritizes_before_limit_and_never_invents_gaps(self):
+        from .models import Task
+        path = reverse("calendar_assistant")
+        full = issue_device(self.a, self.ma.pk, "Full", scope="personal_full")
+        day = date(2027, 1, 2)
+        Task.objects.bulk_create([Task(owner=self.ma, title=f"Undated {i}") for i in range(52)])
+        due = Task.objects.create(owner=self.ma, title="Due", due=day)
+        for i in range(51):
+            Event.objects.create(owner=self.ma, title=f"Event {i}", start=day,
+                                 end=date(2027, 1, 3))
+        plan = self.get(path, full, plan="day", days="1").json()
+        self.assertTrue(plan["events"]["truncated"])
+        self.assertIsNone(plan["unoccupied_timed_intervals"])
+        self.assertTrue(plan["tasks"]["truncated"])
+        self.assertEqual(plan["tasks"]["items"][0]["id"], str(due.pk))
+        self.assertEqual(plan["tasks"]["items"][0]["due_state"], "on_day")
+        # A spring-transition day is 23 hours, not a synthetic fixed 24 hours.
+        result = self.get(path, full, plan="day", days="1", **{"from":"2027-03-28"}).json()
+        self.assertEqual(result["unoccupied_timed_intervals"], [
+            {"start_at":"2027-03-27T23:00:00Z", "end_at":"2027-03-28T22:00:00Z"}])
+
     def test_full_calendar_projects_deadlines_without_event_identity_or_scope_escalation(self):
         from .models import Task
         path = reverse("calendar_assistant")

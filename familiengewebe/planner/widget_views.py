@@ -176,6 +176,13 @@ def calendar_assistant(request):
             projection = request.GET.get("scope", "visible")
             if projection not in ("visible", "shared"):
                 raise InvalidOperation
+            if "plan" in request.GET:
+                if (not full or request.GET["plan"] != "day"
+                        or request.GET.get("days") != "1"
+                        or set(request.GET) - {"from", "days", "scope", "plan"}):
+                    raise InvalidOperation
+                return shared_snapshot(request, member, own_private_events=projection == "visible",
+                                       calendar_only=True, include_day_plan=True)
             if "operation_id" in request.GET:
                 # The receipt is the member's operation history, not a row
                 # projection or permission to access the current item.
@@ -339,14 +346,15 @@ def _list_definition(row, member, *, appearance=False):
 
 def _list_read(request, member, projection):
     from .models import Task, ShoppingItem
-    from .services import visible
+    from .services import visible, ordered_tasks
     from .offline_sync import _text
     kind = request.GET["kind"]
     appearance = appearance_requested(request)
     models = {"task": Task, "shopping": ShoppingItem}
     if kind not in models:
         raise InvalidOperation
-    rows = visible(models[kind], member, shared_only=projection == "shared")
+    rows = (ordered_tasks(member, shared_only=projection == "shared") if kind == "task"
+            else visible(models[kind], member, shared_only=projection == "shared"))
     if "item_id" in request.GET:
         if set(request.GET) - {"kind", "item_id", "scope"}:
             raise InvalidOperation

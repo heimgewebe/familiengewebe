@@ -260,3 +260,27 @@ Migration 0013 erhält bisherige Aufgaben und Operations-IDs. Rückmigration
 nach 0012 verweigert Datenverlust, sobald Wiederholungsregeln oder
 Erledigungszeitpunkte existieren; ein altes Anwendungsrelease darf ab
 Nutzung dieser Felder nicht gegen das neue Schema schreiben.
+
+
+### Persönlicher Tagesplan
+
+Die vorhandene Kalenderassistenz unterstützt für `personal_full`
+`kalender_lesen(action="day_plan", from_date="YYYY-MM-DD", scope="visible")`.
+Standard ist der aktuelle Berliner Kalendertag; `scope="shared"` beschränkt
+alle Gruppen auf gemeinsame Daten. HTTP: GET am bestehenden Kalenderendpunkt
+mit `plan=day&days=1`, optional `from` und `scope`; keine anderen Such- oder
+Änderungsparameter. Kalenderassistenz ohne Vollscope kann diesen Plan nicht lesen.
+
+Die Antwort enthält die bestehende Kalenderprojektion sowie offene Aufgaben
+und Einkäufe, jeweils mit eigenem Truncation-Kennzeichen. Aufgaben werden
+vor der Anzeigegrenze nach Fälligkeit sortiert; `due_state` unterscheidet
+`before_day`, `on_day`, `later` und `undated` relativ zum ausgewählten Tag.
+Aufgaben bleiben Aufgaben und erhalten keine zusätzlichen Termine.
+`unoccupied_timed_intervals` sind UTC-Intervalle innerhalb des lokalen Tages,
+in denen kein sichtbarer Uhrzeittermin liegt. Überlappungen werden vereinigt,
+Sommerzeitgrenzen beachtet; bei unvollständigem Kalender ist der Wert null.
+Das sind keine bestätigten persönlichen Freizeiten: Ganztagsereignisse,
+fremde private Termine und externe Verpflichtungen können Zeit belegen.
+Keine Mutation, neue Berechtigung, neue Datenbank oder zusätzliche Datenautorität.
+Der Assistent kann daraus einen begründeten Plan vorschlagen; tatsächliche
+Kalender- und Aufgabenänderungen bleiben ausdrückliche eigene Operationen.

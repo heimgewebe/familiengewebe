@@ -1,4 +1,4 @@
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from urllib.parse import urlencode
 from django.urls import reverse
 from django.contrib.auth.decorators import login_required
@@ -9,7 +9,7 @@ from django.views.decorators.http import require_GET, require_POST
 from .models import Membership, Event, Task, ShoppingItem
 from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm
 from .services import membership, visible, ordered_tasks, calendar, task_deadlines, create_entry, completion, update_event, update_item, remove_item, OperationConflict
-from .calendar_core import expand
+from .calendar_core import expand, local_instant, HOUSEHOLD_ZONE
 from .ical_export import serialize_calendar
 from .pwa_views import offline_binding
 from .appearance import appearance_requested, attach_plan_list_appearance
@@ -304,7 +304,48 @@ def snapshot(request, household_id):
     return response
 
 
-def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks=False, own_private_events=False, calendar_only=False, query="", include_task_deadlines=False):
+def _daily_plan(member, start, end, events, projection, *, shared_only):
+    """Read-only day view from the same authorized sources, without copied state."""
+    result = {}
+    groups = (
+        ("tasks", ordered_tasks(member, shared_only=shared_only).filter(done=False),
+         ("id", "title", "due", "frequency", "visibility", "revision", "done")),
+        ("shopping", visible(ShoppingItem, member, shared_only=shared_only).filter(done=False),
+         ("id", "title", "quantity", "visibility", "revision", "done")),
+    )
+    for key, query, fields in groups:
+        rows = list(query[:51])
+        section = _project(rows, fields)
+        for item, row in zip(section["items"], rows):
+            item["owned"] = row.owner_id == member.pk
+            if key == "tasks":
+                item["due_state"] = ("undated" if row.due is None else
+                                     "before_day" if row.due < start else
+                                     "on_day" if row.due == start else "later")
+        result[key] = section
+    # A missing or truncated calendar cannot prove even a gap in its visible
+    # timed entries. All-day entries and other people's private events do not
+    # imply personal availability. Compare UTC instants across DST boundaries.
+    gaps = None
+    if not projection["truncated"]:
+        first = local_instant(start, time.min, HOUSEHOLD_ZONE)
+        last = local_instant(end, time.min, HOUSEHOLD_ZONE)
+        intervals = sorted((max(first, event.start_at), min(last, event.end_at))
+                           for event in events if not event.all_day
+                           and event.start_at < last and event.end_at > first)
+        gaps = []
+        cursor = first
+        for begin, finish in intervals:
+            if begin > cursor:
+                gaps.append({"start_at": cursor, "end_at": begin})
+            cursor = max(cursor, finish)
+        if cursor < last:
+            gaps.append({"start_at": cursor, "end_at": last})
+    result["unoccupied_timed_intervals"] = gaps
+    return result
+
+
+def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks=False, own_private_events=False, calendar_only=False, query="", include_task_deadlines=False, include_day_plan=False):
     """Shared projection with separately authorized, opt-in personal categories."""
     try:
         start, end = _window(request, snapshot=True)
@@ -327,7 +368,10 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
     if calendar_only:
         result = {"schema_version": 1, "from": start, "to_exclusive": end,
                   "display_zone": "Europe/Berlin", "events": projected}
-        if include_task_deadlines:
+        if include_day_plan:
+            result.update(_daily_plan(member, start, end, events, projected,
+                                      shared_only=not own_private_events))
+        elif include_task_deadlines:
             rows = list(task_deadlines(member, start, end,
                         shared_only=not own_private_events, query=query)[:51])
             result["task_deadlines"] = {
