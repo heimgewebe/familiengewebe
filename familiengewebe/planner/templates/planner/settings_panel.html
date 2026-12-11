@@ -1,5 +1,5 @@
 <section class="panel settings-panel">
-<h2>Haushalt und Konto</h2><p>{{ household.name }}</p><p><a href="{% url 'home' %}?choose=1">Haushalt wechseln</a></p><form method="post" action="{% url 'logout' %}" data-offline-logout>{% csrf_token %}<button class="quiet" type="submit">Abmelden</button></form>
+<h2>Haushalt und Konto</h2><p>{{ household.name }}</p><p><a href="{% url 'appearance_settings' household.id %}">Farben und Aufmerksamkeit</a></p><p><a href="{% url 'home' %}?choose=1">Haushalt wechseln</a></p><form method="post" action="{% url 'logout' %}" data-offline-logout>{% csrf_token %}<button class="quiet" type="submit">Abmelden</button></form>
 </section>
 <section class="panel settings-panel"><h2>Kalender &amp; Geräte</h2>
 <p><a href="{% url 'calendar_devices' household.id %}">Kalender- und Widget-Geräte verwalten</a></p>

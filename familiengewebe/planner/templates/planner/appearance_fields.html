@@ -1,0 +1,9 @@
+{% if form.color %}
+<div class="field"><label for="{{ form.color.id_for_label }}">{{ form.color.label }}</label>
+  <div class="color-choice">{{ form.color }}</div>{{ form.color.errors }}
+  <small class="help">{{ form.color.help_text }}</small>
+</div>
+{% if form.theme %}{% include "planner/field.html" with field=form.theme %}{% endif %}
+<div class="field"><label>{{ form.important }} {{ form.important.label }}</label>{{ form.important.errors }}</div>
+{% if form.warning_minutes %}{% include "planner/field.html" with field=form.warning_minutes %}{% endif %}
+{% endif %}

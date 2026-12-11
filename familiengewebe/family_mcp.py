@@ -22,6 +22,7 @@ MAX_RESPONSE = 1024 * 1024
 API_PATH = "/api/v1/assistant/"
 PERSONAL_API_PATH = "/api/v1/personal-assistant/"
 CALENDAR_API_PATH = "/api/v1/calendar-assistant/"
+APPEARANCE_FIELDS = frozenset(("color", "important", "warning_minutes"))
 LOGIN = re.compile(r"device-[0-9a-f]{32}", re.ASCII)
 SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
 
@@ -104,6 +105,7 @@ class FamilyClient:
         body = None if payload is None else json.dumps(payload, ensure_ascii=False).encode()
         request = Request(self.url + query, data=body, headers={
             "Authorization": self.auth, "Accept": "application/json",
+            **({"X-Familiengewebe-Appearance": "1"} if self.full_access else {}),
             **({"Content-Type": "application/json"} if body is not None else {}),
         })
         try:
@@ -137,8 +139,33 @@ class FamilyClient:
             raise UncertainWrite("Schreibergebnis unklar. Zustand prüfen; nicht erneut anlegen.", payload) from None
 
     def _checked_personal_write(self, payload, check):
+        style = {k: v for k, v in payload.get("fields", {}).items() if k in APPEARANCE_FIELDS}
+        if style:
+            color = style.get("color", "")
+            important = style.get("important", False)
+            minutes = style.get("warning_minutes")
+            if (not self.full_access or not isinstance(color, str)
+                    or (color and re.fullmatch(r"#[0-9a-fA-F]{6}", color) is None)
+                    or type(important) is not bool
+                    or (minutes is not None and (type(minutes) is not int or not 1 <= minutes <= 10080))
+                    or (payload["kind"] == "shopping" and "warning_minutes" in style)):
+                raise FamilyError("Ungültige Farbangabe, Wichtigkeit oder Vorwarnzeit.")
         try:
-            return check(self._request(payload=payload))
+            result = check(self._request(payload=payload))
+            if style:
+                # A compatible success response is not enough for a new style
+                # write: the actual owned definition must confirm the new fields.
+                row = result.get("event" if payload["kind"] == "event" else "item")
+                a = row.get("appearance") if isinstance(row, dict) else None
+                if (not isinstance(a, dict) or type(a.get("important")) is not bool
+                        or "configured_color" not in a or "configured_warning_minutes" not in a):
+                    raise UncertainWrite("Schreibergebnis unklar: Farbangaben fehlen im Readback.")
+                if not result.get("replayed"):
+                    expected = {"color": "configured_color", "warning_minutes": "configured_warning_minutes",
+                                "important": "important"}
+                    if any(a[expected[k]] != (v.upper() if k == "color" else v) for k, v in style.items()):
+                        raise UncertainWrite("Schreibergebnis unklar: Farbangaben weichen im Readback ab.")
+            return result
         except UncertainWrite as exc:
             raise UncertainWrite(str(exc), payload) from None
 
@@ -339,6 +366,9 @@ class FamilyClient:
     def calendar_mutate(self, action, *, item_id=None, fields=None,
                         visibility=None, occurrence_date=None, revision=None, operation_id=None):
         self._calendar_only()
+        if fields and set(fields) & APPEARANCE_FIELDS and (
+                not self.full_access or action not in ("create", "update")):
+            raise FamilyError("Farben und Wichtigkeit benötigen Vollassistenz und eine Seriendefinition.")
         if action not in ("create", "update", "remove", "cancel", "restore", "edit_occurrence", "reset_occurrence"):
             raise FamilyError("Ungültige Kalenderoperation.")
         operation = operation_identity(operation_id)
@@ -614,12 +644,16 @@ def make_server(client):
                                 end_time: str | None = None, zone: str | None = None,
                                 frequency: Literal["none", "daily", "weekly", "monthly", "yearly"] | None = None,
                                 repeat_count: int | None = None,
+                                color: str | None = None, important: bool | None = None,
+                                warning_minutes: int | None = None,
                                 visibility: Literal["shared", "private"] | None = None,
                                 occurrence_date: str | None = None, revision: int | None = None,
                                 operation_id: str | None = None) -> dict:
             """Persönlichen Kalender auf ausdrücklichen Wunsch ändern; nur eigene Termine.
             create: title, start (YYYY-MM-DD), visibility (private/shared); Ende optional,
             bei Ganztag exklusiv, sonst Uhrzeiten HH:MM; Serien frequency/repeat_count.
+            Vollassistenz: color (#RRGGBB, leer = persönliche Farbe), important,
+            warning_minutes (1–10080, 0 = Standard) bei Anlage oder Serienänderung.
             update/remove: item_id oder eindeutiges q mit Suchzeitraum und scope als Suchfilter;
             bei Mehrdeutigkeit Auswahl statt Mutation.
             cancel/restore/edit_occurrence/reset_occurrence: occurrence_date ist das ursprüngliche
@@ -632,7 +666,9 @@ def make_server(client):
             fields = {k: v for k, v in {
                 "title": title, "start": start, "end": end, "start_time": start_time,
                 "end_time": end_time, "zone": zone, "frequency": frequency,
-                "repeat_count": repeat_count}.items() if v is not None}
+                "repeat_count": repeat_count, "color": color, "important": important}.items() if v is not None}
+            if warning_minutes is not None:
+                fields["warning_minutes"] = None if warning_minutes == 0 else warning_minutes
             try:
                 return client.calendar_action(action, item_id=item_id, q=q, days=days,
                                               from_date=from_date, scope=scope, fields=fields,
@@ -649,7 +685,8 @@ def make_server(client):
                             status: Literal["all", "open", "done"] = "all",
                             operation_id: str | None = None) -> dict:
                 """Aufgaben oder Einkauf lesen: gemeinsame und eigene private Einträge,
-                auch erledigte. Eindeutige Suche oder ID; sonst Auswahl statt Raten.
+                auch erledigte. Falls verfügbar appearance mit aufgelöster Farbe,
+                Wichtigkeit und Warnzeitpunkt. Eindeutige Suche oder ID; sonst Auswahl statt Raten.
                 operation: eigene Operations-ID nach unklarem Schreiben prüfen."""
                 return client.list_action(kind, action, item_id=item_id, q=q, scope=scope,
                                           status=status, operation_id=operation_id)
@@ -664,11 +701,15 @@ def make_server(client):
                                  title: str | None = None, due: str | None = None,
                                  quantity: str | None = None,
                                  frequency: Literal["none", "daily", "weekly", "monthly", "yearly"] | None = None,
+                                 color: str | None = None, important: bool | None = None,
+                                 warning_minutes: int | None = None,
                                  visibility: Literal["shared", "private"] | None = None,
                                  done: bool | None = None, revision: int | None = None,
                                  operation_id: str | None = None) -> dict:
                 """Listen auf ausdrücklichen Wunsch ändern. create: title und visibility;
                 due (YYYY-MM-DD) und frequency nur Aufgabe, quantity nur Einkauf.
+                color (#RRGGBB, leer = persönliche Farbe), important; warning_minutes
+                nur Aufgabe (1–10080, 0 = Standard).
                 Wiederholung benötigt Frist; Erledigen erzeugt genau eine nächste Aufgabe.
                 Bei Titelsuche für Erledigung bevorzugt status=open. update: Teiländerung,
                 leere due/quantity löschen die Angabe. completion: done true/false.
@@ -677,8 +718,10 @@ def make_server(client):
                 operation_id optional für dieselbe exakte Operation, nicht mit q kombinieren.
                 Bei outcome_unknown zuerst liste_lesen(action=operation) verwenden."""
                 fields = {k: v for k, v in {"title": title, "due": due, "quantity": quantity,
-                                           "frequency": frequency}.items()
+                                           "frequency": frequency, "color": color, "important": important}.items()
                           if v is not None}
+                if warning_minutes is not None:
+                    fields["warning_minutes"] = None if warning_minutes == 0 else warning_minutes
                 try:
                     return client.list_action(kind, action, item_id=item_id, q=q, scope=scope,
                                               status=status, fields=fields, visibility=visibility,

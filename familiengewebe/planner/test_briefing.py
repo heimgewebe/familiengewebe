@@ -53,3 +53,24 @@ class DailyBriefingTests(TestCase):
         self.ma.save(update_fields=["active"])
         with self.assertRaises(CommandError):
             call_command("family_briefing", member_id=self.ma.pk, period="morning", stdout=StringIO())
+
+    def test_existing_briefing_contains_only_numeric_important_attention(self):
+        from datetime import datetime, timedelta, timezone
+        from .briefing import important_attention
+        now=datetime(2027,1,2,5,tzinfo=timezone.utc)
+        for owner, visibility in ((self.ma,"private"),(self.mb,"shared"),
+                                  (self.mb,"private"),(self.other,"shared")):
+            Task.objects.create(owner=owner,title="NO PUBLISH IMPORTANT",visibility=visibility,
+                                important=True,due=self.today,warning_minutes=60)
+            Event.objects.create(owner=owner,title="NO PUBLISH EVENT",visibility=visibility,
+                                 important=True,start=self.today,end=date(2027,1,3),warning_minutes=120)
+        Task.objects.create(owner=self.ma,title="NO PUBLISH LATE",important=True,due=date(2027,1,1))
+        Task.objects.create(owner=self.ma,title="NO PUBLISH DONE",important=True,due=self.today,done=True)
+        Task.objects.create(owner=self.ma,title="NO PUBLISH UNDATED",important=True)
+        Task.objects.create(owner=self.ma,title="NO PUBLISH FAR",important=True,due=date(2027,2,1))
+        expected={"events":2,"tasks":2,"overdue":1,"incomplete":False}
+        self.assertEqual(important_attention(self.ma,now=now,until=now+timedelta(hours=24)),expected)
+        result=build_briefing(self.ma,"morning",today=self.today,now=now)
+        self.assertIn("2 Termine, 2 Aufgaben; 1 wichtige Aufgaben überfällig",result["body"])
+        self.assertNotIn("NO PUBLISH",result["body"])
+        self.assertEqual(important_attention(self.ma,now=now,until=now)["tasks"],0)

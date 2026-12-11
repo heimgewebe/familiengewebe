@@ -214,3 +214,21 @@ input[type=hidden] {display:none}
 .today-calendar-heading {margin-bottom:.4rem}
 .today-calendar-heading .quiet-link {font-size:.82rem}
 .quick-field > label {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+
+/* Personal/theme hues are independent of urgency and privacy. */
+.color-choice {display:flex;align-items:center;gap:.6rem;max-width:22rem}
+.color-choice input[type=color] {flex:0 0 52px;width:52px;min-height:44px;padding:.2rem}
+.theme-swatch {display:inline-block;padding:.4rem .8rem;border-radius:.65rem}
+.item.entry-appearance.custom-entry-color {padding-inline:.4rem;border-radius:.65rem}
+.custom-entry-color .event-title,.custom-entry-color .event-time,.custom-entry-color .item-content,
+.custom-entry-color .item-meta small,.custom-entry-color .privacy-label,.custom-entry-color .importance-mark {color:inherit}
+.importance-mark {font-weight:650;color:var(--focus);font-size:.85em}
+.attention-near {outline:2px solid var(--focus);outline-offset:-2px}
+.attention-overdue {outline:2px solid var(--danger);outline-offset:-2px}
+.attention-label {font-weight:700;color:inherit}
+@keyframes family-attention {0%,100% {outline-width:2px} 50% {outline-width:4px}}
+.attention-pulse {animation:family-attention 2.8s ease-in-out infinite}
+@media (prefers-reduced-motion:reduce) {.attention-pulse {animation:none}}
+
+.appearance-edit {display:inline-grid;place-items:center;min-width:44px;min-height:44px;text-decoration:none;color:inherit;font-size:1.05rem}
+.event .appearance-edit {min-height:32px;min-width:32px;justify-self:start}

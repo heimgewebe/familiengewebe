@@ -12,7 +12,8 @@ from .calendar_devices import authenticate_device
 from .models import CalendarDevice, Owned
 from .views import shared_snapshot
 from .offline_sync import _parse, _uuid, _create, _update, InvalidOperation
-from .services import OperationConflict
+from .services import OperationConflict, validated_presentation_changes, PRESENTATION_FIELDS
+from .appearance import appearance_requested, definition_appearance
 
 
 ASSISTANT_CREATE_FIELDS = {
@@ -58,7 +59,9 @@ def widget_snapshot(request):
         own_private_tasks = member is not None
     if member is None:
         return unauthorized()
-    if set(request.GET) - {"from", "days"} or any(len(v) != 1 for _, v in request.GET.lists()):
+    if (set(request.GET) - {"from", "days", "appearance"}
+            or any(len(v) != 1 for _, v in request.GET.lists())
+            or request.GET.get("appearance", "1") != "1"):
         return JsonResponse({"error": "invalid_query"}, status=400)
     return shared_snapshot(request, member, own_private_tasks=own_private_tasks)
 
@@ -75,10 +78,10 @@ def assistant_access(request, personal=False):
         member = authenticate_device(*credentials, scope=scope)
         if member is None:
             return unauthorized()
-        allowed = {"from", "days", "scope"} if personal else {"from", "days"}
+        allowed = {"from", "days", "scope", "appearance"} if personal else {"from", "days", "appearance"}
         projection = request.GET.get("scope", "shared")
         if (set(request.GET) - allowed or any(len(v) != 1 for _, v in request.GET.lists())
-                or projection not in ("shared", "visible")):
+                or projection not in ("shared", "visible") or request.GET.get("appearance", "1") != "1"):
             return JsonResponse({"error": "invalid_query"}, status=400)
         return shared_snapshot(request, member, own_private_events=personal and projection == "visible")
     # This is a server-to-server JSON endpoint, not an ambient browser
@@ -132,13 +135,14 @@ def assistant_access(request, personal=False):
     except (InvalidOperation, ValidationError, ValueError, OverflowError):
         return JsonResponse({"error": "invalid_operation"}, status=400)
 
-def _definition(row, member):
+def _definition(row, member, *, appearance=False):
     return {"id": str(row.pk), "title": row.title, "visibility": row.visibility,
             "owned": row.owner_id == member.pk, "revision": row.revision,
             "start": row.start, "end": row.end, "start_at": row.start_at,
             "end_at": row.end_at, "zone": row.zone, "all_day": row.start_at is None,
             "frequency": row.frequency, "repeat_count": row.repeat_count,
-            "cancelled_dates": row.cancelled_dates, "occurrence_overrides": row.occurrence_overrides, "removed": row.removed}
+            "cancelled_dates": row.cancelled_dates, "occurrence_overrides": row.occurrence_overrides, "removed": row.removed,
+            **({"appearance": definition_appearance(row, member)} if appearance else {})}
 
 
 @csrf_exempt
@@ -149,7 +153,7 @@ def calendar_assistant(request):
     import hashlib
     import json
     from .models import Event, CreationReceipt, Task, ShoppingItem
-    from .offline_sync import CREATE_FIELDS, _text
+    from .offline_sync import CREATE_FIELDS, _text, _appearance_fields
     from .services import (visible, update_event, event_form_changes, occurrence_changes,
                            occurrence_form, occurrence_form_changes, event_update_data)
     from .forms import EventForm
@@ -206,7 +210,8 @@ def calendar_assistant(request):
                     pk=_uuid(request.GET["item_id"]))
                 if row.removed and row.owner_id != member.pk:
                     raise Http404
-                return JsonResponse({"schema_version": 1, "event": _definition(row, member)})
+                return JsonResponse({"schema_version": 1, "event": _definition(
+                    row, member, appearance=appearance_requested(request))})
             if set(request.GET) - {"from", "days", "scope", "q"}:
                 raise InvalidOperation
             return shared_snapshot(request, member, own_private_events=projection == "visible",
@@ -224,8 +229,11 @@ def calendar_assistant(request):
             raw = _parse(request)
             operation = _uuid(raw.get("operation_id"))
             action = raw.get("action")
+            supplied = raw.get("fields")
+            styled = isinstance(supplied, dict) and bool(set(supplied) & PRESENTATION_FIELDS)
+            with_appearance = full and (appearance_requested(request) or styled)
             if full and raw.get("kind") in ("task", "shopping"):
-                return _list_write(member, raw, operation)
+                return _list_write(member, raw, operation, appearance=with_appearance)
             if raw.get("kind") != "event":
                 raise InvalidOperation
             base = {"action", "kind", "operation_id"}
@@ -242,9 +250,9 @@ def calendar_assistant(request):
                 if fields.get("start_time"):
                     fields.setdefault("zone", "Europe/Berlin")
                 item_id = _create(member, "event", operation, {**{k:raw[k] for k in base}, "fields": fields},
-                                  visibility=visibility)
+                                  visibility=visibility, allow_appearance=full)
                 row = Event.objects.get(pk=item_id, owner=member)
-                return JsonResponse({"schema_version": 1, "operation_id": str(operation), "event": _definition(row, member)})
+                return JsonResponse({"schema_version": 1, "operation_id": str(operation), "event": _definition(row, member, appearance=with_appearance)})
             expected = {"update": {"fields"}, "remove": set(), "cancel": {"occurrence_date"},
                         "restore": {"occurrence_date"}, "edit_occurrence": {"fields", "occurrence_date"},
                         "reset_occurrence": {"occurrence_date"}}
@@ -261,7 +269,7 @@ def calendar_assistant(request):
             if receipt:
                 if receipt.kind != "event" or receipt.item_id != row.pk or receipt.payload_digest != digest:
                     raise OperationConflict
-                return JsonResponse({"schema_version": 1, "operation_id": str(operation), "event": _definition(row, member), "replayed": True})
+                return JsonResponse({"schema_version": 1, "operation_id": str(operation), "event": _definition(row, member, appearance=with_appearance), "replayed": True})
             if row.removed:
                 raise Http404
             revision = raw.get("revision", row.revision)
@@ -273,8 +281,11 @@ def calendar_assistant(request):
                 fields = raw["fields"]
                 allowed = (CREATE_FIELDS["event"] | {"visibility"} if action == "update"
                            else CREATE_FIELDS["event"] - {"frequency", "repeat_count"})
-                if not isinstance(fields, dict) or not fields or set(fields) - allowed:
+                style_fields = _appearance_fields("event") if full and action == "update" else set()
+                if not isinstance(fields, dict) or not fields or set(fields) - allowed - style_fields:
                     raise InvalidOperation
+                style = validated_presentation_changes({k: v for k, v in fields.items() if k in style_fields})
+                fields = {k: v for k, v in fields.items() if k not in style_fields}
                 for key, value in fields.items():
                     if key == "repeat_count":
                         if type(value) is not int or not 1 <= value <= 100:
@@ -289,10 +300,13 @@ def calendar_assistant(request):
                         raise InvalidOperation
                     changes = occurrence_form_changes(row, day, form)
                 else:
-                    form = EventForm(event_update_data(row, fields), instance=row)
-                    if not form.is_valid():
-                        raise InvalidOperation
-                    changes = event_form_changes(form)
+                    changes = {}
+                    if fields:
+                        form = EventForm(event_update_data(row, fields), instance=row)
+                        if not form.is_valid():
+                            raise InvalidOperation
+                        changes = event_form_changes(form)
+                    changes.update(style)
             elif action == "remove":
                 changes = {"removed": True}
             else:
@@ -305,7 +319,7 @@ def calendar_assistant(request):
             if not update_event(member, item_id, revision, changes):
                 raise OperationConflict
             row.refresh_from_db()
-            return JsonResponse({"schema_version": 1, "operation_id": str(operation), "event": _definition(row, member)})
+            return JsonResponse({"schema_version": 1, "operation_id": str(operation), "event": _definition(row, member, appearance=with_appearance)})
     except (Event.DoesNotExist, Task.DoesNotExist, ShoppingItem.DoesNotExist, Http404):
         return JsonResponse({"error": "not_available"}, status=404)
     except OperationConflict:
@@ -315,7 +329,7 @@ def calendar_assistant(request):
 
 # Lists use the same domain forms, receipt table and membership rules as the
 # web UI. The explicitly enrolled full scope is the sole new authorization.
-def _list_definition(row, member):
+def _list_definition(row, member, *, appearance=False):
     from .models import Task
     value = {"id": str(row.pk), "title": row.title, "visibility": row.visibility,
              "owned": row.owner_id == member.pk, "revision": row.revision, "done": row.done}
@@ -325,6 +339,8 @@ def _list_definition(row, member):
         value["completed_at"] = row.completed_at
     else:
         value["quantity"] = row.quantity
+    if appearance:
+        value["appearance"] = definition_appearance(row, member)
     return value
 
 
@@ -333,6 +349,7 @@ def _list_read(request, member, projection):
     from .services import visible, ordered_tasks
     from .offline_sync import _text
     kind = request.GET["kind"]
+    appearance = appearance_requested(request)
     models = {"task": Task, "shopping": ShoppingItem}
     if kind not in models:
         raise InvalidOperation
@@ -341,8 +358,9 @@ def _list_read(request, member, projection):
     if "item_id" in request.GET:
         if set(request.GET) - {"kind", "item_id", "scope"}:
             raise InvalidOperation
-        row = rows.get(pk=_uuid(request.GET["item_id"]))
-        return JsonResponse({"schema_version": 1, "kind": kind, "item": _list_definition(row, member)})
+        row = rows.select_related("owner").get(pk=_uuid(request.GET["item_id"]))
+        return JsonResponse({"schema_version": 1, "kind": kind, "item": _list_definition(
+            row, member, appearance=appearance)})
     if set(request.GET) - {"kind", "q", "scope", "status"}:
         raise InvalidOperation
     state = request.GET.get("status", "all")
@@ -351,18 +369,18 @@ def _list_read(request, member, projection):
     if state != "all":
         rows = rows.filter(done=state == "done")
     query = _text(request.GET.get("q", ""), 200)
-    rows = list(rows.filter(title__icontains=query)[:51])
+    rows = list(rows.filter(title__icontains=query).select_related("owner")[:51])
     return JsonResponse({"schema_version": 1, "kind": kind,
-                         "items": [_list_definition(row, member) for row in rows[:50]],
+                         "items": [_list_definition(row, member, appearance=appearance) for row in rows[:50]],
                          "truncated": len(rows) > 50})
 
 
-def _list_write(member, raw, operation):
+def _list_write(member, raw, operation, *, appearance=False):
     import hashlib
     import json
     from .models import Task, ShoppingItem, CreationReceipt
     from .forms import TaskForm, ShoppingForm
-    from .offline_sync import CREATE_FIELDS, _text
+    from .offline_sync import CREATE_FIELDS, _text, _appearance_fields
     from .services import visible, update_item, completion, remove_item
     kind, action = raw["kind"], raw.get("action")
     model, form_class = {"task": (Task, TaskForm), "shopping": (ShoppingItem, ShoppingForm)}[kind]
@@ -371,10 +389,10 @@ def _list_write(member, raw, operation):
         if set(raw) != base | {"fields", "visibility"} or raw["visibility"] not in Owned.Visibility.values:
             raise InvalidOperation
         item_id = _create(member, kind, operation, {k: raw[k] for k in base | {"fields"}},
-                          visibility=raw["visibility"])
+                          visibility=raw["visibility"], allow_appearance=True)
         row = model.objects.get(pk=item_id, owner=member)
         return JsonResponse({"schema_version": 1, "kind": kind, "operation_id": str(operation),
-                             "item": _list_definition(row, member)})
+                             "item": _list_definition(row, member, appearance=appearance)})
     expected = {"update": {"fields"}, "remove": set(), "completion": {"done"}}
     if not isinstance(action, str) or action not in expected:
         raise InvalidOperation
@@ -403,7 +421,7 @@ def _list_write(member, raw, operation):
         if row is None:
             raise Http404
         return JsonResponse({"schema_version": 1, "kind": kind, "operation_id": str(operation),
-                             "item": _list_definition(row, member), "replayed": True})
+                             "item": _list_definition(row, member, appearance=appearance), "replayed": True})
     if row is None:
         raise Http404
     revision = raw.get("revision", row.revision)
@@ -411,8 +429,11 @@ def _list_write(member, raw, operation):
         raise OperationConflict
     if action == "update":
         fields = raw["fields"]
-        if not isinstance(fields, dict) or not fields or set(fields) - CREATE_FIELDS[kind] - {"visibility"}:
+        style_fields = _appearance_fields(kind)
+        if not isinstance(fields, dict) or not fields or set(fields) - CREATE_FIELDS[kind] - {"visibility"} - style_fields:
             raise InvalidOperation
+        style = validated_presentation_changes({k: v for k, v in fields.items() if k in style_fields})
+        fields = {k: v for k, v in fields.items() if k not in style_fields}
         for value in fields.values():
             _text(value, 200)
         names = (("title", "visibility", "due", "frequency") if kind == "task"
@@ -420,7 +441,7 @@ def _list_write(member, raw, operation):
         form = form_class({**{k: getattr(row, k) for k in names}, **fields}, instance=row)
         if not form.is_valid():
             raise InvalidOperation
-        changes = {k: getattr(form.instance, k) for k in names}
+        changes = {**{k: getattr(form.instance, k) for k in names}, **style}
     elif action == "completion" and type(raw["done"]) is not bool:
         raise InvalidOperation
     receipt, created = CreationReceipt.objects.get_or_create(
@@ -441,5 +462,5 @@ def _list_write(member, raw, operation):
         result.update(item_id=str(item_id), removed=True)
     else:
         row.refresh_from_db()
-        result["item"] = _list_definition(row, member)
+        result["item"] = _list_definition(row, member, appearance=appearance)
     return JsonResponse(result)

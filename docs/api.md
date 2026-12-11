@@ -27,6 +27,18 @@ GET: optionale Parameter `from` (YYYY-MM-DD) und `days` (wie Widget-Snapshot).
 Antwort entspricht dem gemeinsamen Widget-Snapshot v1, inklusive
 Eintragsidentität und Revision; keine privaten oder erledigten Listeneinträge.
 
+Widget-Snapshot und die bisherigen gemeinsamen/persönlichen Assistenz-GETs
+akzeptieren optional `appearance=1`. Nur bei diesem Parameter enthält jeder
+bereits sichtbare Eintrag zusätzlich `appearance` mit aufgelöster Farbe
+(`color`: #RRGGBB oder leer), `important`, `warning_minutes`,
+`attention_at` (UTC-Zeitpunkt oder leer), `expires` und `done`.
+Keine Themenpalette, keine weiteren Einträge oder Berechtigungen.
+Ein Aufruf ohne Parameter behält seinen bisherigen exakten Antwortvertrag;
+der Web-Offline-Snapshot bleibt unverändert. V9 Scriptable fragt die
+Metadaten explizit ab. Nur bei einer definitiven Antwort
+`400 invalid_query` am identischen HTTPS-Endpunkt darf es einmal den
+bisherigen neutralen Snapshot lesen; keine Auth- oder Netzwerk-Wiederholung.
+
 POST: JSON, keine Query-Parameter, Cookies oder Browser-Origin. Nur explizit
 beauftragte Änderungen, keine freien Modellfelder.
 
@@ -110,6 +122,39 @@ Sichtbarkeit, Eigentümerhinweis, Erledigungsstatus und Revision.
 Aufgaben; Änderungen erfolgen über die Listenoperationen, nicht über
 Kalenderoperationen. Ältere Kalenderberechtigungen und Widget-/ICS-Verträge
 bleiben unverändert.
+
+### Optionale Darstellung und wichtige Fristen (V9)
+
+Die Kalender-/Vollassistenz kann mit dem expliziten Repräsentationsheader
+`X-Familiengewebe-Appearance: 1` die vorhandenen, bereits autorisierten
+Kalender-, Listen- und Tagesplanprojektionen um `appearance` ergänzen.
+Der Header verändert weder die strikten Suchparameter noch Sichtbarkeit,
+Sortierung, Grenzen, Operationsstatus oder den Offline-Cache. Der neue
+Vollassistenz-Adapter setzt ihn; ältere Adapter behalten ihren Vertrag.
+Bei einer Definition des eigenen Eintrags kommen `configured_color`
+(leer = persönliche Farbe) und `configured_warning_minutes` (null =
+Standard) hinzu. Themenpaletten werden nicht übertragen. Tagesplanlisten
+binden die Zusatzwerte an dieselbe sichtbare ID und Revision; wenn ein
+paralleler Schreibvorgang die Definition geändert hat, bleibt das optionale
+Attribut aus, statt einen fremden oder neueren Wert anzuhängen.
+
+Nur personal_full darf bei Anlage/Änderung eigener Definitionen zusätzlich
+`color` (leer oder #RRGGBB), `important` (boolesch) und
+`warning_minutes` (1–10080 oder null = Standard, nicht für Einkauf)
+setzen. Serienfarben gelten für die gesamte Serie, nicht für ein einzelnes
+Vorkommen. Der bestehende owner/revision/operation_id-Vertrag gilt auch
+für diese Felder. Im MCP-Katalog setzt warning_minutes=0 die Vorwarnzeit
+auf Standard; leere Farbe erbt die eigene Standardfarbe. Eine neuartige
+Schreibantwort ohne passende Farbangaben ist outcome_unknown, kein
+Erfolg und kein automatischer Retry. Replays melden den aktuellen
+Zustand gemäß bestehender Operationssemantik.
+
+Wichtigkeit ohne Frist ist eine statische Markierung. Vorwarnfenster sind
+an `attention_at` gebunden; erledigte Aufgaben warnen nicht mehr.
+Die bestehende numerische ntfy-Morgen-/Abendübersicht ergänzt wichtige
+Fristen bei Bedarf. Die Vollassistenz kann aus den sichtbaren Tagesdaten
+passende Erinnerungen ableiten; kein neuer Timer, keine zusätzliche
+Datenautorität und keine garantierte minutengenaue Zustellung.
 
 - GET mit `kind=task|shopping`, optional `q`, `scope=visible|shared`,
   `status=all|open|done` liefert bis zu 50 Einträge mit `truncated`;

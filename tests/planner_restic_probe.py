@@ -32,22 +32,34 @@ if source_schema == "0008_assistant_scope":
     assert source_schema in applied and "0009_personal_assistant_scope" not in applied
     historical_apps = MigrationExecutor(connection).loader.project_state(
         [("planner", source_schema)]).apps
+    # Do not use any current planner ORM model against the historical schema.
+    SeedHousehold = historical_apps.get_model("planner", "Household")
+    SeedMembership = historical_apps.get_model("planner", "Membership")
     HistoricalEvent = historical_apps.get_model("planner", "Event")
     SeedTask = historical_apps.get_model("planner", "Task")
+    SeedShopping = historical_apps.get_model("planner", "ShoppingItem")
+    SeedDevice = historical_apps.get_model("planner", "CalendarDevice")
 else:
     assert all(name in applied for app, name in MigrationExecutor(connection).loader.graph.leaf_nodes("planner"))
-    SeedTask = Task
+    SeedHousehold, SeedMembership, SeedTask, SeedShopping = Household, Membership, Task, ShoppingItem
 password = secrets.token_urlsafe(24)
 u = get_user_model().objects.create_user(username='synthetic-recovery', password=password)
-h = Household.objects.create(name='Synthetic recovery household')
-m = Membership.objects.create(user=u, household=h)
+h = SeedHousehold.objects.create(name='Synthetic recovery household')
+m = SeedMembership.objects.create(user_id=u.pk, household_id=h.pk)
+if source_schema == "current":
+    m.display_color = "#12AB34"
+    m.theme_colors = {"Travel": "#AABBCC", "Family": "#345678"}
+    m.save(update_fields=["display_color", "theme_colors"])
 def seed_event(owner, title, visibility, revision=1):
     values = dict(owner_id=owner.pk, title=title, visibility=visibility,
                   start="2027-01-02", end="2027-01-03", revision=revision)
     if source_schema == "0008_assistant_scope":
         HistoricalEvent.objects.create(**values, series_end=values["end"])
     else:
+        if title == "shared fixture":
+            values.update(important=True, warning_minutes=60)
         if title == "private fixture":
+            values.update(color="#FEDCBA", important=True, warning_minutes=90)
             values.update(frequency="daily", repeat_count=2, occurrence_overrides={
                 "2027-01-03": {"title": "Moved private fixture", "start": "2027-02-01",
                                "end": "2027-02-02", "start_at": None, "end_at": None, "zone": ""}})
@@ -59,7 +71,8 @@ for title, visibility in [('shared fixture', 'shared'), ('private fixture', 'pri
         from unittest.mock import patch
         from familiengewebe.planner.services import completion, update_item
         recurring = Task.objects.create(owner=m, title=title, visibility=visibility,
-                                        due=date(2027, 1, 2), frequency="weekly")
+                                        due=date(2027, 1, 2), frequency="weekly",
+                                        color="#AABBCC", important=True, warning_minutes=120)
         with patch("familiengewebe.planner.services.timezone.localdate", return_value=date(2027, 1, 2)):
             assert completion(m, Task, recurring.pk, recurring.revision, True)
         recurring.refresh_from_db()
@@ -68,12 +81,14 @@ for title, visibility in [('shared fixture', 'shared'), ('private fixture', 'pri
                             "due": recurring.due, "frequency": recurring.frequency})
     else:
         SeedTask.objects.create(owner_id=m.pk, title=title, visibility=visibility)
-    ShoppingItem.objects.create(owner=m, title=title, visibility=visibility)
+    appearance = ({"color": "#C486AA", "important": True}
+                  if source_schema == "current" and title == "shared fixture" else {})
+    SeedShopping.objects.create(owner_id=m.pk, title=title, visibility=visibility, **appearance)
 other = get_user_model().objects.create_user(username="synthetic-other")
-other_member = Membership.objects.create(user=other, household=h)
+other_member = SeedMembership.objects.create(user_id=other.pk, household_id=h.pk)
 seed_event(other_member, "foreign fixture", "private", revision=7)
 SeedTask.objects.create(owner_id=other_member.pk, title="foreign fixture", visibility="private", revision=7)
-ShoppingItem.objects.create(owner=other_member, title="foreign fixture", visibility="private", revision=7)
+SeedShopping.objects.create(owner_id=other_member.pk, title="foreign fixture", visibility="private", revision=7)
 client = Client()
 assert client.login(username=u.username, password=password)
 # The current application is not run against the historical Event schema.
@@ -83,8 +98,20 @@ if source_schema == "current":
 scopes = ["caldav", "widget", "personal_widget", "assistant"]
 if source_schema == "current":
     scopes += ["personal_assist", "calendar_assist", "personal_full"]
-devices = {scope: issue_device(u, m.pk, "Synthetic " + scope, scope=scope)
-           for scope in scopes}
+if source_schema == "current":
+    devices = {scope: issue_device(u, m.pk, "Synthetic " + scope, scope=scope)
+               for scope in scopes}
+else:
+    # Historical fixtures only: issue ephemeral test identities with the exact
+    # historical row shape and the existing compatible digest contract.
+    # The current issue_device ORM path cannot run on pre-0014 Membership.
+    from familiengewebe.planner.calendar_devices import _digest
+    devices = {}
+    for scope in scopes:
+        value = secrets.token_urlsafe(32)
+        row = SeedDevice.objects.create(member_id=m.pk, label="Synthetic " + scope,
+                                        scope=scope, secret_digest=_digest(value, scope))
+        devices[scope] = ("device-" + row.pk.hex, value)
 print(json.dumps({'source_schema':source_schema, 'password':password, 'session':client.cookies[settings.SESSION_COOKIE_NAME].value,
                   'household':str(h.pk), 'devices':devices}))
 """
@@ -114,21 +141,31 @@ if f["source_schema"] == "current":
     occurrences = list(expand(private_series))
     assert [(o.occurrence_date, o.start.isoformat()) for o in occurrences] == [
         ("2027-01-02", "2027-01-02"), ("2027-01-03", "2027-02-01")]
-    # The current schema contains real completion history: its own rollback
-    # guard must stop the downgrade before any fields disappear.
+    # The restored current schema contains appearance and completion history.
+    # The first guard must reject a real downgrade before losing either.
     from django.db import connection
     from django.db.migrations.executor import MigrationExecutor
     from django.db.migrations.exceptions import IrreversibleError
     try:
-        MigrationExecutor(connection).migrate([("planner", "0012_occurrence_overrides")])
+        MigrationExecutor(connection).migrate([("planner", "0013_task_recurrence")])
+    except IrreversibleError as error:
+        assert "farben" in str(error).casefold() and "verlieren" in str(error)
+    else:
+        raise AssertionError("Downgrade discarded appearance settings")
+    # The earlier loss guards must remain effective even though 0014 stops
+    # the complete downgrade first. Check each on its own historical model.
+    from importlib import import_module
+    from types import SimpleNamespace
+    editor = SimpleNamespace(connection=connection)
+    task_apps = MigrationExecutor(connection).loader.project_state(
+        [("planner", "0013_task_recurrence")]).apps
+    try:
+        import_module("familiengewebe.planner.migrations.0013_task_recurrence").protect_task_history(
+            task_apps, editor)
     except IrreversibleError as error:
         assert "Erledigungshistorie" in str(error)
     else:
-        raise AssertionError("Downgrade discarded task history")
-    # Keep the older guard regression: the restored data also contains an
-    # occurrence override. Evaluate the original guard on its historical model.
-    from importlib import import_module
-    from types import SimpleNamespace
+        raise AssertionError("Task history guard accepted loss")
     old_apps = MigrationExecutor(connection).loader.project_state(
         [("planner", "0012_occurrence_overrides")]).apps
     try:
@@ -140,7 +177,19 @@ if f["source_schema"] == "current":
         raise AssertionError("Occurrence override guard accepted loss")
     private_series.refresh_from_db()
     assert private_series.occurrence_overrides["2027-01-03"]["start"] == "2027-02-01"
-    print("PASS downgrade refuses loss of task history; occurrence override guard retained")
+    print("PASS downgrade refuses loss of appearance, task history and occurrence overrides")
+    assert m.display_color == "#12AB34"
+    assert m.theme_colors == {"Travel": "#AABBCC", "Family": "#345678"}
+    shared_event = Event.objects.get(owner=m, title="shared fixture")
+    assert shared_event.color == "" and shared_event.important and shared_event.warning_minutes == 60
+    assert list(expand(shared_event))[0].appearance["color"] == "#12AB34"
+    assert private_series.color == "#FEDCBA" and private_series.important and private_series.warning_minutes == 90
+    assert all(o.appearance["color"] == "#FEDCBA" and o.appearance["important"] and
+               o.appearance["warning_minutes"] == 90 for o in list(expand(private_series)))
+    purchase = ShoppingItem.objects.get(owner=m, title="shared fixture")
+    assert purchase.color == "#C486AA" and purchase.important and purchase.warning_minutes is None
+    assert purchase.appearance["attention_at"] == ""
+    print("PASS restored personal and theme colors, explicit entry colors, importance and warning intervals")
 else:
     assert private_series.occurrence_overrides == {} and private_series.series_start is None
 
@@ -159,10 +208,17 @@ if f["source_schema"] == "current":
     assert history.next_task_id == successor.pk and history.due.isoformat() == "2027-01-02"
     assert not successor.done and successor.completed_at is None and successor.frequency == "weekly"
     assert successor.due.isoformat() == "2027-01-09" and successor.visibility == "private"
-    print("PASS restored recurring task and actual completion history")
+    assert (history.color, history.important, history.warning_minutes) == ("#AABBCC", True, 120)
+    assert (successor.color, successor.important, successor.warning_minutes) == ("#AABBCC", True, 120)
+    assert history.appearance["done"] and not successor.appearance["done"]
+    print("PASS restored recurring task, actual completion history and inherited appearance")
 else:
     assert not Task.objects.exclude(frequency="none").exists()
     assert not Task.objects.filter(completed_at__isnull=False).exists()
+    assert not Membership.objects.exclude(display_color="", theme_colors={}).exists()
+    for model in (Event, Task, ShoppingItem):
+        assert not model.objects.exclude(color="", important=False, warning_minutes__isnull=True).exists()
+    print("PASS historical entries receive neutral appearance defaults after upgrade")
 path = reverse('snapshot', args=[h.pk])
 query = {'from':'2027-01-02','days':'7'}
 old = Client()

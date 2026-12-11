@@ -1,6 +1,8 @@
 """Family-owned domain, with explicit membership and visibility."""
 import uuid
 from django.core.exceptions import ValidationError
+from django.core.validators import MinValueValidator, MaxValueValidator
+from .appearance import validate_color, validate_themes, presentation, MAX_WARNING_MINUTES
 from django.conf import settings
 from django.db import models
 from django.db.models import Q, F
@@ -15,6 +17,8 @@ class Membership(models.Model):
     household = models.ForeignKey(Household, on_delete=models.PROTECT)
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
     active = models.BooleanField(default=True)
+    display_color = models.CharField(max_length=7, blank=True, default="", validators=[validate_color])
+    theme_colors = models.JSONField(default=dict, blank=True, validators=[validate_themes])
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["household", "user"], name="one_membership")]
@@ -31,11 +35,23 @@ class Owned(models.Model):
     visibility = models.CharField(max_length=7, choices=Visibility.choices, default=Visibility.SHARED)
     revision = models.PositiveIntegerField(default=1)
     created_at = models.DateTimeField(auto_now_add=True)
+    color = models.CharField(max_length=7, blank=True, default="", validators=[validate_color])
+    important = models.BooleanField(default=False)
+    warning_minutes = models.PositiveSmallIntegerField(null=True, blank=True, default=None,
+        validators=[MinValueValidator(1), MaxValueValidator(MAX_WARNING_MINUTES)])
+
+    @property
+    def appearance(self):
+        return presentation(self)
 
     class Meta:
         abstract = True
         constraints = [models.CheckConstraint(condition=Q(visibility__in=["shared", "private"]),
-                                              name="%(app_label)s_%(class)s_visibility")]
+                                              name="%(app_label)s_%(class)s_visibility"),
+                       models.CheckConstraint(
+                           condition=Q(warning_minutes__isnull=True) |
+                                     Q(warning_minutes__gte=1, warning_minutes__lte=MAX_WARNING_MINUTES),
+                           name="%(app_label)s_%(class)s_warning_minutes")]
 
 
 class Event(Owned):
