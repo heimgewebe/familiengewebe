@@ -27,6 +27,18 @@ GET: optionale Parameter `from` (YYYY-MM-DD) und `days` (wie Widget-Snapshot).
 Antwort entspricht dem gemeinsamen Widget-Snapshot v1, inklusive
 Eintragsidentität und Revision; keine privaten oder erledigten Listeneinträge.
 
+Widget-Snapshot und die bisherigen gemeinsamen/persönlichen Assistenz-GETs
+akzeptieren optional `appearance=1`. Nur bei diesem Parameter enthält jeder
+bereits sichtbare Eintrag zusätzlich `appearance` mit aufgelöster Farbe
+(`color`: #RRGGBB oder leer), `important`, `warning_minutes`,
+`attention_at` (UTC-Zeitpunkt oder leer), `expires` und `done`.
+Keine Themenpalette, keine weiteren Einträge oder Berechtigungen.
+Ein Aufruf ohne Parameter behält seinen bisherigen exakten Antwortvertrag;
+der Web-Offline-Snapshot bleibt unverändert. V9 Scriptable fragt die
+Metadaten explizit ab. Nur bei einer definitiven Antwort
+`400 invalid_query` am identischen HTTPS-Endpunkt darf es einmal den
+bisherigen neutralen Snapshot lesen; keine Auth- oder Netzwerk-Wiederholung.
+
 POST: JSON, keine Query-Parameter, Cookies oder Browser-Origin. Nur explizit
 beauftragte Änderungen, keine freien Modellfelder.
 

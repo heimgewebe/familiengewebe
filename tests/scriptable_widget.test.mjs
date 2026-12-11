@@ -26,7 +26,7 @@ const ctx = vm.createContext({
   Device: { screenSize: () => ({width:820,height:1180}) },
   Keychain: { contains: k => keychain.has(k), get: k => keychain.get(k) }
 });
-vm.runInContext(body + '\nthis.api={project, planDays, planTasks, listPlans, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, adaptiveMetrics, listRowBudget, orderedEvents, formatTaskLine};', ctx);
+vm.runInContext(body + '\nthis.api={project, planDays, planTasks, listPlans, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, adaptiveMetrics, listRowBudget, orderedEvents, formatTaskLine, fetchSnapshot, berlinDate};', ctx);
 const api = ctx.api;
 const now = new Date('2026-03-29T10:00:00Z'); // Berlin DST transition
 const group = (items = [], truncated = false) => ({items,truncated});
@@ -279,4 +279,38 @@ test('optional personal colors and time-critical importance are independent; old
   const all=nodes(w);
   assert.ok(all.some(n=>n.borderWidth===2 && n.backgroundColor && n.backgroundColor.hex!=="#E8F0E8"));
   assert.ok(all.some(n=>n.text==="Near" && n.leftAligned===true));
+});
+
+
+test('V9 requests optional appearance and falls back only to a definite legacy read rejection', async()=>{
+  const c=api.credentials('https://example.invalid/api/v1/widget/snapshot/','synthetic-device','synthetic-only');
+  const start=api.berlinDate(new Date());
+  const end=new Date(Date.parse(start+'T00:00:00Z')+31*86400000).toISOString().slice(0,10);
+  const raw={...snapshot(),from:start,to_exclusive:end};
+  const calls=[];
+  let responses=[];
+  ctx.Data={fromString:()=>({toBase64String:()=> 'synthetic'})};
+  ctx.Request=class {
+    constructor(url){this.url=url;calls.push(url);}
+    async loadString(){
+      const next=responses.shift();
+      this.response={statusCode:next.code,url:next.url||this.url};
+      return JSON.stringify(next.body);
+    }
+  };
+  responses=[{code:200,body:raw}];
+  await api.fetchSnapshot(c);
+  assert.deepEqual(calls.splice(0),[c.url+'?days=31&appearance=1']);
+  responses=[{code:400,body:{error:'invalid_query'}},{code:200,body:raw}];
+  await api.fetchSnapshot(c);
+  assert.deepEqual(calls.splice(0),[c.url+'?days=31&appearance=1',c.url+'?days=31']);
+  responses=[{code:401,body:{error:'device_unauthorized'}}];
+  await assert.rejects(api.fetchSnapshot(c));
+  assert.equal(calls.splice(0).length,1);
+  responses=[{code:400,body:{error:'invalid_range'}}];
+  await assert.rejects(api.fetchSnapshot(c));
+  assert.equal(calls.splice(0).length,1);
+  responses=[{code:400,body:{error:'invalid_query'},url:'https://other.invalid/'}];
+  await assert.rejects(api.fetchSnapshot(c));
+  assert.equal(calls.splice(0).length,1);
 });

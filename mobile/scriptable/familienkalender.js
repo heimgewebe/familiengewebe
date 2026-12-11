@@ -143,22 +143,29 @@ function project(raw, now = new Date()) {
     incomplete: eventIncomplete || raw.tasks.truncated || raw.shopping.truncated };
 }
 async function fetchSnapshot(c) {
-  const requestURL = c.url + "?days=31";
-  const r = new Request(requestURL);
-  r.method = 'GET'; r.timeoutInterval = 10; r.allowInsecureRequest = false; r.onRedirect = () => null;
-  r.headers = {
-    'Accept': 'application/json',
-    'Authorization': 'Basic ' + Data.fromString(c.login + ':' + c.secret).toBase64String(),
-    'Cache-Control': 'no-cache'
-  };
-  let body;
-  try { body = await r.loadString(); } catch (_) { fail('Keine Verbindung – Tailscale und HTTPS prüfen.'); }
-  const code = r.response && r.response.statusCode;
-  if (code === 401 || code === 403) fail('Gerätezugang ungültig oder widerrufen.');
-  if (code !== 200 || !r.response || r.response.url !== requestURL) fail('Kalenderabruf fehlgeschlagen.');
-  if (typeof body !== 'string' || body.length > 524288) fail('Kalenderantwort zu groß oder ungültig.');
-  let raw; try { raw = JSON.parse(body); } catch (_) { fail('Keine gültige Kalenderantwort.'); }
-  return project(raw);
+  // A legacy server explicitly rejects the additive selector. Only that
+  // definite same-origin read response permits one neutral compatibility GET.
+  for (const appearance of [true, false]) {
+    const requestURL = c.url + "?days=31" + (appearance ? "&appearance=1" : "");
+    const r = new Request(requestURL);
+    r.method = 'GET'; r.timeoutInterval = 10; r.allowInsecureRequest = false; r.onRedirect = () => null;
+    r.headers = {
+      'Accept': 'application/json',
+      'Authorization': 'Basic ' + Data.fromString(c.login + ':' + c.secret).toBase64String(),
+      'Cache-Control': 'no-cache'
+    };
+    let body;
+    try { body = await r.loadString(); } catch (_) { fail('Keine Verbindung – Tailscale und HTTPS prüfen.'); }
+    const code = r.response && r.response.statusCode;
+    if (code === 401 || code === 403) fail('Gerätezugang ungültig oder widerrufen.');
+    if (!r.response || r.response.url !== requestURL) fail('Kalenderabruf fehlgeschlagen.');
+    if (typeof body !== 'string' || body.length > 524288) fail('Kalenderantwort zu groß oder ungültig.');
+    let raw; try { raw = JSON.parse(body); } catch (_) { fail('Keine gültige Kalenderantwort.'); }
+    if (appearance && code === 400 && raw && raw.error === 'invalid_query') continue;
+    if (code !== 200) fail('Kalenderabruf fehlgeschlagen.');
+    return project(raw);
+  }
+  fail('Kalenderabruf fehlgeschlagen.');
 }
 async function setup() {
   const a = new Alert();

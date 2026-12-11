@@ -80,9 +80,11 @@ def _dashboard_url(household_id, start, mode, section="", query=""):
     return reverse("dashboard", kwargs={"household_id": household_id}) + "?" + _navigation(start, mode, section, query)
 
 
-def _forms(start):
-    return {"event": EventForm(auto_id="id_event_%s", inclusive_dates=True, initial={"start": start, "end": None}),
-            "task": TaskForm(auto_id="id_task_%s"), "shopping": ShoppingForm(auto_id="id_shopping_%s")}
+def _forms(start, member=None):
+    return {"event": EventForm(auto_id="id_event_%s", inclusive_dates=True,
+                               initial={"start": start, "end": None}, appearance_member=member),
+            "task": TaskForm(auto_id="id_task_%s", appearance_member=member),
+            "shopping": ShoppingForm(auto_id="id_shopping_%s", appearance_member=member)}
 
 
 def _context(member, start, end, forms=None, mode="week", section="", create="", query=""):
@@ -127,7 +129,8 @@ def _context(member, start, end, forms=None, mode="week", section="", create="",
             "truncated": max(len(events), len(deadlines), len(tasks), len(shopping)) > 200,
             "invalid_event_count": len(invalid),
             "repairable_events": [e for e in invalid if e.owner_id == member.pk],
-            "forms": forms or _forms(calendar_focus if section == "calendar" else today if start <= today < end else start)}
+            "forms": forms or _forms(calendar_focus if section == "calendar" else today if start <= today < end else start,
+                                     member=member)}
 
 
 @login_required
@@ -186,14 +189,14 @@ def add(request, household_id, kind):
     if kind not in classes:
         raise Http404
     options = {"inclusive_dates": request.POST.get("date_semantics") == "inclusive"} if kind == "event" else {}
-    form = classes[kind](request.POST, auto_id="id_" + kind + "_%s", **options)
+    form = classes[kind](request.POST, auto_id="id_" + kind + "_%s", appearance_member=member, **options)
     if form.is_valid():
         try:
             create_entry(member, form)
         except OperationConflict:
             return HttpResponse("Operations-ID bereits mit anderem Inhalt verwendet. Bitte neu laden.", status=409)
         return redirect(_dashboard_url(household_id, start, mode, section))
-    forms = _forms(timezone.localdate() if start <= timezone.localdate() < end else start)
+    forms = _forms(timezone.localdate() if start <= timezone.localdate() < end else start, member=member)
     forms[kind] = form
     try:
         context = _context(member, start, end, forms, mode=mode, section=section, create=kind, query=query)
@@ -311,6 +314,10 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
     event_fields = ("id", "event_id", "title", "start", "end", "start_at", "end_at", "zone", "all_day", "occurrence_date", "revision")
     if own_private_events:
         event_fields += ("visibility",)
+    # Explicit read opt-in only; do not extend the existing offline cache
+    # or legacy exact projections. Never serialize the member's theme palette.
+    appearance_fields = ("appearance",) if not offline_editing and request.GET.get("appearance") == "1" else ()
+    event_fields += appearance_fields
     if calendar_only:
         events = [event for event in events if query.casefold() in event.title.casefold()]
     projected = _project(events, event_fields)
@@ -331,8 +338,10 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
         return JsonResponse(result)
     response = JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin",
         "events": projected,
-        "tasks": _project(ordered_tasks(member, shared_only=not own_private_tasks).filter(done=False), ("id", "title", "due", "revision")),
-        "shopping": _project(visible(ShoppingItem, member, shared_only=True).filter(done=False), ("id", "title", "quantity", "revision"))})
+        "tasks": _project(ordered_tasks(member, shared_only=not own_private_tasks).filter(done=False),
+                          ("id", "title", "due", "revision") + appearance_fields),
+        "shopping": _project(visible(ShoppingItem, member, shared_only=True).filter(done=False).select_related("owner"),
+                             ("id", "title", "quantity", "revision") + appearance_fields)})
     if offline_editing:
         # Web-only capability hint, without changing the exact shared JSON contract.
         response["X-Familiengewebe-Offline-Editable"] = ",".join(sorted({

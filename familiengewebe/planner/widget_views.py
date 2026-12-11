@@ -58,7 +58,9 @@ def widget_snapshot(request):
         own_private_tasks = member is not None
     if member is None:
         return unauthorized()
-    if set(request.GET) - {"from", "days"} or any(len(v) != 1 for _, v in request.GET.lists()):
+    if (set(request.GET) - {"from", "days", "appearance"}
+            or any(len(v) != 1 for _, v in request.GET.lists())
+            or request.GET.get("appearance", "1") != "1"):
         return JsonResponse({"error": "invalid_query"}, status=400)
     return shared_snapshot(request, member, own_private_tasks=own_private_tasks)
 
@@ -75,10 +77,10 @@ def assistant_access(request, personal=False):
         member = authenticate_device(*credentials, scope=scope)
         if member is None:
             return unauthorized()
-        allowed = {"from", "days", "scope"} if personal else {"from", "days"}
+        allowed = {"from", "days", "scope", "appearance"} if personal else {"from", "days", "appearance"}
         projection = request.GET.get("scope", "shared")
         if (set(request.GET) - allowed or any(len(v) != 1 for _, v in request.GET.lists())
-                or projection not in ("shared", "visible")):
+                or projection not in ("shared", "visible") or request.GET.get("appearance", "1") != "1"):
             return JsonResponse({"error": "invalid_query"}, status=400)
         return shared_snapshot(request, member, own_private_events=personal and projection == "visible")
     # This is a server-to-server JSON endpoint, not an ambient browser

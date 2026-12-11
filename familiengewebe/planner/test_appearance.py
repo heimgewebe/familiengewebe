@@ -136,3 +136,23 @@ class AppearanceTests(TestCase):
         self.assertEqual(Task.objects.get(pk=key).color,"#AABBCC")
         forged=TaskForm({**payload,"theme":"Other"},appearance_member=self.a)
         self.assertFalse(forged.is_valid())
+
+    def test_web_creation_theme_is_actual_members_palette(self):
+        from uuid import uuid4
+        self.a.theme_colors={"Travel":"#AABBCC"};self.a.save(update_fields=["theme_colors"])
+        self.b.theme_colors={"Travel":"#111111","Foreign":"#222222"};self.b.save(update_fields=["theme_colors"])
+        self.client.force_login(self.a.user)
+        home=self.a.household_id
+        page=self.client.get(reverse("dashboard",args=[home])+"?section=tasks",secure=True)
+        self.assertContains(page,"Travel")
+        self.assertNotContains(page,"Foreign")
+        url=reverse("add",args=[home,"task"])+"?section=tasks"
+        payload={"title":"Theme task","visibility":"shared","operation_id":str(uuid4()),
+                 "theme":"Travel","color":"#000000","important":"on","warning_minutes":"90"}
+        self.assertEqual(self.client.post(url,payload,secure=True).status_code,302)
+        item=Task.objects.get(title="Theme task")
+        self.assertEqual((item.owner_id,item.color,item.important,item.warning_minutes),
+                         (self.a.pk,"#AABBCC",True,90))
+        self.assertEqual(self.client.post(url,{**payload,"operation_id":str(uuid4()),
+            "theme":"Foreign","title":"Bad theme"},secure=True).status_code,400)
+        self.assertFalse(Task.objects.filter(title="Bad theme").exists())

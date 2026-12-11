@@ -307,3 +307,42 @@ class WidgetAccessTests(TestCase):
         item.refresh_from_db()
         self.assertEqual((item.done, item.revision), (False, 3))
         self.assertEqual(CreationReceipt.objects.count(), 2)
+
+    def test_opt_in_widget_appearance_preserves_visibility_and_legacy_schema(self):
+        self.ma.display_color="#12AB34";self.ma.theme_colors={"Private theme":"#123456"}
+        self.ma.save(update_fields=["display_color","theme_colors"])
+        self.mb.display_color="#ABCDEF";self.mb.save(update_fields=["display_color"])
+        for owner,visibility,title,color in (
+                (self.ma,"shared","Own shared",""),(self.mb,"shared","Other shared","#112233"),
+                (self.ma,"private","Own private","#AA0022"),(self.mb,"private","Other private","#CC0022"),
+                (self.other,"shared","Foreign household","#DD0022")):
+            Event.objects.create(owner=owner,title=title,visibility=visibility,color=color,
+                start=date(2027,1,2),end=date(2027,1,3),important=True,warning_minutes=60)
+            Task.objects.create(owner=owner,title=title,visibility=visibility,color=color,
+                due=date(2027,1,2),important=True,warning_minutes=90)
+            ShoppingItem.objects.create(owner=owner,title=title,visibility=visibility,color=color,important=True)
+        legacy=self.get()
+        explicit=self.get(appearance="1")
+        self.assertEqual(explicit.status_code,200)
+        for group in ("events","tasks","shopping"):
+            old=legacy.json()[group]["items"]
+            new=explicit.json()[group]["items"]
+            self.assertEqual([{k:v for k,v in x.items() if k!="appearance"} for x in new],old)
+            rows={x["title"]:x["appearance"] for x in new}
+            self.assertEqual(set(rows),{"Own shared","Other shared"})
+            self.assertEqual(rows["Own shared"]["color"],"#12AB34")
+            self.assertEqual(rows["Other shared"]["color"],"#112233")
+            self.assertTrue(rows["Own shared"]["important"])
+        self.assertNotContains(explicit,"Private theme")
+        self.assertNotContains(explicit,"#CC0022")
+        self.assertNotContains(explicit,"#DD0022")
+        self.assertEqual(self.get(appearance="true").status_code,400)
+        personal=issue_device(self.a,self.ma.pk,"Synthetic personal",scope="personal_widget")
+        data=self.get(*personal,appearance="1").json()
+        self.assertEqual({x["title"] for x in data["tasks"]["items"]},
+                         {"Own shared","Other shared","Own private"})
+        for group in ("events","shopping"):
+            self.assertEqual({x["title"] for x in data[group]["items"]},{"Own shared","Other shared"})
+        self.client.force_login(self.a)
+        web=self.client.get(reverse("snapshot",args=[self.h.pk]),{"from":"2027-01-02","days":"7","appearance":"1"},secure=True)
+        self.assertEqual(web.json(),legacy.json())
