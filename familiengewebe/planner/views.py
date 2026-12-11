@@ -109,7 +109,7 @@ def _context(member, start, end, forms=None, mode="week", section="", create="",
     previous = ((start - timedelta(days=1)).replace(day=1) if mode == "month"
                 else start - (end-start))
     tasks = list(ordered_tasks(member).filter(title__icontains=query)[:201]) if section in ("", "today", "tasks") else []
-    shopping = list(visible(ShoppingItem, member).filter(title__icontains=query)[:201]) if section in ("", "today", "shopping") else []
+    shopping = list(visible(ShoppingItem, member).filter(title__icontains=query).select_related("owner")[:201]) if section in ("", "today", "shopping") else []
     today = timezone.localdate()
     calendar_focus = today if section == "calendar" and start <= today < end else start
     return {"household": member.household, "member_id": member.pk, "start": start, "end": end,

@@ -156,3 +156,35 @@ class AppearanceTests(TestCase):
         self.assertEqual(self.client.post(url,{**payload,"operation_id":str(uuid4()),
             "theme":"Foreign","title":"Bad theme"},secure=True).status_code,400)
         self.assertFalse(Task.objects.filter(title="Bad theme").exists())
+
+    def test_shopping_dashboard_inherited_colors_have_constant_query_count(self):
+        from datetime import timedelta
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        from .views import _context
+
+        self.a.display_color = "#12AB34"
+        self.a.save(update_fields=["display_color"])
+        self.b.display_color = "#ABCDEF"
+        self.b.save(update_fields=["display_color"])
+        start = date(2027, 1, 2)
+        ShoppingItem.objects.create(owner=self.a, title="Own inherited")
+        ShoppingItem.objects.create(owner=self.b, title="Other inherited", visibility="shared")
+        ShoppingItem.objects.create(owner=self.b, title="Hidden", visibility="private")
+        ShoppingItem.objects.create(owner=self.other, title="Outside")
+        def observe():
+            with CaptureQueriesContext(connection) as queries:
+                context = _context(self.a, start, start + timedelta(days=7), section="shopping")
+                colors = {item.title: item.appearance["color"] for item in context["shopping"]}
+            return len(queries), colors
+        small_count, small = observe()
+        self.assertEqual(small, {"Own inherited":"#12AB34", "Other inherited":"#ABCDEF"})
+        ShoppingItem.objects.bulk_create([
+            ShoppingItem(owner=self.a if n%2 else self.b, title=f"Additional {n}", visibility="shared")
+            for n in range(30)
+        ])
+        large_count, large = observe()
+        self.assertEqual(len(large), 32)
+        self.assertEqual(large["Additional 0"], "#ABCDEF")
+        self.assertEqual(large["Additional 1"], "#12AB34")
+        self.assertEqual(large_count, small_count)
