@@ -2,10 +2,10 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-green; icon-glyph: calendar-alt;
 // Familiengewebe: read-only presentation of the existing shared widget API.
-// Version 7: prioritized tasks, adaptive space, and direct section navigation.
+// Version 8: adaptive readable list typography, preserving calendar and section navigation.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 7;
+const VERSION = 8;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -297,7 +297,8 @@ const TASK_GAP = 5;
 const TASK_FONT = 12;
 const TASK_INSET = 12;
 const TASK_MARK = 12;
-function estimatedTaskTextWidth(text) {
+const DEFAULT_LIST_STYLE = {font: TASK_FONT, stacked: false};
+function estimatedTaskTextWidth(text, font = TASK_FONT) {
   let em = 0;
   for (const ch of text) {
     if (/\s/u.test(ch)) em += 0.34;
@@ -307,17 +308,18 @@ function estimatedTaskTextWidth(text) {
     else if (/[a-zäöüß]/u.test(ch)) em += 0.58;
     else em += 1.05;
   }
-  return Math.ceil(em * TASK_FONT * 1.08);
+  return Math.ceil(em * font * 1.08);
 }
-function planTasks(items, budget, rowLimit, format = formatTaskLine) {
+function planTasks(items, budget, rowLimit, format = formatTaskLine, style = DEFAULT_LIST_STYLE) {
   const rows = [];
   let row = null, usedHeight = 0, shown = 0;
   for (const item of items) {
     let label = format(item);
-    if (format === formatShoppingLine && estimatedTaskTextWidth(label) + TASK_INSET + TASK_MARK > budget
+    const markWidth = Math.max(TASK_MARK, style.font);
+    if (format === formatShoppingLine && estimatedTaskTextWidth(label, style.font) + TASK_INSET + markWidth > budget
         && label !== item.title) label = item.title;
-    const ideal = Math.max(34, estimatedTaskTextWidth(label) + TASK_INSET + TASK_MARK);
-    const width = Math.min(budget, ideal);
+    const ideal = Math.max(34, estimatedTaskTextWidth(label, style.font) + TASK_INSET + markWidth);
+    const width = style.stacked ? budget : Math.min(budget, ideal);
     // Use the last available line even if a long title must be shortened.
     const lines = ideal > budget && rowLimit - usedHeight > 1 ? 2 : 1;
     const cost = width + (row && row.items.length ? TASK_GAP : 0);
@@ -336,11 +338,11 @@ function overflowText(hidden, truncated, compact = false) {
   return truncated ? `≥${hidden + 1}${suffix}` : hidden ? `+${hidden}${suffix}` : '';
 }
 const LIST_GAP = 8;
-function listPlans(data, width, rows) {
+function listPlans(data, width, rows, style = DEFAULT_LIST_STYLE) {
   const shoppingPresent = data.shopping.length || data.shoppingTruncated;
   const tasksPresent = data.tasks.length || data.tasksTruncated;
-  if (!shoppingPresent) return [{title:'Aufgaben', width, plan:planTasks(data.tasks,width,rows), items:data.tasks, truncated:data.tasksTruncated, mark:'•'}];
-  if (!tasksPresent) return [{title:'Einkäufe', width, plan:planTasks(data.shopping,width,rows,formatShoppingLine), items:data.shopping, truncated:data.shoppingTruncated, mark:'–'}];
+  if (!shoppingPresent) return [{title:'Aufgaben', width, plan:planTasks(data.tasks,width,rows,formatTaskLine,style), items:data.tasks, truncated:data.tasksTruncated, mark:'•'}];
+  if (!tasksPresent) return [{title:'Einkäufe', width, plan:planTasks(data.shopping,width,rows,formatShoppingLine,style), items:data.shopping, truncated:data.shoppingTruncated, mark:'–'}];
   // Two independently flowing regions. Select a bounded width split by the
   // number of actually visible titles, retaining a useful minimum for both.
   const available = width - LIST_GAP;
@@ -348,8 +350,8 @@ function listPlans(data, width, rows) {
   for (const fraction of [0.50, 0.40, 0.60, 0.33, 0.67]) {
     const tw = Math.floor(available * fraction), sw = available - tw;
     if (Math.min(tw, sw) < 118 && fraction !== 0.50) continue;
-    const t = planTasks(data.tasks, tw, rows);
-    const s = planTasks(data.shopping, sw, rows, formatShoppingLine);
+    const t = planTasks(data.tasks, tw, rows, formatTaskLine, style);
+    const s = planTasks(data.shopping, sw, rows, formatShoppingLine, style);
     const score = t.shown + s.shown;
     if (!best || score > best.score) best = {score, tw, sw, t, s};
   }
@@ -358,39 +360,41 @@ function listPlans(data, width, rows) {
     {title:'Einkäufe', width:best.sw, plan:best.s, items:data.shopping, truncated:data.shoppingTruncated, mark:'–'}
   ];
 }
-function addList(parent, spec, p, compact, stamp = '', home = null) {
+function addList(parent, spec, p, compact, stamp = '', home = null, style = DEFAULT_LIST_STYLE) {
   const box = parent.addStack();
-  box.layoutVertically(); box.size = new Size(spec.width, 0); box.spacing = 3;
+  box.layoutVertically(); box.size = new Size(spec.width, 0); box.spacing = style.font > TASK_FONT ? 5 : 3;
   // Section URLs are same-origin, contain no credentials, and retain browser
   // session authentication and the normal household chooser.
   if (home) box.url = home + '?section=' + (spec.mark === '–' ? 'shopping' : 'tasks');
   const header = box.addStack(); header.layoutHorizontally(); header.centerAlignContent();
-  txt(header, spec.title, compact ? 11 : 13, p.fg, true);
+  txt(header, spec.title, compact ? 11 : Math.max(13, style.font - 2), p.fg, true);
+  const metaFont = Math.max(10, style.font - 6);
   const more = overflowText(spec.items.length - spec.plan.shown, spec.truncated, spec.width < 180);
   if (spec.width >= 180 || !more) {
     const count = spec.truncated ? `≥${spec.items.length+1}` : String(spec.items.length);
-    header.addSpacer(4); txt(header, count, 10, p.muted);
+    header.addSpacer(4); txt(header, count, metaFont, p.muted);
   }
   if (more) {
     header.addSpacer(4);
-    txt(header, more, 10, p.muted);
+    txt(header, more, metaFont, p.muted);
   }
   header.addSpacer();
-  if (stamp) txt(header, stamp, 10, p.muted);
+  if (stamp) txt(header, stamp, metaFont, p.muted);
   if (!spec.items.length && !spec.truncated) {
-    txt(box, 'Keine offenen Aufgaben.', 12, p.muted);
+    txt(box, 'Keine offenen Aufgaben.', style.font, p.muted);
   }
   for (const packed of spec.plan.rows) {
     const row = box.addStack(); row.layoutHorizontally(); row.topAlignContent(); row.spacing = TASK_GAP;
     for (const item of packed.items) {
       const chip = row.addStack(); chip.layoutHorizontally(); chip.centerAlignContent();
       chip.size = new Size(item.width, 0);
-      chip.setPadding(2, 6, 2, 6); chip.spacing = 4;
+      const inset = style.font > TASK_FONT ? 4 : 2;
+      chip.setPadding(inset, 6, inset, 6); chip.spacing = 4;
       const overdue = item.urgency === 'overdue', today = item.urgency === 'today';
       chip.backgroundColor = overdue ? p.overdueSoft : today ? p.accentSoft : spec.mark === '–' ? p.card2 : p.card;
       chip.cornerRadius = 6;
-      txt(chip, overdue ? '!' : spec.mark, TASK_FONT, overdue ? p.overdue : p.accent, true);
-      txt(chip, item.label, TASK_FONT, overdue ? p.overdue : p.fg, today || overdue, item.lines);
+      txt(chip, overdue ? '!' : spec.mark, style.font, overdue ? p.overdue : p.accent, true);
+      txt(chip, item.label, style.font, overdue ? p.overdue : p.fg, today || overdue, item.lines);
     }
     row.addSpacer();
   }
@@ -408,22 +412,53 @@ function adaptiveMetrics(data, family, screen) {
   const cells = planDays(data.days, base.width);
   const density = Math.max(0, ...cells.map(c => dayEntries(c.day).length));
   const baseline = {...base, taskRows: Math.min(base.taskRows,4)};
-  if (density > 1) return baseline;
-  const height = density === 0 ? 70 : 118;
-  const candidate = {...baseline, height, taskRows:Math.min(7, baseline.taskRows + Math.floor((base.height-height)/28))};
-  const shown = m => listPlans(data,m.width,m.taskRows).reduce((n,s) => n+s.plan.shown,0);
-  return shown(candidate) > shown(baseline) ? candidate : baseline;
+  const totalHeight = base.height + 28 * baseline.taskRows;
+  const plans = m => listPlans(data, m.width, m.taskRows, m.listStyle);
+  const counts = m => plans(m).map(s => s.plan.shown);
+  const sum = xs => xs.reduce((a,b) => a+b, 0);
+  // Retain V7's visibility floor on dense lists, including its sparse-calendar
+  // fallback. Prefer larger typography only if neither list loses an entry.
+  let fallback = baseline;
+  if (density <= 1) {
+    const height = density === 0 ? 70 : 118;
+    const candidate = {...baseline, height, taskRows:Math.min(7, baseline.taskRows + Math.floor((base.height-height)/28))};
+    if (sum(counts(candidate)) > sum(counts(baseline))) fallback = candidate;
+  }
+  if (!data.tasks.length && !data.shopping.length) return fallback;
+  const minimum = counts(fallback);
+  // Keep the normal day header and two-line calendar chips on enlarged
+  // layouts. At most one entry per day may trade unused height for the lists.
+  const compactHeight = density === 0 ? 105 : density === 1 ? 150 : base.height;
+  const few = !data.tasksTruncated && !data.shoppingTruncated
+    && data.tasks.length <= 4 && data.shopping.length <= 4;
+  for (const font of [18, 16, 14]) {
+    // Includes line height, vertical padding, row gap and a conservative
+    // extra header allowance. Never exceed V7's estimated combined budget.
+    const rowHeight = Math.ceil(font * 1.5 + 10);
+    for (const stacked of few ? [true, false] : [false]) {
+      for (const height of [...new Set([base.height, compactHeight])]) {
+        const taskRows = Math.min(7, Math.floor((totalHeight - height - 8) / rowHeight));
+        if (taskRows < 1) continue;
+        const candidate = {...baseline, height, taskRows, listStyle:{font, stacked}};
+        const specs = plans(candidate);
+        if (!specs.every((s,i) => s.plan.shown >= minimum[i])) continue;
+        if (stacked && !specs.every(s => s.plan.shown === s.items.length)) continue;
+        return candidate;
+      }
+    }
+  }
+  return fallback;
 }
 function addLists(parent, data, p, metrics, family, home) {
   const compact = family === 'medium';
   const both = (data.tasks.length || data.tasksTruncated) && (data.shopping.length || data.shoppingTruncated);
   const onlyShopping = !(data.tasks.length || data.tasksTruncated) && (data.shopping.length || data.shoppingTruncated);
   const rows = listRowBudget(data, metrics, family);
-  const specs = listPlans(data, metrics.width, rows);
+  const specs = listPlans(data, metrics.width, rows, metrics.listStyle);
   const stamp = `${STAMP.format(new Date(data.fetchedAt))}${data.incomplete ? ' · unvollständig' : ''}`;
   const box = parent.addStack(); box.layoutHorizontally(); box.topAlignContent(); box.spacing = LIST_GAP;
-  for (const spec of specs) addList(box, spec, p, compact, both || onlyShopping ? '' : stamp, home);
-  if (both || onlyShopping) txt(parent, `${onlyShopping ? 'Keine offenen Aufgaben · ' : ''}${stamp}`, 10, p.muted);
+  for (const spec of specs) addList(box, spec, p, compact, both || onlyShopping ? '' : stamp, home, metrics.listStyle);
+  if (both || onlyShopping) txt(parent, `${onlyShopping ? 'Keine offenen Aufgaben · ' : ''}${stamp}`, metrics.listStyle ? 11 : 10, p.muted);
 }
 function makeWidget(c, data, message, family) {
   const w = new ListWidget();
@@ -444,7 +479,11 @@ function makeWidget(c, data, message, family) {
   const cells = planDays(data.days, metrics.width);
   cells.forEach((cell, i) => addDayCell(row, cell, p, metrics, i === 0));
   if (metrics.taskRows) {
-    w.addSpacer(); addLists(w, data, p, metrics, family, c && c.home);
+    // Keep lists immediately below the calendar instead of leaving a large
+    // flexible band between the two areas when typography is enlarged.
+    if (metrics.listStyle) w.addSpacer(8); else w.addSpacer();
+    addLists(w, data, p, metrics, family, c && c.home);
+    if (metrics.listStyle) w.addSpacer();
   } else {
     w.addSpacer();
     if (smallShopping) {
