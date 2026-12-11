@@ -161,12 +161,13 @@ test('sparse calendar yields space to lists only within the existing height budg
     const base=api.widgetMetrics(family,screen), chosen=api.adaptiveMetrics(data,family,screen);
     assert.ok(chosen.height<base.height);
     assert.ok(chosen.taskRows>4);
-    assert.ok(chosen.height+28*chosen.taskRows<=base.height+28*4);
-    assert.ok(api.listPlans(data,chosen.width,chosen.taskRows)[0].plan.shown>api.listPlans(data,base.width,4)[0].plan.shown);
+    const rowHeight=chosen.listStyle ? Math.ceil(chosen.listStyle.font*1.5+10) : 28;
+    assert.ok(chosen.height+rowHeight*chosen.taskRows+(chosen.listStyle?8:0)<=base.height+28*4);
+    assert.ok(api.listPlans(data,chosen.width,chosen.taskRows,chosen.listStyle)[0].plan.shown>api.listPlans(data,base.width,4)[0].plan.shown);
     const dense=api.project(snapshot([allDay('Erster','2026-03-29','2026-03-30'),allDay('Zweiter','2026-03-29','2026-03-30')],tasks),now);
     const full=api.adaptiveMetrics(dense,family,screen);
     assert.equal(full.height,base.height);
-    assert.equal(full.taskRows,4);
+    assert.ok(full.taskRows<=4);
   }
   const sparse=api.project(snapshot([],[]),now);
   assert.equal(api.adaptiveMetrics(sparse,'extraLarge',screen).height,api.widgetMetrics('extraLarge',screen).height);
@@ -195,4 +196,67 @@ test('list tap targets are credential-free same-origin and small retains one tar
   assert.ok(full.includes('https://example.invalid/?section=tasks'));
   assert.ok(full.includes('https://example.invalid/?section=shopping'));
   assert.deepEqual(urls(widget(d,'small')),['https://example.invalid/']);
+});
+
+
+test('sparse real-world shape uses larger readable lists without changing calendar or links',()=>{
+  const raw={...snapshot([],[
+    {title:'Fällige Aufgabe',due:'2026-04-03'},{title:'Zweite Aufgabe'},{title:'Dritte Aufgabe'}
+  ],[{title:'Erster Artikel'},{title:'Zweiter Artikel'},{title:'Dritter Artikel'}]),
+    to_exclusive:'2026-04-29'};
+  const d=api.project(raw,now),screen={width:820,height:1180};
+  const m=api.adaptiveMetrics(d,'extraLarge',screen);
+  const base=api.widgetMetrics('extraLarge',screen);
+  assert.ok(m.listStyle.font>=16);
+  assert.equal(m.listStyle.stacked,true);
+  assert.ok(m.height>=150 && m.height<=base.height);
+  assert.ok(m.height+Math.ceil(m.listStyle.font*1.5+10)*m.taskRows+8<=base.height+28*4);
+  assert.deepEqual(json(api.planDays(d.days,m.width)),json(api.planDays(d.days,base.width)));
+  const specs=api.listPlans(d,m.width,m.taskRows,m.listStyle);
+  assert.deepEqual(json(specs.map(s=>s.plan.shown)),[3,3]);
+  for (const spec of specs) {
+    assert.equal(spec.plan.rows.length,3);
+    for (const row of spec.plan.rows) {
+      assert.equal(row.items.length,1);
+      assert.equal(row.items[0].width,spec.width);
+    }
+  }
+  const w=widget(d,'extraLarge');
+  const nodes=node=>node.children?[node,...node.children.flatMap(nodes)]:[node];
+  const all=nodes(w);
+  assert.ok(all.some(n=>n.text==='03.04. · Fällige Aufgabe' && n.font===m.listStyle.font));
+  assert.ok(all.some(n=>n.text==='Fällig'));
+  assert.ok(all.some(n=>n.text==='Zweiter Artikel' && n.font===m.listStyle.font));
+  assert.ok(all.some(n=>n.url==='https://example.invalid/?section=tasks'));
+  assert.ok(all.some(n=>n.url==='https://example.invalid/?section=shopping'));
+});
+
+test('enlargement never trades either list visibility for typography on sparse or busy calendars',()=>{
+  const screen={width:820,height:1180};
+  for (const family of ['extraLarge','large']) {
+    for (const eventCount of [0,1,3]) {
+      for (const size of [1,3,7,30,50]) {
+        const events=Array.from({length:eventCount},(_,i)=>allDay('Termin '+i,'2026-03-29','2026-03-30'));
+        const tasks=Array.from({length:size},(_,i)=>({title:'Aufgabe '+i+' '+ 'W'.repeat(i%2?7:45)}));
+        const shopping=Array.from({length:size},(_,i)=>({title:'Artikel '+i+' '+ 'Ä'.repeat(i%3?5:70)}));
+        const d=api.project(snapshot(events,tasks,shopping,size===50),now);
+        const b=api.widgetMetrics(family,screen),m=api.adaptiveMetrics(d,family,screen);
+        const standard=api.listPlans(d,b.width,Math.min(4,b.taskRows));
+        const density=Math.max(...api.planDays(d.days,b.width).map(c=>api.dayEntries(c.day).length));
+        const h=density===0?70:118;
+        const oldSparse=density<=1?api.listPlans(d,b.width,Math.min(7,4+Math.floor((b.height-h)/28))):standard;
+        const sum=ss=>ss.reduce((n,s)=>n+s.plan.shown,0);
+        const floor=sum(oldSparse)>sum(standard)?oldSparse:standard;
+        const chosen=api.listPlans(d,m.width,m.taskRows,m.listStyle);
+        assert.ok(chosen.every((s,i)=>s.plan.shown>=floor[i].plan.shown), JSON.stringify({family,eventCount,size,chosen:chosen.map(s=>s.plan.shown),floor:floor.map(s=>s.plan.shown)}));
+        const rowHeight=m.listStyle?Math.ceil(m.listStyle.font*1.5+10):28;
+        assert.ok(m.height+m.taskRows*rowHeight+(m.listStyle?8:0)<=b.height+28*4);
+        if (density>1) assert.equal(m.height,b.height);
+        for (const spec of chosen) {
+          assert.ok(spec.plan.rows.reduce((n,row)=>n+row.lines,0)<=m.taskRows);
+          assert.ok(spec.plan.rows.every(row=>row.used<=spec.width));
+        }
+      }
+    }
+  }
 });
