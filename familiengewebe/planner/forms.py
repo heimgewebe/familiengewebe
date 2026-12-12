@@ -162,6 +162,13 @@ class ShoppingForm(EntryForm):
         widgets = {"title": forms.TextInput(attrs={"placeholder": "Artikel hinzufügen …"})}
 
 
+class PreparationForm(forms.Form):
+    title = forms.CharField(max_length=200, label="Aufgabe")
+    lead_days = forms.IntegerField(min_value=0, max_value=365, initial=1, label="Tage vorher")
+    revision = forms.IntegerField(min_value=1, widget=forms.HiddenInput)
+    operation_id = forms.UUIDField(initial=uuid.uuid4, widget=forms.HiddenInput)
+
+
 class CompletionForm(forms.Form):
     revision = forms.IntegerField(min_value=1, max_value=2147483646)
     done = forms.ChoiceField(choices=[("true", "Erledigt"), ("false", "Offen")])

@@ -85,9 +85,9 @@ class DailyUITests(TestCase):
         self.assertNotContains(self.client.get(self.dashboard + "?section=calendar&view=day&from=2027-01-03"), "Own deadline")
         self.assertEqual(Event.objects.count(), 0)
 
-    def test_briefing_link_opens_exact_calendar_day(self):
+    def test_briefing_link_opens_exact_agenda_day(self):
         response = self.client.get(reverse("home") + "?briefing_date=2027-01-02")
-        self.assertRedirects(response, self.dashboard + "?view=day&from=2027-01-02&section=calendar",
+        self.assertRedirects(response, self.dashboard + "?view=day&from=2027-01-02&section=today",
                              fetch_redirect_response=False)
         self.assertEqual(self.client.get(reverse("home") + "?briefing_date=invalid").status_code, 400)
         other = Household.objects.create(name="Second briefing household")
@@ -99,8 +99,8 @@ class DailyUITests(TestCase):
             self.assertEqual(page.status_code, 200)
             for household in (self.h, other):
                 link = reverse("dashboard", args=[household.pk])
-                self.assertContains(page, link + "?view=day&amp;from=2027-01-02&amp;section=calendar")
-                day = self.client.get(link + "?view=day&from=2027-01-02&section=calendar")
+                self.assertContains(page, link + "?view=day&amp;from=2027-01-02&amp;section=today")
+                day = self.client.get(link + "?view=day&from=2027-01-02&section=today")
                 self.assertEqual(day.context["start"], date(2027, 1, 2))
             self.assertNotContains(page, str(foreign.pk))
         self.assertEqual(self.client.get(reverse("home") + "?briefing_date=invalid&choose=1").status_code, 400)

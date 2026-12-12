@@ -7,7 +7,7 @@ from .models import Task, ShoppingItem
 from .services import calendar, task_deadlines, visible
 
 
-def important_attention(member, *, now, until):
+def important_attention(member, *, now, until, next_briefing=None):
     """Count authorized open entries whose warning begins before a horizon.
 
     No titles, colors, theme names, member identifiers or new scheduler state
@@ -26,16 +26,22 @@ def important_attention(member, *, now, until):
     upcoming = list(tasks.filter(due__gte=day, due__lt=horizon).select_related("owner")[:MAX_CANDIDATES+1])
     incomplete = incomplete or bool(invalid) or len(upcoming) > MAX_CANDIDATES
 
-    def enters_warning(row):
-        a = row.appearance
-        if not a["important"] or a["done"] or not a["attention_at"]:
-            return False
-        at = datetime.fromisoformat(a["attention_at"])
-        return now < at and at - timedelta(minutes=a["warning_minutes"]) <= until
-
-    return {"events": sum(enters_warning(e) for e in events),
-            "tasks": sum(enters_warning(t) for t in upcoming[:MAX_CANDIDATES]),
-            "overdue": tasks.filter(due__lt=day).count(), "incomplete": incomplete}
+    result = {"events": 0, "tasks": 0,
+              "overdue": tasks.filter(due__lt=day).count(), "incomplete": incomplete}
+    if next_briefing is not None:
+        result["soon"] = {"events": 0, "tasks": 0}
+    for kind, entries in (("events", events), ("tasks", upcoming[:MAX_CANDIDATES])):
+        for entry in entries:
+            a = entry.appearance
+            if not a["important"] or a["done"] or not a["attention_at"]:
+                continue
+            at = datetime.fromisoformat(a["attention_at"])
+            begins = at - timedelta(minutes=a["warning_minutes"])
+            if now < at and begins <= until:
+                result[kind] += 1
+                if next_briefing is not None and begins <= next_briefing:
+                    result["soon"][kind] += 1
+    return result
 
 
 def build_briefing(member, period, *, today=None, now=None):
@@ -70,14 +76,24 @@ def build_briefing(member, period, *, today=None, now=None):
             f"Morgen ({target:%d.%m.}): {len(events)} Termine, {due} offene Fristen.",
             f"Überfällig: {overdue}; offene Einkaufsartikel: {shopping}.",
         ]
+    unclaimed = open_tasks.filter(visibility="shared", assignee__isnull=True, due__lte=target).count()
+    if unclaimed:
+        lines.append(f"Gemeinsame Aufgaben bis {target:%d.%m.} ohne Zusage: {unclaimed}.")
     if invalid:
         lines.append("Kalenderübersicht unvollständig (ungültige Terminreihe).")
-    attention = important_attention(member, now=now, until=now + timedelta(hours=24))
+    next_time = local_instant(today if period == "morning" else today + timedelta(days=1),
+                              time(20 if period == "morning" else 6), HOUSEHOLD_ZONE)
+    attention = important_attention(member, now=now, until=now + timedelta(hours=24),
+                                    next_briefing=next_time)
     if attention["events"] or attention["tasks"] or attention["overdue"]:
         prefix = "Wichtig (mindestens)" if attention["incomplete"] else "Wichtig"
         lines.append(f"{prefix}: Vorwarnfenster jetzt oder binnen 24 Stunden – "
                      f"{attention['events']} Termine, {attention['tasks']} Aufgaben; "
                      f"{attention['overdue']} wichtige Aufgaben überfällig.")
+    soon = attention["soon"]
+    if soon["events"] or soon["tasks"]:
+        lines.append(f"Bis zum nächsten Briefing beachten · Termine {soon['events']}, "
+                     f"Aufgaben {soon['tasks']}.")
     if attention["incomplete"]:
         lines.append("Übersicht wichtiger Fristen unvollständig.")
     lines.append("Persönliche Details in Familiengewebe öffnen.")

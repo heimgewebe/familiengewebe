@@ -21,7 +21,7 @@
 {% endif %}
 {% if mode == "month" %}<div class="month-weekdays" aria-hidden="true"><span>Mo</span><span>Di</span><span>Mi</span><span>Do</span><span>Fr</span><span>Sa</span><span>So</span></div>{% endif %}
 {% if section == "today" %}<div class="section-heading today-calendar-heading"><h2>Termine und Fristen</h2><a class="quiet-link" href="?section=calendar">Zur Wochenübersicht →</a></div>{% endif %}
-<section class="week calendar-{{ mode }}" aria-label="Kalender">
+<section {% if truncated or invalid_event_count %}data-incomplete-calendar{% endif %} class="week calendar-{{ mode }}" aria-label="Kalender">
 {% for padding in month_padding %}<div class="calendar-padding" aria-hidden="true"></div>{% endfor %}
 {% for day, entries, deadlines in days %}
 <article class="day {% if day == today %}is-today{% endif %} {% if not entries and not deadlines %}empty-day{% endif %}">
@@ -32,7 +32,7 @@
   <span class="month-count" aria-label="{{ entries|length }} Termine, {{ deadlines|length }} Aufgabenfristen">{% if entries %}{{ entries|length }} T{% endif %}{% if entries and deadlines %} · {% endif %}{% if deadlines %}{{ deadlines|length }} F{% endif %}</span>
   <div class="day-entries">
   {% for event in entries %}
-  {% with a=event.appearance %}<div class="event entry-appearance {% if event.visibility == 'private' %}private-event{% endif %}" data-entry-color="{{ a.color }}" data-important="{{ a.important|yesno:'true,false' }}" data-warning-minutes="{{ a.warning_minutes }}" data-attention-at="{{ a.attention_at }}" data-expires="{{ a.expires|yesno:'true,false' }}" data-done="{{ a.done|yesno:'true,false' }}">
+  {% with a=event.appearance %}<div {% if section == "today" and start == today and not event.all_day %}data-begins="{{ event.start_at|date:'c' }}" data-ends="{{ event.end_at|date:'c' }}"{% endif %} class="event entry-appearance {% if event.visibility == 'private' %}private-event{% endif %}" data-entry-color="{{ a.color }}" data-important="{{ a.important|yesno:'true,false' }}" data-warning-minutes="{{ a.warning_minutes }}" data-attention-at="{{ a.attention_at }}" data-expires="{{ a.expires|yesno:'true,false' }}" data-done="{{ a.done|yesno:'true,false' }}">
     <small class="event-time">{% if event.all_day %}Ganztägig{% else %}{{ event.start_at|date:"H:i" }} – {{ event.end_at|date:"H:i" }}{% endif %}</small>
     {% if event.owner_id == member_id %}<a class="event-title" href="{% url 'event_detail' household.id event.event_id %}?{{ nav_query }}">{{ event.title }}</a><a class="appearance-edit" href="{% url 'appearance_settings' household.id %}?kind=event&amp;id={{ event.event_id }}" aria-label="Farbe und Wichtigkeit: {{ event.title }}">◈</a>{% else %}<span class="event-title">{{ event.title }}</span>{% endif %}
     {% if event.visibility == "private" %}<small class="privacy-label">Privat</small>{% endif %}
@@ -40,6 +40,7 @@
     {% if a.important %}<small class="importance-mark" aria-label="Wichtig">★ Wichtig</small>{% endif %}
   </div>{% endwith %}
   {% endfor %}
+  {% if section == "today" and start == today %}<details class="past" hidden><summary>Vergangene Termine</summary></details>{% endif %}
   {% for task in deadlines %}
   {% with a=task.appearance %}<div class="event task-deadline entry-appearance{% if task.visibility == 'private' %} private-event{% endif %}" data-entry-color="{{ a.color }}" data-important="{{ a.important|yesno:'true,false' }}" data-warning-minutes="{{ a.warning_minutes }}" data-attention-at="{{ a.attention_at }}" data-expires="{{ a.expires|yesno:'true,false' }}" data-done="{{ a.done|yesno:'true,false' }}">
     <small class="event-time">Fällig{% if task.due < today %} · überfällig{% endif %}</small>

@@ -700,7 +700,8 @@ def make_server(client):
                                  status: Literal["all", "open", "done"] = "all",
                                  title: str | None = None, due: str | None = None,
                                  quantity: str | None = None,
-                                 frequency: Literal["none", "daily", "weekly", "monthly", "yearly"] | None = None,
+                                 frequency: Literal["none", "daily", "weekly", "monthly", "yearly",
+                                                    "fort14", "weekday", "firstsu", "after7"] | None = None,
                                  color: str | None = None, important: bool | None = None,
                                  warning_minutes: int | None = None,
                                  visibility: Literal["shared", "private"] | None = None,
@@ -711,6 +712,8 @@ def make_server(client):
                 color (#RRGGBB, leer = persönliche Farbe), important; warning_minutes
                 nur Aufgabe (1–10080, 0 = Standard).
                 Wiederholung benötigt Frist; Erledigen erzeugt genau eine nächste Aufgabe.
+                fort14: alle zwei Wochen, weekday: Mo–Fr, firstsu: erster Sonntag
+                im Monat, after7: sieben Tage nach Erledigung.
                 Bei Titelsuche für Erledigung bevorzugt status=open. update: Teiländerung,
                 leere due/quantity löschen die Angabe. completion: done true/false.
                 remove: eigenen Eintrag endgültig löschen. Ziel per ID oder eindeutigem q,
