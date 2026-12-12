@@ -10,10 +10,15 @@ Gerätepasswort gehören ausschließlich in die Widget-App (auch Scriptable).
 Das Credential bindet die Mitgliedschaft; kein Benutzer- oder Haushaltsparameter,
 kein Sitzungs-Cookie-Fallback. Standard-Widgets und Web-Offline-Snapshot lesen
 die unveränderte gemeinsame Projektion. Ein separat ausgestelltes persönliches
-Widget-Credential ergänzt ausschließlich eigene offene private Aufgaben.
-Fremde private Aufgaben, private Termine und private Einkäufe bleiben ausgeschlossen.
+Widget-Credential ergänzt standardmäßig nur eigene offene private Aufgaben.
+Unter **Gerätezugänge → Meine Geräte** kann der Inhaber pro persönlichem
+Zugang eigene private Termine mit Titel und Uhrzeit ein- oder ausblenden.
+Die Freigabe gilt für den Geräteschlüssel, auch für Kopien. Verwende ihn nur
+auf einem Gerät. Wer den Startbildschirm sieht, kann die Titel lesen.
+Nach dem Abschalten können alte Inhalte bis zum nächsten Abruf sichtbar bleiben.
+Fremde private Einträge und sämtliche privaten Einkäufe bleiben ausgeschlossen.
 Beide Widget-Scopes nutzen denselben begrenzten JSON-Vertrag inklusive
-Truncation-/Invaliditätskennzeichen. Bestehende Zugangsdaten werden nicht erweitert. Unterstützte Abfrageparameter from
+Truncation-/Invaliditätskennzeichen. Ohne ausdrückliche Freigabe bleibt der Zugriff unverändert. Unterstützte Abfrageparameter from
 (ISO-Datum), days (1/7/31); standardmäßig die nächsten sieben Tage.
 CalDAV-Zugangsdaten funktionieren hier nicht und Widget-Zugangsdaten
 funktionieren nicht am DAV-Endpunkt. Beim Restore invalidiert der bestehende
@@ -115,7 +120,7 @@ Version 6 erweitert den bisherigen Familienkalender um offene gemeinsame
 Einkäufe (Titel, bei ausreichend Platz Menge) und Aufgabenfristen als
 gekennzeichnete Tageschips. Aufgaben bleiben Aufgaben, der Serververtrag und
 die beiden Widget-Scopes bleiben unverändert. Persönliche Widget-Zugänge
-zeigen weiterhin ausschließlich eigene private Aufgaben zusätzlich.
+zeigen standardmäßig nur eigene private Aufgaben zusätzlich.
 Leere Einkaufslisten erhalten keine eigene Spalte. Bei Platzmangel wird
 die Anzahl weiterer Einträge angegeben; ≥ kennzeichnet eine Untergrenze
 bei serverseitiger Begrenzung auf 50 Einträge. Kleine Widgets priorisieren
