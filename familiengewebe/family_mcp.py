@@ -507,11 +507,15 @@ class FamilyClient:
                 raise UncertainWrite("Schreibergebnis unklar: unpassender Readback. Zustand prüfen.") from None
             raise FamilyError("Inkompatibler Listen-Readback.") from None
 
-    def list_search(self, kind, *, q=None, scope="visible", status="all"):
+    def list_search(self, kind, *, q=None, scope="visible", status="all", responsibility=None):
         self._list_only(kind, scope)
         if status not in ("all", "open", "done"):
             raise FamilyError("Ungültiger Listenstatus.")
         query = {"kind": kind, "scope": scope, "status": status}
+        if responsibility is not None:
+            if kind != "task" or responsibility not in ("mine", "unassigned"):
+                raise FamilyError("Zuständigkeit nur bei gemeinsamen Aufgaben filtern.")
+            query["responsibility"] = responsibility
         if q is not None:
             query["q"] = q
         result = self._request("?" + urlencode(query))
@@ -522,11 +526,18 @@ class FamilyClient:
             self._list_readback({"kind": kind, "item": row}, kind,
                                 visibility="shared" if scope == "shared" else None,
                                 done=None if status == "all" else status == "done")
+            if responsibility and (row.get("responsibility") != responsibility or row["visibility"] != "shared"):
+                raise FamilyError("Zuständigkeit nicht bestätigt.")
         return result
 
     def list_action(self, kind, action, *, item_id=None, q=None, scope="visible",
-                    status="all", fields=None, visibility=None, done=None, revision=None, operation_id=None):
+                    status="all", fields=None, visibility=None, done=None, revision=None, operation_id=None,
+                    responsibility=None, event_id=None, lead_days=None):
         self._list_only(kind, scope)
+        if responsibility is not None and action != "search":
+            raise FamilyError("Zuständigkeit nur bei Suche filtern.")
+        if action != "prepare" and (event_id is not None or lead_days is not None):
+            raise FamilyError("Termin und Vorlauf nur bei prepare angeben.")
         if action == "operation":
             if (item_id is not None or q is not None or fields or visibility is not None or done is not None
                     or revision is not None or scope != "visible" or status != "all"):
@@ -539,9 +550,29 @@ class FamilyClient:
         if action == "search":
             if item_id is not None or fields or visibility is not None or done is not None or revision is not None:
                 raise FamilyError("Suche akzeptiert keine Änderungsfelder.")
-            return self.list_search(kind, q=q, scope=scope, status=status)
-        if action not in ("get", "create", "update", "remove", "completion"):
+            return self.list_search(kind, q=q, scope=scope, status=status, responsibility=responsibility)
+        if action == "prepare":
+            if (kind != "task" or not isinstance(event_id, str) or item_id is not None or q is not None
+                    or type(revision) is not int or not 1 <= revision < 2147483647
+                    or type(lead_days) is not int or not 0 <= lead_days <= 365
+                    or set(fields or {}) != {"title"} or done is not None or status != "all"
+                    or visibility not in ("shared", "private") or (scope == "shared" and visibility != "shared")):
+                raise FamilyError("Eigener Einzeltermin, Revision, Sichtbarkeit, Titel und 0–365 Tage Vorlauf nötig.")
+            operation = operation_identity(operation_id)
+            payload = dict(kind=kind, action=action, event_id=str(UUID(event_id)), revision=revision,
+                           fields=dict(fields, lead_days=lead_days), visibility=visibility, operation_id=operation)
+            def check_preparation(result):
+                self._list_readback(result, kind, operation=operation, visibility=visibility, owned=True)
+                if result["item"].get("preparation") is not True:
+                    raise UncertainWrite("Terminbindung unklar. Zustand prüfen.")
+                return result
+            return self._checked_personal_write(payload, check_preparation)
+        if action not in ("get", "create", "update", "remove", "completion", "claim", "release"):
             raise FamilyError("Ungültige Listenoperation.")
+        if action in ("claim", "release"):
+            if kind != "task" or status == "done" or (item_id is not None and revision is None):
+                raise FamilyError("Offene gemeinsame Aufgabe mit aktueller Revision oder eindeutiger Suche erforderlich.")
+            scope, status = "shared", "open"
         if action == "create":
             if (item_id is not None or q is not None or revision is not None or done is not None
                     or not fields or visibility not in ("shared", "private")):
@@ -592,10 +623,16 @@ class FamilyClient:
                 payload["done"] = done
             elif done is not None:
                 raise FamilyError("Erledigungsstatus nur für completion.")
-        return self._checked_personal_write(payload, lambda result: self._list_readback(
-            result, kind, item_id=item_id, operation=operation, visibility=visibility,
-            owned=action in ("create", "update"), done=done, removed=action == "remove",
-            revision=revision + 1 if revision is not None else (1 if action == "create" else None)))
+        def check_item(result):
+            role = {"claim": "mine", "release": "unassigned"}.get(action)
+            self._list_readback(
+                result, kind, item_id=item_id, operation=operation, visibility="shared" if role else visibility,
+                owned=action in ("create", "update"), done=done, removed=action == "remove",
+                revision=revision + 1 if revision is not None else (1 if action == "create" else None))
+            if role and not result.get("replayed") and result["item"].get("responsibility") != role:
+                raise UncertainWrite("Zuständigkeit unklar. Zustand prüfen.")
+            return result
+        return self._checked_personal_write(payload, check_item)
 
 
 def make_server(client):
@@ -623,7 +660,7 @@ def make_server(client):
             Persönliche Vollassistenz liefert zusätzlich task_deadlines (offene Aufgabenfristen).
             Aufgaben mit liste_bearbeiten ändern, nicht als Termin.
             day_plan: Vollassistenz, ein Tag (from_date, Standard heute), Termine,
-            offene Aufgaben nach Frist und Einkauf in einer Abfrage. Zeitlücken
+            offene Aufgaben nach Frist, Einkauf und zeitliche Überschneidungen. Zeitlücken
             sind nur unbelegte sichtbare Uhrzeitbereiche, keine garantierte
             persönliche Verfügbarkeit. Bei unvollständigem Kalender keine Lücken.
             search: Zeitraum und optionale Titelsuche q. get: item_id oder eindeutiges q.
@@ -683,18 +720,22 @@ def make_server(client):
                             item_id: str | None = None, q: str | None = None,
                             scope: Literal["visible", "shared"] = "visible",
                             status: Literal["all", "open", "done"] = "all",
+                            responsibility: Literal["mine", "unassigned"] | None = None,
                             operation_id: str | None = None) -> dict:
                 """Aufgaben oder Einkauf lesen: gemeinsame und eigene private Einträge,
                 auch erledigte. Falls verfügbar appearance mit aufgelöster Farbe,
                 Wichtigkeit und Warnzeitpunkt. Eindeutige Suche oder ID; sonst Auswahl statt Raten.
+                Bei search für gemeinsame Aufgaben nach eigener Übernahme (mine)
+                oder fehlender Zuständigkeit (unassigned) filtern.
                 operation: eigene Operations-ID nach unklarem Schreiben prüfen."""
                 return client.list_action(kind, action, item_id=item_id, q=q, scope=scope,
-                                          status=status, operation_id=operation_id)
+                                          status=status, operation_id=operation_id, responsibility=responsibility)
 
             @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True,
                                                       idempotentHint=False, openWorldHint=False))
             def liste_bearbeiten(kind: Literal["task", "shopping"],
-                                 action: Literal["create", "update", "completion", "remove"],
+                                 action: Literal["create", "update", "completion", "remove", "claim", "release", "prepare"],
+                                 event_id: str | None = None, lead_days: int | None = None,
                                  item_id: str | None = None, q: str | None = None,
                                  scope: Literal["visible", "shared"] = "visible",
                                  status: Literal["all", "open", "done"] = "all",
@@ -716,6 +757,10 @@ def make_server(client):
                 im Monat, after7: sieben Tage nach Erledigung.
                 Bei Titelsuche für Erledigung bevorzugt status=open. update: Teiländerung,
                 leere due/quantity löschen die Angabe. completion: done true/false.
+                claim/release: offene gemeinsame Aufgabe selbst übernehmen oder freigeben,
+                mit item_id und revision oder eindeutigem q. Eigentümer darf freigeben.
+                prepare: für eigenen Einzeltermin event_id, dessen revision und visibility,
+                title der Aufgabe und lead_days (0–365) angeben. Keine weiteren Felder.
                 remove: eigenen Eintrag endgültig löschen. Ziel per ID oder eindeutigem q,
                 optional status und scope als Suchfilter. Keine fremden privaten Einträge.
                 operation_id optional für dieselbe exakte Operation, nicht mit q kombinieren.
@@ -728,6 +773,7 @@ def make_server(client):
                 try:
                     return client.list_action(kind, action, item_id=item_id, q=q, scope=scope,
                                               status=status, fields=fields, visibility=visibility,
+                                              event_id=event_id, lead_days=lead_days,
                                               done=done, revision=revision, operation_id=operation_id)
                 except UncertainWrite as exc:
                     return exc.result

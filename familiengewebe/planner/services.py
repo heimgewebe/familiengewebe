@@ -74,6 +74,33 @@ class OperationConflict(Exception):
     """Same operation identity was submitted with a different validated payload."""
 
 
+def by_responsibility(rows, member, role):
+    if role not in ("mine", "unassigned"):
+        raise ValueError("Invalid responsibility")
+    return rows.filter(visibility="shared", assignee=member if role == "mine" else None)
+
+
+def task_context(row, member):
+    """Relative roles only. Never expose a member or parent identifier."""
+    role = ("private" if row.visibility == "private" else
+            "unassigned" if row.assignee_id is None else
+            "mine" if row.assignee_id == member.pk else "other")
+    return {"responsibility": role, "preparation": row.preparation_for_id is not None}
+
+
+def create_preparation(member, event, data):
+    """Both callers hold the event lock until the receipt is committed."""
+    from .forms import TaskForm
+    if event.revision != data["revision"]:
+        raise OperationConflict
+    due = event.start - timedelta(days=data["lead_days"])
+    task = TaskForm({"title": data["title"], "operation_id": data["operation_id"],
+                     "visibility": event.visibility, "due": due})
+    if not task.is_valid():
+        raise ValueError("Invalid preparation")
+    return create_entry(member, task, preparation=(event, data["lead_days"]))
+
+
 @transaction.atomic
 def create_entry(member, form, *, preparation=None):
     row = form.save(commit=False)
@@ -339,7 +366,7 @@ def update_item(member, model, item_id, revision, changes):
     fields = set(changes)
     # Ordinary edits still require their complete existing field set.
     # Presentation-only updates are an explicit bounded variant of the same CAS.
-    if fields != PRESENTATION_FIELDS and (fields - PRESENTATION_FIELDS != allowed[model]):
+    if not fields or fields - PRESENTATION_FIELDS not in (set(), allowed[model]):
         raise ValueError("Invalid item fields")
     changes = validated_presentation_changes(changes)
     if model is Task and "visibility" in changes:

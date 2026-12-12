@@ -13,6 +13,7 @@ from .models import CalendarDevice, Owned, WidgetPrivateEvents
 from .views import shared_snapshot
 from .offline_sync import _parse, _uuid, _create, _update, InvalidOperation
 from .services import OperationConflict, validated_presentation_changes, PRESENTATION_FIELDS
+from .services import task_context, create_preparation, set_responsibility, by_responsibility
 from .appearance import appearance_requested, definition_appearance
 
 
@@ -343,6 +344,7 @@ def _list_definition(row, member, *, appearance=False):
     value = {"id": str(row.pk), "title": row.title, "visibility": row.visibility,
              "owned": row.owner_id == member.pk, "revision": row.revision, "done": row.done}
     if isinstance(row, Task):
+        value.update(task_context(row, member))
         value["due"] = row.due
         value["frequency"] = row.frequency
         value["completed_at"] = row.completed_at
@@ -370,8 +372,13 @@ def _list_read(request, member, projection):
         row = rows.select_related("owner").get(pk=_uuid(request.GET["item_id"]))
         return JsonResponse({"schema_version": 1, "kind": kind, "item": _list_definition(
             row, member, appearance=appearance)})
-    if set(request.GET) - {"kind", "q", "scope", "status"}:
+    if set(request.GET) - {"kind", "q", "scope", "status", "responsibility"}:
         raise InvalidOperation
+    if "responsibility" in request.GET:
+        role = request.GET["responsibility"]
+        if kind != "task":
+            raise InvalidOperation
+        rows = by_responsibility(rows, member, role)
     state = request.GET.get("status", "all")
     if state not in ("all", "open", "done"):
         raise InvalidOperation
@@ -402,7 +409,31 @@ def _list_write(member, raw, operation, *, appearance=False):
         row = model.objects.get(pk=item_id, owner=member)
         return JsonResponse({"schema_version": 1, "kind": kind, "operation_id": str(operation),
                              "item": _list_definition(row, member, appearance=appearance)})
+    if action == "prepare":
+        from .models import Event
+        from .forms import PreparationForm
+        if (kind != "task" or set(raw) != base | {"event_id", "revision", "visibility", "fields"}
+                or not isinstance(raw["fields"], dict) or set(raw["fields"]) != {"title", "lead_days"}
+                or type(raw["revision"]) is not int or type(raw["fields"]["lead_days"]) is not int
+                or raw["visibility"] not in Owned.Visibility.values):
+            raise InvalidOperation
+        _text(raw["fields"]["title"], 200)
+        form = PreparationForm({**raw["fields"], "revision": raw["revision"], "operation_id": operation})
+        if not form.is_valid():
+            raise InvalidOperation
+        event = Event.objects.select_for_update().get(
+            pk=_uuid(raw["event_id"]), owner=member, removed=False, frequency="none")
+        if event.visibility != raw["visibility"]:
+            raise OperationConflict
+        item_id = create_preparation(member, event, form.cleaned_data)
+        row = Task.objects.get(pk=item_id, owner=member)
+        if row.preparation_for_id != event.pk or row.visibility != event.visibility:
+            raise OperationConflict
+        return JsonResponse({"schema_version": 1, "kind": kind, "operation_id": str(operation),
+                             "item": _list_definition(row, member, appearance=appearance)})
     expected = {"update": {"fields"}, "remove": set(), "completion": {"done"}}
+    if kind == "task":
+        expected.update(claim={"revision"}, release={"revision"})
     if not isinstance(action, str) or action not in expected:
         raise InvalidOperation
     required = base | {"item_id"} | expected[action]
@@ -419,7 +450,9 @@ def _list_write(member, raw, operation, *, appearance=False):
     # Match UI rights: shared completion by household members, definition
     # updates/deletion by owner only, no other member's private entries.
     rows = visible(model, member)
-    if action != "completion":
+    if action in ("claim", "release"):
+        rows = rows.filter(visibility="shared")
+    elif action != "completion":
         rows = rows.filter(owner=member)
     # Lock only the concrete target, not its household or owner join.
     row = rows.select_for_update(of=("self",)).filter(pk=item_id).first()
@@ -450,7 +483,7 @@ def _list_write(member, raw, operation, *, appearance=False):
         form = form_class({**{k: getattr(row, k) for k in names}, **fields}, instance=row)
         if not form.is_valid():
             raise InvalidOperation
-        changes = {**{k: getattr(form.instance, k) for k in names}, **style}
+        changes = {**{k: getattr(form.instance, k) for k in names}, **style} if fields else style
     elif action == "completion" and type(raw["done"]) is not bool:
         raise InvalidOperation
     receipt, created = CreationReceipt.objects.get_or_create(
@@ -462,6 +495,8 @@ def _list_write(member, raw, operation, *, appearance=False):
         success = update_item(member, model, item_id, revision, changes)
     elif action == "completion":
         success = completion(member, model, item_id, revision, raw["done"])
+    elif action in ("claim", "release"):
+        success = set_responsibility(member, item_id, revision, action == "claim")
     else:
         success = remove_item(member, model, item_id, revision)
     if not success:

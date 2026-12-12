@@ -245,6 +245,63 @@ class AdapterTests(unittest.TestCase):
                 self.client.create_shopping("Test")
 
 
+    def test_registered_tools_forward_event_binding_and_role(self):
+        from unittest.mock import patch
+        from familiengewebe.family_mcp import make_server
+        tools = {}
+        registry = Mock()
+        registry.tool.side_effect = lambda **meta: lambda fn: tools.setdefault(fn.__name__, fn)
+        client = Mock(calendar_access=True, full_access=True)
+        with patch.dict("sys.modules", {"mcp.server.fastmcp": Mock(FastMCP=Mock(return_value=registry)),
+                                        "mcp.types": Mock()}):
+            make_server(client)
+        event = str(uuid4())
+        tools["liste_bearbeiten"](kind="task", action="prepare", event_id=event, lead_days=0,
+                                  title="Bring", visibility="private", revision=3)
+        args = client.list_action.call_args.kwargs
+        self.assertEqual((args["event_id"], args["lead_days"], args["fields"], args["revision"]),
+                         (event, 0, {"title":"Bring"}, 3))
+        tools["liste_lesen"](kind="task", responsibility="mine")
+        self.assertEqual(client.list_action.call_args.kwargs["responsibility"], "mine")
+
+    def test_household_actions_require_current_target_and_verify_result(self):
+        from familiengewebe.family_mcp import UncertainWrite
+        client = FamilyClient(dict(CONFIG, scope="personal_full"), opener=self.opener)
+        key, event = str(uuid4()), str(uuid4())
+        row = dict(id=key, title="Test", revision=3, owned=False, visibility="shared",
+                   done=False, responsibility="unassigned")
+        for kind, action, params in [
+                ("task", "claim", {"item_id":key}),
+                ("shopping", "claim", {"item_id":key, "revision":1}),
+                ("task", "release", {"item_id":key, "revision":1, "event_id":event}),
+                ("task", "prepare", {"event_id":event, "revision":1, "lead_days":True,
+                                    "visibility":"private", "fields":{"title":"Bad"}}),
+                ("task", "get", {"item_id":key, "responsibility":"mine"})]:
+            with self.assertRaises(FamilyError):
+                client.list_action(kind, action, **params)
+        self.opener.open.assert_not_called()
+        def respond(request, **kw):
+            if request.get_method() == "GET":
+                self.assertIn("scope=shared", request.full_url)
+                self.assertIn("status=open", request.full_url)
+                return Response(dict(schema_version=1, kind="task", items=[row], truncated=False))
+            body = json.loads(request.data)
+            if body["action"] == "prepare":
+                self.assertEqual(body["event_id"], event)
+                self.assertEqual(body["fields"], {"lead_days":0, "title":"Test"})
+                item = dict(row, owned=True, preparation=True, revision=1)
+            else:
+                self.assertEqual(body["revision"], 3)
+                item = dict(row, revision=4, responsibility="mine")
+            return Response(dict(schema_version=1, kind="task", operation_id=body["operation_id"], item=item))
+        self.opener.open.side_effect = respond
+        self.assertEqual(client.list_action("task", "claim", q="Test")["item"]["responsibility"], "mine")
+        with self.assertRaises(UncertainWrite):
+            client.list_action("task", "release", item_id=key, revision=3)
+        result = client.list_action("task", "prepare", event_id=event, revision=6,
+                                    lead_days=0, visibility="shared", fields={"title":"Test"})
+        self.assertTrue(result["item"]["preparation"])
+
     def test_full_scope_list_selection_and_readback(self):
         client = FamilyClient(dict(CONFIG, scope="personal_full"), opener=self.opener)
         calendar = FamilyClient(dict(CONFIG, scope="calendar_assist"), opener=self.opener)

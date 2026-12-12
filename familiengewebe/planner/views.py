@@ -10,6 +10,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 from .models import Membership, Event, Task, ShoppingItem
 from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm, PreparationForm
+from .services import create_preparation, task_context, by_responsibility
 from .services import set_responsibility, membership, visible, ordered_tasks, calendar, task_deadlines, create_entry, completion, update_event, update_item, remove_item, OperationConflict
 from .calendar_core import expand, local_instant, HOUSEHOLD_ZONE
 from .ical_export import serialize_calendar
@@ -63,23 +64,29 @@ def _section(request):
 
 def _list_query(request, section):
     if section not in ("tasks", "shopping"):
-        return ""
+        return {}
     query = request.GET.get("q", "").strip()
     if len(query) > 200 or any(ord(char) < 32 for char in query):
         raise ValueError("Invalid list query")
-    return query
+    result = {"q": query} if query else {}
+    if section == "tasks" and "responsibility" in request.GET:
+        role = request.GET["responsibility"]
+        if role not in ("mine", "unassigned"):
+            raise ValueError("Invalid responsibility")
+        result["responsibility"] = role
+    return result
 
 
-def _navigation(start, mode, section="", query=""):
+def _navigation(start, mode, section="", query=None):
     params = {"view": mode, "from": start.isoformat()}
     if section:
         params["section"] = section
     if query and section in ("tasks", "shopping"):
-        params["q"] = query
+        params.update(query)
     return urlencode(params)
 
 
-def _dashboard_url(household_id, start, mode, section="", query=""):
+def _dashboard_url(household_id, start, mode, section="", query=None):
     return reverse("dashboard", kwargs={"household_id": household_id}) + "?" + _navigation(start, mode, section, query)
 
 
@@ -90,7 +97,9 @@ def _forms(start, member=None):
             "shopping": ShoppingForm(auto_id="id_shopping_%s", appearance_member=member)}
 
 
-def _context(member, start, end, forms=None, mode="week", section="", create="", query=""):
+def _context(member, start, end, forms=None, mode="week", section="", create="", query=None):
+    query = query or {}
+    search, role = query.get("q", ""), query.get("responsibility")
     invalid = []
     events = calendar(member, start, end, invalid_events=invalid)[:201] if section in ("", "today", "calendar") else []
     deadlines = (list(task_deadlines(member, start, end)[:201])
@@ -112,7 +121,9 @@ def _context(member, start, end, forms=None, mode="week", section="", create="",
                 else start - (end-start))
     tasks = []
     if section in ("", "today", "tasks"):
-        rows = ordered_tasks(member).filter(title__icontains=query).select_related("assignee__user")
+        rows = ordered_tasks(member).filter(title__icontains=search).select_related("assignee__user")
+        if role:
+            rows = by_responsibility(rows, member, role)
         if section == "today":
             # Rank before slicing: a late backlog must not bury an important deadline.
             priority = Case(When(important=True, due__lte=start, then=Value(0)),
@@ -122,7 +133,7 @@ def _context(member, start, end, forms=None, mode="week", section="", create="",
         tasks = list(rows[:201])
     shopping = []
     if section in ("", "today", "shopping"):
-        items = visible(ShoppingItem, member).filter(title__icontains=query).select_related("owner")
+        items = visible(ShoppingItem, member).filter(title__icontains=search).select_related("owner")
         if section == "today":
             items = items.order_by("done", "-important", "created_at", "id")
         shopping = list(items[:201])
@@ -131,7 +142,8 @@ def _context(member, start, end, forms=None, mode="week", section="", create="",
     return {"household": member.household, "member_id": member.pk, "start": start, "end": end,
             "previous": previous, "next": end, "last": end - timedelta(days=1), "days": days,
             "mode": mode, "heading": {"day":"Unser Tag","week":"Unsere Woche","month":"Unser Monat"}[mode],
-            "nav_query": _navigation(start, mode, section, query), "list_query": query,
+            "nav_query": _navigation(start, mode, section, query), "list_query": search,
+            "task_role": role, "filter_url": _navigation(start, mode, section, {"q": search} if search else None),
             "task_open_more": len(tasks) > 200 and not tasks[200].done,
             "shopping_open_more": len(shopping) > 200 and not shopping[200].done,
             "task_done_more": len(tasks) > 200 and tasks[200].done,
@@ -287,12 +299,7 @@ def prepare_event(request, household_id, item_id):
     try:
         start, _, mode = _window(request)
         nav = _navigation(start, mode, _section(request))
-        due = event.start - timedelta(days=data["lead_days"])
-        task = TaskForm({"title": data["title"], "operation_id": data["operation_id"],
-                         "visibility": event.visibility, "due": due})
-        if not task.is_valid():
-            return HttpResponse("Ungültige Aufgabe.", status=400)
-        create_entry(member, task, preparation=(event, data["lead_days"]))
+        create_preparation(member, event, data)
     except OperationConflict:
         return HttpResponse("Diese Anfrage wurde bereits anders verwendet.", status=409)
     except (ValueError, OverflowError):
@@ -384,6 +391,7 @@ def _daily_plan(member, start, end, events, projection, *, shared_only):
         for item, row in zip(section["items"], rows):
             item["owned"] = row.owner_id == member.pk
             if key == "tasks":
+                item.update(task_context(row, member))
                 item["due_state"] = ("undated" if row.due is None else
                                      "before_day" if row.due < start else
                                      "on_day" if row.due == start else "later")
@@ -391,7 +399,7 @@ def _daily_plan(member, start, end, events, projection, *, shared_only):
     # A missing or truncated calendar cannot prove even a gap in its visible
     # timed entries. All-day entries and other people's private events do not
     # imply personal availability. Compare UTC instants across DST boundaries.
-    gaps = None
+    gaps = overlaps = None
     if not projection["truncated"]:
         first = local_instant(start, time.min, HOUSEHOLD_ZONE)
         last = local_instant(end, time.min, HOUSEHOLD_ZONE)
@@ -399,14 +407,23 @@ def _daily_plan(member, start, end, events, projection, *, shared_only):
                            for event in events if not event.all_day
                            and event.start_at < last and event.end_at > first)
         gaps = []
+        overlaps = []
         cursor = first
         for begin, finish in intervals:
             if begin > cursor:
                 gaps.append({"start_at": cursor, "end_at": begin})
+            elif begin < cursor:
+                # Union of actual collisions, including nested and triple bookings.
+                until = min(finish, cursor)
+                if overlaps and overlaps[-1]["end_at"] >= begin:
+                    overlaps[-1]["end_at"] = max(overlaps[-1]["end_at"], until)
+                else:
+                    overlaps.append({"start_at": begin, "end_at": until})
             cursor = max(cursor, finish)
         if cursor < last:
             gaps.append({"start_at": cursor, "end_at": last})
     result["unoccupied_timed_intervals"] = gaps
+    result["overlapping_timed_intervals"] = overlaps
     return result
 
 
