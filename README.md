@@ -15,6 +15,29 @@ Die Anwendung unterstützt wiederkehrende Aufgaben und einen Tagesplan aus den s
 
 Eine Aktualisierung zum Warnbeginn ist ein Wunsch an iPadOS. Bei einem verspäteten Aufruf kann ein kurzes Fenster entfallen. Die mobile Offline-Nutzung, Sprachintegration und signierten nativen Clients haben jeweils eigene Abnahmekriterien. Der Betrieb eines Scriptable-Widgets deckt diese Wege nicht ab.
 
+### Alltag ab Schema 0016
+
+Das Briefing führt zum angezeigten Tag mit den aktuell offenen Listen. Vor der
+nächsten Zusammenfassung relevante Warnfenster und offene Zusagen erscheinen
+als Anzahlen. Die Seite kennzeichnet laufende und nächste Termine und klappt
+Vergangenes ein. Das ist keine zusätzliche Push-Zustellung.
+
+Eine gemeinsame Aufgabe kann für das aktuelle Vorkommen übernommen und vom
+Zuständigen oder Ersteller wieder freigegeben werden. Ein Wechsel zu Privat
+entfernt die Zusage. Als weitere Regeln stehen alle zwei Wochen, Montag bis
+Freitag, erster Sonntag und sieben Tage ab tatsächlichem Abschluss zur Wahl.
+Einzeltermine erlauben Vorbereitungen mit 0 bis 365 Tagen Vorlauf. Die Frist
+folgt dem Startdatum, solange die Aufgabe offen und nicht separat bearbeitet
+ist. Sichtbarkeitswechsel lösen die Bindung ohne private Inhalte zu veröffentlichen.
+Beim Entfernen bleibt die offene Vorbereitung privat. Vor dem Rückfall auf
+ältere Software neue Regeln, Zusagen und Bindungen prüfen. Keine Rückmigration
+unter Datenverlust.
+
+Der Schalter „Im Laden“ vergrößert Häkchen und blendet Bearbeitungsfelder aus.
+Nur diese Darstellungswahl bleibt im Tab gespeichert. Erledigte Artikel können
+wieder geöffnet werden. Für gemeinsame Sprachgeräte ist am Widget-Endpunkt
+`scope=shared` vorgesehen. Persönliche Geräteschlüssel werden dabei abgewiesen.
+
 ### Lokal mit synthetischen Daten
 
 ```sh

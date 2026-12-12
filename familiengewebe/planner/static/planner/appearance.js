@@ -44,8 +44,49 @@
     }
   }
   const entries = Array.from(document.querySelectorAll(".entry-appearance[data-important='true']"));
+  const storeMode = document.getElementById("in-store");
+  if (storeMode) {
+    // A single tab-local preference, no list content or personal identifiers.
+    const key = "familiengewebe.shopping.large";
+    try { storeMode.checked = sessionStorage.getItem(key) === "1"; } catch (_) {}
+    storeMode.addEventListener("change", () => {
+      try { sessionStorage.setItem(key, storeMode.checked ? "1" : "0"); } catch (_) {}
+    });
+  }
+  const past = document.querySelector("details.past");
+  const calendar = [...document.querySelectorAll("[data-begins]")];
+  function updateAgenda(now) {
+    if (!past) return;
+    let next;
+    for (const row of calendar) {
+      const start = Date.parse(row.dataset.begins);
+      const end = Date.parse(row.dataset.ends);
+      if (end <= now && row.parentElement !== past) {
+        past.hidden = false;
+        past.append(row);
+      }
+      if (start > now && (!next || start < next.start)) next = {row, start};
+      row.querySelector(".live-time")?.remove();
+    }
+    function label(row, value) {
+      const el = document.createElement("small");
+      el.className = "live-time";
+      el.textContent = value;
+      row.prepend(el);
+    }
+    for (const row of calendar) {
+      if (Date.parse(row.dataset.begins) <= now && Date.parse(row.dataset.ends) > now)
+        label(row, "Jetzt");
+    }
+    if (next && !document.querySelector("[data-incomplete-calendar]")) {
+      const minutes = Math.ceil((next.start - now) / 60000);
+      label(next.row, "Als Nächstes · in " + (minutes < 60 ? minutes + " Min." :
+        Math.floor(minutes / 60) + " Std. " + minutes % 60 + " Min."));
+    }
+  }
   function updateAttention() {
     const now = Date.now();
+    updateAgenda(now);
     for (const el of entries) {
       const at = Date.parse(el.dataset.attentionAt || "");
       const minutes = Number(el.dataset.warningMinutes);
@@ -70,7 +111,7 @@
   updateColors();
   dark.addEventListener("change", updateColors);
   updateAttention();
-  if (entries.length) {
+  if (entries.length || calendar.length) {
     // Update only the visible page; no extra worker or notification timer.
     setInterval(() => { if (!document.hidden) updateAttention(); }, 60000);
     document.addEventListener("visibilitychange", () => { if (!document.hidden) updateAttention(); });

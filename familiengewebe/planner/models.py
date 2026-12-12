@@ -126,11 +126,18 @@ class Event(Owned):
 
 
 class Task(Owned):
+    assignee = models.ForeignKey(Membership, null=True, blank=True, editable=False,
+                                 on_delete=models.SET_NULL, related_name="accepted_tasks")
+    preparation_for = models.ForeignKey(Event, null=True, blank=True, editable=False,
+                                        on_delete=models.PROTECT, related_name="preparations")
+    lead_days = models.PositiveSmallIntegerField(null=True, blank=True, editable=False)
     due = models.DateField(null=True, blank=True)
     done = models.BooleanField(default=False)
     frequency = models.CharField(max_length=7, choices=[
         ("none", "Keine"), ("daily", "Täglich"), ("weekly", "Wöchentlich"),
-        ("monthly", "Monatlich"), ("yearly", "Jährlich")], default="none")
+        ("monthly", "Monatlich"), ("yearly", "Jährlich"),
+        ("fort14", "Alle zwei Wochen"), ("weekday", "Montag bis Freitag"),
+        ("firstsu", "Erster Sonntag im Monat"), ("after7", "7 Tage nach Erledigung")], default="none")
     completed_at = models.DateTimeField(null=True, blank=True, editable=False)
     # Historical reference, not a cascading relationship. A deleted successor
     # stops the routine; an older completion must not silently restart it.
@@ -149,7 +156,14 @@ class Task(Owned):
     class Meta(Owned.Meta):
         constraints = Owned.Meta.constraints + [
             models.CheckConstraint(
-                condition=Q(frequency="none") | Q(frequency__in=["daily", "weekly", "monthly", "yearly"], due__isnull=False),
+                condition=Q(assignee__isnull=True) | Q(visibility="shared"), name="task_shared_claim"),
+            models.CheckConstraint(
+                condition=Q(preparation_for__isnull=True, lead_days__isnull=True) |
+                          Q(preparation_for__isnull=False, lead_days__isnull=False, lead_days__lte=365,
+                            due__isnull=False, frequency="none"), name="task_preparation"),
+            models.CheckConstraint(
+                condition=Q(frequency="none") | Q(frequency__in=["daily", "weekly", "monthly", "yearly",
+                    "fort14", "weekday", "firstsu", "after7"], due__isnull=False),
                 name="task_valid_frequency"),
             models.CheckConstraint(
                 condition=Q(next_task_id__isnull=True) | (Q(done=True) & ~Q(frequency="none")),

@@ -232,3 +232,22 @@ input[type=hidden] {display:none}
 
 .appearance-edit {display:inline-grid;place-items:center;min-width:44px;min-height:44px;text-decoration:none;color:inherit;font-size:1.05rem}
 .event .appearance-edit {min-height:32px;min-width:32px;justify-self:start}
+
+.live-time {display:block;font-weight:750;margin-bottom:.3rem}
+.past {grid-column:1/-1;color:var(--muted)}
+.past[hidden] {display:none}
+.past .event {margin-top:.4rem}
+.shop-toggle {display:flex;align-items:center;gap:.55rem;min-height:44px;cursor:pointer}
+.shop-toggle input {width:1.35rem;height:1.35rem}
+.list-panel:has(#in-store:checked) .entry-form,
+.list-panel:has(#in-store:checked) .list-search,
+.list-panel:has(#in-store:checked) .appearance-edit,
+.list-panel:has(#in-store:checked) .item>a {display:none}
+.list-panel:has(#in-store:checked) .check-button {width:3.5rem;height:3.5rem}
+.list-panel:has(#in-store:checked) .item-content {font-size:1.18rem}
+@media (max-width:640px) {
+  .item:has(.claim-form),.today-heading {flex-wrap:wrap}
+  .item .claim-form {order:5;flex-basis:100%;padding-inline-start:3rem}
+  .claim-form button.quiet {min-height:44px}
+  .today-heading>div {flex-basis:100%}
+}

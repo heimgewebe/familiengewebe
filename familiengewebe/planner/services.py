@@ -75,11 +75,18 @@ class OperationConflict(Exception):
 
 
 @transaction.atomic
-def create_entry(member, form):
+def create_entry(member, form, *, preparation=None):
     row = form.save(commit=False)
     if form.cleaned_data.get("theme") and form.appearance_member_id != member.pk:
         raise PermissionDenied
     row.owner = member
+    if preparation is not None:
+        event, lead_days = preparation
+        if (not isinstance(row, Task) or event.owner_id != member.pk or event.removed
+                or event.frequency != "none" or row.visibility != event.visibility
+                or not 0 <= lead_days <= 365 or row.due != event.start - timedelta(days=lead_days)):
+            raise ValueError("Invalid preparation")
+        row.preparation_for, row.lead_days = preparation
     row.full_clean()
     fields = {
         Event: ("start", "end", "start_at", "end_at", "zone", "frequency", "repeat_count", "cancelled_dates"),
@@ -88,6 +95,8 @@ def create_entry(member, form):
     }[type(row)]
     kind = {Event: "event", Task: "task", ShoppingItem: "shopping"}[type(row)]
     payload = {key: getattr(row, key) for key in ("title", "visibility", *fields)}
+    if preparation is not None:
+        payload.update(preparation_for=event.pk, lead_days=lead_days)
     # The ordinary-task digest stays exactly compatible with old receipts.
     if isinstance(row, Task) and row.frequency != "none":
         payload["frequency"] = row.frequency
@@ -132,6 +141,9 @@ def completion(member, model, item_id, revision, done, *, shared_only=False):
         if row.revision != revision:
             return False
         changes = {}
+        if done and row.preparation_for_id:
+            # Closed preparations never follow future moves, including after undo.
+            changes.update(preparation_for=None, lead_days=None)
         successor = None
         undo = None
         if done and not row.done:
@@ -254,6 +266,21 @@ def validated_presentation_changes(changes):
     return changes
 
 
+def set_responsibility(member, item_id, revision, take):
+    """Claim only for self. The author may also release an abandoned claim."""
+    if type(take) is not bool or not 1 <= revision < 2147483647:
+        raise ValueError("Invalid assignment")
+    eligible = Membership.objects.filter(household_id=member.household_id).values("pk")
+    row = Task.objects.filter(pk=item_id, owner_id__in=eligible, visibility="shared",
+                              done=False, revision=revision)
+    if take:
+        row = row.filter(assignee=None)
+    else:
+        row = row.exclude(assignee=None).filter(Q(assignee=member) | Q(owner=member))
+    return bool(row.update(assignee=member if take else None, revision=F("revision") + 1))
+
+
+@transaction.atomic
 def update_event(member, item_id, revision, changes, *, shared_only=False):
     """Only the owner edits definitions; all edits check the target revision."""
     if not 1 <= revision < 2147483647:
@@ -277,6 +304,27 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
                                     values["repeat_count"], values["occurrence_overrides"])
         changes = {**changes, "series_start": first, "series_end": last}
     if rows.filter(revision=revision).update(**changes, revision=F("revision") + 1, updated_at=timezone.now()):
+        if {"start", "visibility", "frequency", "removed"} & changes.keys():
+            event = Event.objects.get(pk=item_id)
+            linked = Task.objects.filter(owner=member, preparation_for=event, done=False)
+            # Never publish a private task when its parent is shared. On withdrawal
+            # retain the owner's task privately; an explicit personal edit detaches it.
+            for task in linked.select_for_update().order_by("pk"):
+                delta = {}
+                if event.removed or event.frequency != "none" or task.visibility != event.visibility:
+                    delta.update(preparation_for=None, lead_days=None)
+                    if event.visibility == "private" or event.removed:
+                        delta.update(visibility="private", assignee=None)
+                else:
+                    try:
+                        due = event.start - timedelta(days=task.lead_days)
+                    except OverflowError:
+                        transaction.set_rollback(True)
+                        return False
+                    if due != task.due:
+                        delta["due"] = due
+                if delta:
+                    Task.objects.filter(pk=task.pk).update(**delta, revision=F("revision") + 1)
         return True
     if not rows.exists():
         raise Http404
@@ -294,6 +342,11 @@ def update_item(member, model, item_id, revision, changes):
     if fields != PRESENTATION_FIELDS and (fields - PRESENTATION_FIELDS != allowed[model]):
         raise ValueError("Invalid item fields")
     changes = validated_presentation_changes(changes)
+    if model is Task and "visibility" in changes:
+        if changes["visibility"] == "private":
+            changes["assignee"] = None
+        # A manual edit of an open preparation makes it independent.
+        changes.update(preparation_for=None, lead_days=None)
     rows = model.objects.filter(pk=item_id, owner=member)
     if rows.filter(revision=revision).update(**changes, revision=F("revision") + 1):
         return True

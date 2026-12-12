@@ -2,6 +2,7 @@
 <p><a class="quiet-link" href="{{ back_url }}">← Zur Übersicht</a></p>
 <h1>{% if kind == "task" %}Aufgabe{% else %}Artikel{% endif %} bearbeiten</h1>
 <p><a class="quiet-link" href="{% url 'appearance_settings' household.id %}?kind={{ kind }}&amp;id={{ item.id }}">Farbe und Wichtigkeit bearbeiten →</a></p>
+{% if item.preparation_for_id %}<p class="notice">Die Frist folgt einem Termin. Wenn du die Aufgabe hier speicherst, wird sie unabhängig.</p>{% endif %}
 <section class="panel edit-panel">
 <form method="post">
 {% csrf_token %}<input type="hidden" name="revision" value="{{ item.revision }}"><input type="hidden" name="action" value="edit">

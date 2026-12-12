@@ -152,6 +152,10 @@ if f["source_schema"] == "current":
         assert "farben" in str(error).casefold() and "verlieren" in str(error)
     else:
         raise AssertionError("Downgrade discarded appearance settings")
+    # An earlier reverse step may already have succeeded before the protected
+    # migration. Restore the full schema before the current ORM reads it.
+    executor = MigrationExecutor(connection)
+    executor.migrate(executor.loader.graph.leaf_nodes())
     # The earlier loss guards must remain effective even though 0014 stops
     # the complete downgrade first. Check each on its own historical model.
     from importlib import import_module

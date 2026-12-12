@@ -1,14 +1,16 @@
 from datetime import date, time, timedelta
 from urllib.parse import urlencode
 from django.urls import reverse
+from django.db import transaction
+from django.db.models import F, Case, When, Value
 from django.contrib.auth.decorators import login_required
 from django.http import HttpResponse, JsonResponse, Http404, HttpResponseNotAllowed
 from django.shortcuts import render, redirect, get_object_or_404
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 from .models import Membership, Event, Task, ShoppingItem
-from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm
-from .services import membership, visible, ordered_tasks, calendar, task_deadlines, create_entry, completion, update_event, update_item, remove_item, OperationConflict
+from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm, PreparationForm
+from .services import set_responsibility, membership, visible, ordered_tasks, calendar, task_deadlines, create_entry, completion, update_event, update_item, remove_item, OperationConflict
 from .calendar_core import expand, local_instant, HOUSEHOLD_ZONE
 from .ical_export import serialize_calendar
 from .pwa_views import offline_binding
@@ -108,8 +110,22 @@ def _context(member, start, end, forms=None, mode="week", section="", create="",
                 overlaps.update((first.id, second.id))
     previous = ((start - timedelta(days=1)).replace(day=1) if mode == "month"
                 else start - (end-start))
-    tasks = list(ordered_tasks(member).filter(title__icontains=query)[:201]) if section in ("", "today", "tasks") else []
-    shopping = list(visible(ShoppingItem, member).filter(title__icontains=query).select_related("owner")[:201]) if section in ("", "today", "shopping") else []
+    tasks = []
+    if section in ("", "today", "tasks"):
+        rows = ordered_tasks(member).filter(title__icontains=query).select_related("assignee__user")
+        if section == "today":
+            # Rank before slicing: a late backlog must not bury an important deadline.
+            priority = Case(When(important=True, due__lte=start, then=Value(0)),
+                            When(due__lte=start, then=Value(1)),
+                            When(important=True, then=Value(2)), default=Value(3))
+            rows = rows.order_by("done", priority, F("due").asc(nulls_last=True), "created_at", "id")
+        tasks = list(rows[:201])
+    shopping = []
+    if section in ("", "today", "shopping"):
+        items = visible(ShoppingItem, member).filter(title__icontains=query).select_related("owner")
+        if section == "today":
+            items = items.order_by("done", "-important", "created_at", "id")
+        shopping = list(items[:201])
     today = timezone.localdate()
     calendar_focus = today if section == "calendar" and start <= today < end else start
     return {"household": member.household, "member_id": member.pk, "start": start, "end": end,
@@ -150,7 +166,7 @@ def home(request):
                 raise ValueError
         except ValueError:
             return HttpResponse("Ungültiges Briefing-Datum", status=400)
-        query = _navigation(day, "day", "calendar")
+        query = _navigation(day, "day", "today")
     # Only the unambiguous single-household case skips the chooser.
     if request.GET.get("choose") != "1":
         first = list(memberships[:2])
@@ -233,6 +249,55 @@ def mark(request, household_id, kind, item_id):
     if not success:
         return HttpResponse("Eintrag oder Folgeaufgabe wurde geändert. Bitte neu laden.", status=409)
     return redirect(_dashboard_url(household_id, start, mode, section, query))
+
+
+@login_required
+@require_POST
+def responsibility(request, household_id, item_id):
+    member = membership(request.user, household_id)
+    try:
+        start, _, mode = _window(request)
+        section = _section(request)
+        action = request.POST.get("action")
+        if action not in ("claim", "release"):
+            raise ValueError
+        url = _dashboard_url(household_id, start, mode, section, _list_query(request, section))
+        ok = set_responsibility(member, item_id, int(request.POST.get("revision", "")),
+                                action == "claim")
+    except (ValueError, OverflowError):
+        return HttpResponse("Ungültige Änderung", status=400)
+    if not ok:
+        return HttpResponse("Aufgabe nicht verfügbar oder bereits übernommen. Bitte neu laden.", status=409)
+    return redirect(url)
+
+
+@login_required
+@require_POST
+@transaction.atomic
+def prepare_event(request, household_id, item_id):
+    member = membership(request.user, household_id)
+    event = get_object_or_404(Event.objects.select_for_update(), pk=item_id, owner=member,
+                              removed=False, frequency="none")
+    form = PreparationForm(request.POST)
+    if not form.is_valid():
+        return HttpResponse("Titel und Vorlauf von 0 bis 365 Tagen erforderlich.", status=400)
+    data = form.cleaned_data
+    if event.revision != data["revision"]:
+        return HttpResponse("Termin wurde geändert. Bitte neu laden.", status=409)
+    try:
+        start, _, mode = _window(request)
+        nav = _navigation(start, mode, _section(request))
+        due = event.start - timedelta(days=data["lead_days"])
+        task = TaskForm({"title": data["title"], "operation_id": data["operation_id"],
+                         "visibility": event.visibility, "due": due})
+        if not task.is_valid():
+            return HttpResponse("Ungültige Aufgabe.", status=400)
+        create_entry(member, task, preparation=(event, data["lead_days"]))
+    except OperationConflict:
+        return HttpResponse("Diese Anfrage wurde bereits anders verwendet.", status=409)
+    except (ValueError, OverflowError):
+        return HttpResponse("Ungültiges Datum.", status=400)
+    return redirect(reverse("event_detail", args=[household_id, item_id]) + "?" + nav)
 
 
 @login_required
@@ -432,6 +497,8 @@ def event_detail(request, household_id, item_id):
                 return HttpResponse("Ungültiges Serienvorkommen", status=400)
         return render(request, "planner/event.html", {"household": member.household, "event": row, "nav_query": nav,
                       "form": form, "occurrences": occurrences, "invalid_event": invalid,
+                      "preparation": PreparationForm(auto_id="prep_%s", initial={"revision": row.revision}),
+                      "linked": row.preparations.filter(owner=member, done=False),
                       "selected_occurrence": selected, "occurrence_form": selected_form})
     if request.method != "POST":
         return HttpResponseNotAllowed(["GET", "POST"])

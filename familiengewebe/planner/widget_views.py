@@ -59,7 +59,11 @@ def widget_snapshot(request):
         own_private_tasks = member is not None
     if member is None:
         return unauthorized()
-    if (set(request.GET) - {"from", "days", "appearance"}
+    # A shared speaker must reject accidental use of personal credentials.
+    if own_private_tasks and request.GET.get("scope") == "shared":
+        return unauthorized()
+    if (set(request.GET) - {"from", "days", "appearance", "scope"}
+            or request.GET.get("scope", "shared") != "shared"
             or any(len(v) != 1 for _, v in request.GET.lists())
             or request.GET.get("appearance", "1") != "1"):
         return JsonResponse({"error": "invalid_query"}, status=400)

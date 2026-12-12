@@ -30,6 +30,12 @@ class WidgetAccessTests(TestCase):
         return self.client.get(self.path, {"from": "2027-01-02", "days": "7", **kw},
                                secure=True, HTTP_AUTHORIZATION="Basic " + raw)
 
+    def test_shared_speaker_refuses_personal_widget(self):
+        login, secret = issue_device(self.a, self.ma.pk, "Tablet", scope="personal_widget")
+        self.assertEqual(self.get(scope="shared").json(), self.get().json())
+        self.assertEqual(self.get(login, secret, scope="shared").status_code, 401)
+        self.assertEqual(self.get(login, secret).status_code, 200)
+
     def test_exact_shared_projection(self):
         for owner, visibility, title in [(self.ma, "shared", "Own shared"),
                                           (self.mb, "shared", "Other member shared"),

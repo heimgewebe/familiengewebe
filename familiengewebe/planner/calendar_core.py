@@ -4,7 +4,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from types import SimpleNamespace
 from .appearance import presentation, resolved_color
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-from dateutil.rrule import rrule, DAILY, WEEKLY, MONTHLY, YEARLY
+from dateutil.rrule import rrule, DAILY, WEEKLY, MONTHLY, YEARLY, SU
 
 UTC = timezone.utc
 HOUSEHOLD_ZONE = ZoneInfo("Europe/Berlin")
@@ -49,18 +49,28 @@ def occurrence_days(start, frequency, count):
 
 
 def next_task_due(due, frequency, today):
-    """First recurrence strictly after both the current due date and today.
+    """Calendar rules skip missed dates. after7 is relative to actual completion.
 
     Late completions skip missed dates, never claim they were completed.
     RFC recurrence semantics match the calendar (e.g. month ends can skip).
     Changing the open task's due date explicitly resets the anchor.
     """
-    if frequency not in FREQUENCIES or not 1900 <= due.year <= 2100:
+    if not 1900 <= due.year <= 2100:
+        raise ValueError("Ungültige Wiederholungsfrist.")
+    if frequency == "after7":
+        if not 1900 <= today.year <= 2100 or today > date(2100, 12, 24):
+            raise ValueError("Keine weitere Frist im unterstützten Zeitraum.")
+        return today + timedelta(days=7)
+    special = {"fort14": (WEEKLY, {"interval": 2}),
+               "weekday": (DAILY, {"byweekday": (0, 1, 2, 3, 4)}),
+               "firstsu": (MONTHLY, {"byweekday": SU(1)})}
+    rule, options = special.get(frequency, (FREQUENCIES.get(frequency), {}))
+    if rule is None:
         raise ValueError("Ungültige Wiederholungsfrist.")
     limit = max(due, today)
     if limit.year > 2100:
         raise ValueError("Wiederholungsfrist außerhalb des unterstützten Zeitraums.")
-    value = rrule(FREQUENCIES[frequency], dtstart=datetime.combine(due, time()),
+    value = rrule(rule, **options, dtstart=datetime.combine(due, time()),
                   until=datetime(2100, 12, 31)).after(datetime.combine(limit, time()))
     if value is None:
         raise ValueError("Keine weitere Frist im unterstützten Zeitraum.")
