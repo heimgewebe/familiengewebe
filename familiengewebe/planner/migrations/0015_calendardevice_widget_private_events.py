@@ -2,6 +2,14 @@ from django.db import migrations, models
 import django.db.models.deletion
 
 
+def protect_private_opt_ins(apps, schema_editor):
+    # Reverse only. Preserve even inactive grants for an application rollback.
+    from django.db.migrations.exceptions import IrreversibleError
+    grants = apps.get_model("planner", "WidgetPrivateEvents")
+    if grants.objects.using(schema_editor.connection.alias).exists():
+        raise IrreversibleError("Refusing to drop personal widget opt-ins. Roll back the app on schema 0015.")
+
+
 class Migration(migrations.Migration):
     dependencies = [("planner", "0014_entry_appearance")]
 
@@ -15,4 +23,5 @@ class Migration(migrations.Migration):
                 )),
             ],
         ),
+        migrations.RunPython(migrations.RunPython.noop, reverse_code=protect_private_opt_ins),
     ]

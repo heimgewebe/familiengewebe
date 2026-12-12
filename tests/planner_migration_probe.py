@@ -54,6 +54,23 @@ def main():
         assert row.frequency == "none" and row.completed_at is None and row.next_task_id is None
         assert row.owner_id == member.pk and row.due == date(2027, 1, 4)
         from django.db.migrations.exceptions import IrreversibleError
+        from familiengewebe.planner.models import CalendarDevice, WidgetPrivateEvents
+        device = CalendarDevice.objects.create(member_id=member.pk, scope="personal_widget",
+                                               label="migration", secret_digest="fixture")
+        grant = WidgetPrivateEvents.objects.create(device=device)
+        prior = [("planner", "0014_entry_appearance")]
+        try:
+            MigrationExecutor(connection).migrate(prior)
+        except IrreversibleError:
+            pass
+        else:
+            raise AssertionError("Downgrade discarded personal widget access decision")
+        assert WidgetPrivateEvents.objects.filter(pk=grant.pk).exists()
+        grant.delete()
+        MigrationExecutor(connection).migrate(prior)
+        again = MigrationExecutor(connection)
+        again.migrate(again.loader.graph.leaf_nodes())
+        assert not WidgetPrivateEvents.objects.exists()
         row.frequency = "weekly"
         row.save(update_fields=["frequency"])
         try:

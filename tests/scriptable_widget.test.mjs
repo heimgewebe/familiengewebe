@@ -26,7 +26,7 @@ const ctx = vm.createContext({
   Device: { screenSize: () => ({width:820,height:1180}) },
   Keychain: { contains: k => keychain.has(k), get: k => keychain.get(k) }
 });
-vm.runInContext(body + '\nthis.api={project, planDays, planTasks, listPlans, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, adaptiveMetrics, listRowBudget, orderedEvents, formatTaskLine, fetchSnapshot, berlinDate};', ctx);
+vm.runInContext(body + '\nthis.api={nextRefresh, project, planDays, planTasks, listPlans, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, adaptiveMetrics, listRowBudget, orderedEvents, formatTaskLine, fetchSnapshot, berlinDate};', ctx);
 const api = ctx.api;
 const now = new Date('2026-03-29T10:00:00Z'); // Berlin DST transition
 const group = (items = [], truncated = false) => ({items,truncated});
@@ -313,4 +313,22 @@ test('V9 requests optional appearance and falls back only to a definite legacy r
   responses=[{code:400,body:{error:'invalid_query'},url:'https://other.invalid/'}];
   await assert.rejects(api.fetchSnapshot(c));
   assert.equal(calls.splice(0).length,1);
+});
+
+test('request redraw at the nearest important edge without postponing the regular refresh', () => {
+  const at = +now + 11 * 60000;
+  const appearance = {important:true, attention_at:new Date(at).toISOString(),
+    warning_minutes:5, expires:true};
+  const event = {...allDay('Event','2026-03-29','2026-03-30'),appearance,
+    all_day:false, start_at:appearance.attention_at};
+  const make = ms => api.project(snapshot([event]),new Date(ms));
+  assert.equal(+api.nextRefresh(make(+now),+now),at-5*60000);
+  assert.equal(+api.nextRefresh(make(at-5*60000),at-5*60000),at);
+  assert.equal(+api.nextRefresh(make(at+1),at+1),at+1+30*60000);
+  const t = {title:'Task',appearance:{...appearance,expires:false,warning_minutes:10}};
+  const tasks = api.project(snapshot([event],[t]),now);
+  assert.equal(+api.nextRefresh(tasks,+now),+now+60000);
+  t.done = true;
+  assert.equal(+api.nextRefresh(api.project(snapshot([],[t]),now),+now),+now+30*60000);
+  assert.equal(+api.nextRefresh(null,+now),+now+30*60000);
 });

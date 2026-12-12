@@ -16,8 +16,7 @@ Keine weitere Laufzeitkomponente oder Cloud-API für die Kernfunktionen.
 Serverseitige responsive Oberfläche zuerst; erst bei belegtem Bedarf komplexere
 Clientarchitektur. Der initiale eigene Fachkern nutzt getrennte Event-, Task-
 und ShoppingItem-Modelle mit Haushaltsmitgliedschaft, privaten/gemeinsamen
-Einträgen und Versionsprüfung beim Abhaken. Widget-Snapshot nur gemeinsame,
-begrenzte Daten. Kein zweiter verbindlicher Datenbestand.
+Einträgen und Versionsprüfung beim Abhaken. Gemeinsame Widget-Sicht als Standard. Persönliche Zugänge können eigene Aufgaben und nach Einzelfreigabe eigene Termine enthalten. Kein zweiter verbindlicher Datenbestand.
 
 ## Phasen und Abnahme
 
@@ -27,20 +26,18 @@ begrenzte Daten. Kein zweiter verbindlicher Datenbestand.
 | 01 | Authentifizierter eigener Haushaltskern, Migrationen, Zugriffstests, lokale Recovery; vor Produktion PostgreSQL/TLS/Bruteforce-Schutz und externe Recovery | in Arbeit |
 | 02 | Kalender inkl. Zeit, Serien, Ausnahmen, DST, ICS, editierbare Einträge | Uhrzeit/Ganztag, begrenzte Serien und Ausnahmen, revisionsgebundene Bearbeitung |
 | 03 | Responsive Bedienung, PWA, bewusst begrenzter Offlinezugriff | Tag/Woche/Monat, Zeitüberschneidungen |
-| 04 | Aufgaben, Einkauf, Verantwortung, Fristen, Verknüpfungen, zuverlässige Änderungen | Listen, Erstellen, Abhaken als erster Schnitt |
+| 04 | Aufgaben, Einkauf, Verantwortung, Fristen, Verknüpfungen, zuverlässige Änderungen | Listen mit Revisionen, Fristen, wiederkehrenden Aufgaben und geprüfter Folgeerzeugung |
 | 05 | NABU mit authentifiziertem HA-Kontext, eng begrenzten Fachoperationen, Sprach-E2E | offen |
-| 06 | ICS/CalDAV-Interop, eine Schreibautorität je Kalender, Konfliktbehandlung | offen |
+| 06 | ICS/CalDAV-Interop, eine Schreibautorität je Kalender, Konfliktbehandlung | ICS-Import und Export sowie lesendes CalDAV integriert, externe Geräteprüfung offen |
 | 07 | Native Android/iPad-Widgets, Geräteabnahme, Apple-Build/Signierung | gemeinsamer versionierter Snapshot als Grundlage |
 | 08 | Routinen, Betreuung, Mahlzeiten, bewusst freigegebenes Familienwissen | offen |
-| 09 | Konflikte, freie Zeitfenster und begründete Vorschläge; deterministische Logik vor KI | offen |
-| 10 | Privater unabhängiger Host, Monitoring, verschlüsselte externe Sicherung und Restore, produktive Abnahme | offen |
+| 09 | Konflikte, freie Zeitfenster und begründete Vorschläge; deterministische Logik vor KI | Tagesplan mit Lücken sichtbarer Uhrzeittermine, keine Verfügbarkeitszusage |
+| 10 | Privater unabhängiger Host, Monitoring, verschlüsselte externe Sicherung und Restore, produktive Abnahme | Privater Dienst und isolierter Restore nachgewiesen, tatsächliche Timerläufe und Geräteabnahmen separat prüfen |
 
 ## Grenzen des aktuellen Schnitts
 
-Die eigene UI und Snapshot-API verwenden Django-Sitzungen. Keine native
-App-Authentifizierung, kein HA-Adapter, kein externer Zugriff, kein
-produktiv zugelassenes Deployment. Ganztägige Kalenderintervalle haben inklusiven Beginn und exklusives Ende. Uhrzeittermine und Serien sind gemäß Kalendervertrag implementiert.
-Formular-POSTs nutzen PRG; Abhaken ist revisionsgebunden und Erstellen besitzt eine transaktionale Operations-ID. Keine Offline-Schreibwarteschlange. Freigabe und
+Die Weboberfläche nutzt Django-Sitzungen. Geräte haben getrennte, widerrufbare Zugänge. Der private Betrieb und die isolierte Wiederherstellung sind in [production.md](production.md) beschrieben. Ganztägige Kalenderintervalle haben inklusiven Beginn und exklusives Ende. Uhrzeittermine und Serien sind gemäß Kalendervertrag implementiert.
+Formular-POSTs nutzen PRG; Abhaken ist revisionsgebunden und Erstellen besitzt eine transaktionale Operations-ID. Eine begrenzte Warteschlange synchronisiert gemeinsame Daten nach ausdrücklicher Aktivierung. Freigabe und
 Mitgliedschaft gelten bei der jeweiligen Anfrage; parallele administrative
 Revokation ist gesondert zu prüfen. Produktionshärtung und Recovery bleiben
 eigenständige Abnahmen. Keine realen Familieninformationen in öffentlichen
@@ -99,14 +96,13 @@ nix shell github:NixOS/nixpkgs/fa1373130d5a21c040a47c5dbe1913d59ed91808#postgres
   besitzen UUID:lokales-Datum; event_id bezeichnet die Definition.
   start/end sind Anzeige-Datumsgrenzen (end exklusiv), start_at/end_at
   UTC-Zeitpunkte oder null; all_day, zone, occurrence_date, revision.
-  Nur gemeinsame Daten. Maximal 50 projizierte Einträge je Gruppe mit
+  Die Auswahl hängt vom Zugang ab. Maximal 50 projizierte Einträge je Gruppe mit
   truncated-Flag; UI maximal 200. Der aktuelle Kalender begrenzt die
   Kandidaten auf 1000 Reihen und lehnt größere Abfragen explizit ab.
 - Die Upgrade-Probe bewahrt vorhandene Ganztagsdaten, Eigentümer,
   Sichtbarkeit und Revision. SQLite- und PostgreSQL-Tests, echte lokale
   HTTP-Restart/Restore-Probe und PostgreSQL-Backup/Restore grün.
-  Noch kein Browsernachweis für die neue Oberfläche oder native Widgets,
-  kein CalDAV und keine produktive Bereitstellung; ICS-Export siehe unten.
+  Browserprüfung in CI und persönliches Scriptable-Widget separat belegt. Native Clients bleiben eigenständig abzunehmen.
 
 
 ## Zuverlässige Erzeugung
@@ -152,4 +148,4 @@ ausgelassene und entfernte Vorkommen fehlen. Kein RRULE-Roundtrip,
 keine Synchronisations- oder Löschgarantie bei wiederholtem Import in
 Fremdprogrammen, kein vollständiges Backup. Keine stille Kürzung:
 zu große Abfragen werden abgewiesen. Maximal 5000 exportierte Vorkommen
-und bestehende Kandidatengrenze. ICS-Import und CalDAV bleiben offen.
+und bestehende Kandidatengrenze. ICS-Import und lesendes CalDAV haben eigene Prüfungen.

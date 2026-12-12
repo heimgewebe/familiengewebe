@@ -1,4 +1,4 @@
-# Privater Produktionsbetrieb (Kandidat)
+# Privater Produktionsbetrieb
 
 Der eigene Django-Fachkern läuft in einem getrennten Compose-Projekt mit
 PostgreSQL 17, Gunicorn über Unix-Socket und Caddy für statische Dateien und
@@ -24,7 +24,7 @@ Keine Datenbankports, kein Yuvomi, keine Änderung an Commonthing.
   in Task-Argumenten. Login-Drosselung und TLS-Zugang vor Freigabe abnehmen. Die App begrenzt
   Login-POSTs pro normalisiertem Namen auf 6 und insgesamt auf 30 je Minute.
   Ein einzelner Gunicorn-Worker teilt die Grenze über seine Threads; Neustart
-  setzt sie zurück. Keine zusätzliche Datenbank oder Netzwerkidentität.
+  setzt sie zurück. Die Anwendungsrolle bleibt auf die benötigten Datenzugriffe beschränkt.
 
 ## Separater privater Tailscale-Eingang (Debian-Host)
 
@@ -94,10 +94,11 @@ Die private Konfiguration liegt **außerhalb** des Checkouts (z. B.
 FAMILIENGEWEBE_HOST=<eigener privater TLS-Hostname>
 FAMILIENGEWEBE_PORT=<freier Loopback-Port>
 FAMILIENGEWEBE_SECRET_KEY=<lokal erzeugtes Django-Secret, mindestens 50 Zeichen>
-FAMILIENGEWEBE_DB_PASSWORD=<lokal erzeugtes starkes Datenbankpasswort>
+FAMILIENGEWEBE_DB_PASSWORD=<bisheriges starkes Eigentümerpasswort>
+FAMILIENGEWEBE_RUNTIME_PASSWORD=<eigenständiges lokal erzeugtes Zufallsgeheimnis mit mindestens 32 Zeichen>
 ```
 
-Die beiden vom Fachkern und PostgreSQL benötigten Geheimnisse nur auf dem
+Die Geheimnisse nur auf dem
 Zielhost erzeugen und nicht ausgeben. Nicht über `docker compose config`
 oder `docker inspect` in Logs/Chat projizieren. Bestehende Werte bei
 gewöhnlichen Updates unverändert lassen. Keine reale Testfamilie oder
@@ -108,6 +109,22 @@ docker compose -p familiengewebe --env-file /etc/familiengewebe/runtime.env buil
 docker compose -p familiengewebe --env-file /etc/familiengewebe/runtime.env up -d
 docker compose -p familiengewebe --env-file /etc/familiengewebe/runtime.env ps
 ```
+
+Der einmalige Compose-Schritt `release` verwendet das App-Image und den
+bestehenden Datenbankeigentümer. Er führt Migrationen aus und vergibt die
+Datenrechte für `familiengewebe_runtime`. Die Webanwendung erhält allein das
+separate Laufzeitpasswort. Vor dem ersten Update die neue Variable einmalig
+lokal ergänzen und mit der privaten Konfiguration sichern. Bestehende
+Rollen werden weder umbenannt noch automatisch mit einem neuen Passwort versehen.
+Bei getrennter Aktivierung nach dem Build zuerst `run --rm --no-deps release`
+im gleichen Compose-Projekt gegen die laufende Datenbank ausführen. Bei Fehler
+die laufende App behalten. Nach einer Wiederherstellung ohne ACL die Rechte
+auf der isolierten Zielkopie mit demselben Release-Schritt herstellen.
+
+Für einen Rückfall auf die vorherige App das kompatible Schema 0015 stehen
+lassen. Der alte Code ignoriert die Zusatzfreigabe. Ein Schema-Rückschritt
+wird bei vorhandenen Freigaben verweigert. Keine Entscheidungen zum Zweck
+eines Downgrades löschen. Vor erneuter Freigabe den vorgesehenen Umfang prüfen.
 
 Die Images und Basis-Image-Digests sind an die Revision gebunden;
 die Anwendung startet erst nach erfolgreichen Migrationen. Ein bestehender
@@ -138,8 +155,9 @@ Vor der produktiven Einbindung den bereits autorisierten Off-host-Zugriff
 und das vorhandene Restic-Repository im tatsächlichen Ausführungskontext
 prüfen. Keine neuen Repository-Passwörter, SSH-Schlüssel oder separaten
 Backup-Dienste einführen. Die bestehende SSH-Identität und der vorhandene
-Restic-Dienstkontext müssen zusammen nutzbar sein; dies ist noch nicht live
-abgenommen. Folgender Befehlsaufbau setzt einen bereits autorisierten
+Restic-Dienstkontext müssen zusammen nutzbar sein.
+Der verschlüsselte Off-host-Weg wurde mit isolierter Wiederherstellung geprüft.
+Für jede Revision das zugehörige Paar anhand der Kennungen bestätigen. Folgender Befehlsaufbau setzt einen bereits autorisierten
 SSH- und Restic-Kontext sowie den tatsächlich installierten Checkout voraus
 (den Beispielpfad /opt/familiengewebe vor Ausführung verifizieren):
 
@@ -154,9 +172,13 @@ Ein erfolgreicher Exitstatus, exakte Snapshot-ID, Host/Tag, Zeitpunkt und
 Release-Revision gehören zum Backup-Nachweis. Nicht lediglich einen alten
 Snapshot als neuen Erfolg interpretieren. Die private Laufzeitkonfiguration
 und Wiederaufbauinformationen ebenfalls über den vorhandenen verschlüsselten
-Recovery-Pfad sichern; der PostgreSQL-Dump enthält diese nicht. Vor
-Produktionsfreigabe die Aufbewahrung der separaten Host/Tag-Gruppe in die
-bestehende Retention einordnen; niemals fremde Snapshots pauschal löschen.
+Recovery-Pfad sichern; der PostgreSQL-Dump enthält diese nicht. Die
+Konfiguration umfasst auch die beiden geschützten Eingaben des Briefing-Diensts.
+Im isolierten Wiederanlauf beide Zeiträume ohne Versand rendern. Die Off-host-
+Gruppe bleibt als Archiv erhalten. Die lokale Aufbewahrung schließt sie aus.
+Kapazitätsmeldungen prüfen und Datenbank sowie Konfiguration immer über
+gemeinsame Revision und Aufrufkennung zuordnen. Einzelne Teilergebnisse
+gelten nicht als wiederherstellbares Paar.
 
 Den Dump **nicht** über die laufende Produktionsdatenbank restaurieren.
 Eine getrennte, leere PostgreSQL-Instanz mit kompatibler Major-Version

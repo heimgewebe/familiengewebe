@@ -72,7 +72,11 @@ function entryAppearance(item, now) {
     && a.warning_minutes >= 1 && a.warning_minutes <= 10080 && typeof a.expires === 'boolean';
   const near = important && valid && +now < at && at - +now <= a.warning_minutes * 60000;
   const overdue = important && valid && +now >= at && !a.expires;
-  return {color, important, near, overdue};
+  // Ask iPadOS to redraw on entry to the warning window, then at the
+  // deadline. The OS decides when to run. Skip elapsed edges on late wakes.
+  const nextChange = important && valid && at > +now
+    ? (near ? at : at - a.warning_minutes * 60000) : null;
+  return {color, important, near, overdue, nextChange};
 }
 function project(raw, now = new Date()) {
   if (!raw || raw.schema_version !== 1 || raw.display_zone !== 'Europe/Berlin') fail('Unbekannter Kalender-Datenvertrag');
@@ -505,13 +509,25 @@ function addLists(parent, data, p, metrics, family, home) {
   for (const spec of specs) addList(box, spec, p, compact, both || onlyShopping ? '' : stamp, home, metrics.listStyle);
   if (both || onlyShopping) txt(parent, `${onlyShopping ? 'Keine offenen Aufgaben · ' : ''}${stamp}`, metrics.listStyle ? 11 : 10, p.muted);
 }
+function nextRefresh(data, now = Date.now()) {
+  let next = now + 30 * 60000;
+  function consider(item) {
+    const change = item.appearance && item.appearance.nextChange;
+    if (Number.isFinite(change) && change > now) next = Math.min(next, change);
+  }
+  if (data) {
+    for (const day of data.days) day.events.forEach(consider);
+    data.tasks.forEach(consider); // Includes tasks outside the displayed days.
+  }
+  return new Date(next);
+}
 function makeWidget(c, data, message, family) {
   const w = new ListWidget();
   const p = palette();
   w.backgroundColor = p.bg;
   w.setPadding(8, 12, 8, 12);
   w.spacing = 4;
-  w.refreshAfterDate = new Date(Date.now() + 30 * 60000);
+  w.refreshAfterDate = nextRefresh(data);
   if (c) w.url = c.home;
   if (!data) {
     w.addSpacer(); txt(w, message || 'Bitte in Scriptable verbinden.', 13, p.muted, false, 4); w.addSpacer();
