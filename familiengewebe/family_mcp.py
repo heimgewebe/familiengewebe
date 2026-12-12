@@ -773,6 +773,7 @@ def make_server(client):
                 try:
                     return client.list_action(kind, action, item_id=item_id, q=q, scope=scope,
                                               status=status, fields=fields, visibility=visibility,
+                                              event_id=event_id, lead_days=lead_days,
                                               done=done, revision=revision, operation_id=operation_id)
                 except UncertainWrite as exc:
                     return exc.result

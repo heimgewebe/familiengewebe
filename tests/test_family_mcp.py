@@ -245,6 +245,25 @@ class AdapterTests(unittest.TestCase):
                 self.client.create_shopping("Test")
 
 
+    def test_registered_tools_forward_event_binding_and_role(self):
+        from unittest.mock import patch
+        from familiengewebe.family_mcp import make_server
+        tools = {}
+        registry = Mock()
+        registry.tool.side_effect = lambda **meta: lambda fn: tools.setdefault(fn.__name__, fn)
+        client = Mock(calendar_access=True, full_access=True)
+        with patch.dict("sys.modules", {"mcp.server.fastmcp": Mock(FastMCP=Mock(return_value=registry)),
+                                        "mcp.types": Mock()}):
+            make_server(client)
+        event = str(uuid4())
+        tools["liste_bearbeiten"](kind="task", action="prepare", event_id=event, lead_days=0,
+                                  title="Bring", visibility="private", revision=3)
+        args = client.list_action.call_args.kwargs
+        self.assertEqual((args["event_id"], args["lead_days"], args["fields"], args["revision"]),
+                         (event, 0, {"title":"Bring"}, 3))
+        tools["liste_lesen"](kind="task", responsibility="mine")
+        self.assertEqual(client.list_action.call_args.kwargs["responsibility"], "mine")
+
     def test_household_actions_require_current_target_and_verify_result(self):
         from familiengewebe.family_mcp import UncertainWrite
         client = FamilyClient(dict(CONFIG, scope="personal_full"), opener=self.opener)
