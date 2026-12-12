@@ -209,3 +209,9 @@ class CalendarDevice(models.Model):
     class Meta:
         constraints = [models.CheckConstraint(condition=Q(scope__in=["caldav", "widget", "personal_widget", "assistant", "personal_assist", "calendar_assist", "personal_full"]),
                                               name="device_valid_scope")]
+
+
+class WidgetPrivateEvents(models.Model):
+    """Explicit opt-in for one personal widget credential. Absent by default."""
+    device = models.OneToOneField(CalendarDevice, on_delete=models.CASCADE, primary_key=True,
+                                  related_name="private_events_grant")

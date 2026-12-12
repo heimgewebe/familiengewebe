@@ -1,10 +1,11 @@
 """Session-authenticated, CSRF-protected enrollment; credential displayed once."""
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.http import HttpResponse, Http404
 from django.shortcuts import render, redirect, get_object_or_404
 from django.views.decorators.http import require_http_methods
 from .calendar_devices import issue_device, revoke_device
-from .models import CalendarDevice
+from .models import CalendarDevice, WidgetPrivateEvents
 from .services import membership
 
 
@@ -32,12 +33,27 @@ def calendar_devices(request, household_id):
                 "calendar_assistant": calendar_assistant, "full_assistant": full_assistant, "is_widget": is_widget, "is_assistant": is_assistant, "personal_assistant": personal_assistant, "personal_widget": scope == CalendarDevice.Scope.PERSONAL_WIDGET,
                 "dav_url": request.build_absolute_uri("/api/v1/calendar-assistant/" if calendar_assistant else "/api/v1/personal-assistant/" if personal_assistant else "/api/v1/assistant/" if is_assistant else "/api/v1/widget/snapshot/" if is_widget else "/dav/" + login + "/shared/"),
             })
-        if action == "revoke":
+        if action in ("revoke", "widget_private_events"):
             from uuid import UUID
             try:
                 device_id = UUID(request.POST.get("device_id", ""))
             except ValueError:
                 raise Http404 from None
+            if action == "widget_private_events":
+                if (request.POST.getlist("enabled") not in (["0"], ["1"])
+                        or len(request.POST.getlist("device_id")) != 1):
+                    return HttpResponse("Ungültige Geräteauswahl", status=400)
+                with transaction.atomic():
+                    device = get_object_or_404(
+                        CalendarDevice.objects.select_for_update(), pk=device_id,
+                        scope=CalendarDevice.Scope.PERSONAL_WIDGET, revoked_at__isnull=True,
+                        member=member, member__active=True, member__user__is_active=True,
+                    )
+                    if request.POST["enabled"] == "1":
+                        WidgetPrivateEvents.objects.get_or_create(device=device)
+                    else:
+                        WidgetPrivateEvents.objects.filter(device=device).delete()
+                return redirect("calendar_devices", household_id=household_id)
             row = get_object_or_404(CalendarDevice, pk=device_id, member=member)
             try:
                 revoke_device(request.user, "device-" + row.pk.hex)
@@ -47,5 +63,5 @@ def calendar_devices(request, household_id):
         return HttpResponse("Ungültige Aktion", status=400)
     return render(request, "planner/devices.html", {
         "household": member.household,
-        "devices": CalendarDevice.objects.filter(member=member).order_by("-created_at"),
+        "devices": CalendarDevice.objects.filter(member=member).select_related("private_events_grant").order_by("-created_at"),
     })

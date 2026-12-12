@@ -1,4 +1,4 @@
-"""Widget credentials read shared data, or additionally their owner’s private tasks."""
+"""Personal widgets add own private tasks and, by device opt-in, own events."""
 import base64
 import binascii
 
@@ -8,8 +8,8 @@ from django.db import transaction
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_http_methods
 
-from .calendar_devices import authenticate_device
-from .models import CalendarDevice, Owned
+from .calendar_devices import _id, authenticate_device
+from .models import CalendarDevice, Owned, WidgetPrivateEvents
 from .views import shared_snapshot
 from .offline_sync import _parse, _uuid, _create, _update, InvalidOperation
 from .services import OperationConflict, validated_presentation_changes, PRESENTATION_FIELDS
@@ -63,7 +63,12 @@ def widget_snapshot(request):
             or any(len(v) != 1 for _, v in request.GET.lists())
             or request.GET.get("appearance", "1") != "1"):
         return JsonResponse({"error": "invalid_query"}, status=400)
-    return shared_snapshot(request, member, own_private_tasks=own_private_tasks)
+    own_private_events = own_private_tasks and WidgetPrivateEvents.objects.filter(
+        device_id=_id(login), device__member=member, device__scope=CalendarDevice.Scope.PERSONAL_WIDGET,
+        device__revoked_at__isnull=True, device__member__active=True, device__member__user__is_active=True,
+    ).exists()
+    return shared_snapshot(request, member, own_private_tasks=own_private_tasks,
+                           own_private_events=own_private_events)
 
 
 @csrf_exempt

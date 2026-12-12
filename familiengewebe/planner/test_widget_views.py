@@ -1,7 +1,7 @@
 from base64 import b64encode
 import uuid
 from unittest.mock import patch
-from datetime import date
+from datetime import date, datetime, timezone
 from io import StringIO
 
 from django.contrib.auth import get_user_model
@@ -69,6 +69,40 @@ class WidgetAccessTests(TestCase):
         self.assertEqual(len(group["items"]), 50)
         self.assertTrue(group["truncated"])
         self.assertNotIn("Private hidden", {row["title"] for row in group["items"]})
+
+    def test_private_events_require_owner_opt_in_for_one_personal_credential(self):
+        day = date(2027, 1, 2)
+        instant = datetime(2027, 1, 2, 6, 30, tzinfo=timezone.utc)
+        for owner, title in [(self.ma, "Mine"), (self.mb, "Theirs"), (self.other, "Elsewhere")]:
+            Event.objects.create(owner=owner, visibility="private", title=title, start=day, end=day,
+                                 start_at=instant, end_at=instant.replace(hour=19), zone="Europe/Berlin")
+        ShoppingItem.objects.create(owner=self.ma, visibility="private", title="Not for widgets")
+        tablet = issue_device(self.a, self.ma.pk, "Tablet", scope="personal_widget")
+        phone = issue_device(self.a, self.ma.pk, "Phone", scope="personal_widget")
+        path = reverse("calendar_devices", args=[self.h.pk])
+        data = {"action": "widget_private_events", "device_id": tablet[0][7:], "enabled": "1"}
+        self.assertEqual(self.get(*tablet, enabled="1").status_code, 400)
+        self.client.force_login(self.b)
+        self.assertEqual(self.client.post(path, data, secure=True).status_code, 404)
+        self.client.force_login(self.a)
+        self.assertEqual(self.client.post(path, {**data, "device_id": self.login[7:]}, secure=True).status_code, 404)
+        self.assertEqual(self.client.post(path, {**data, "enabled": "yes"}, secure=True).status_code, 400)
+        self.assertEqual(self.get(*tablet).json()["events"]["items"], [])
+        self.assertEqual(self.client.post(path, data, secure=True).status_code, 302)
+        self.assertContains(self.client.get(path, secure=True), "Eigene private Termine ausblenden", count=1)
+        result = self.get(*tablet, days="31", appearance="1")
+        self.assertEqual(result["Cache-Control"], "no-store")
+        event, = result.json()["events"]["items"]
+        self.assertEqual((event["title"], event["visibility"]), ("Mine", "private"))
+        self.assertEqual(datetime.fromisoformat(event["start_at"].replace("Z", "+00:00")), instant)
+        self.assertEqual(result.json()["shopping"]["items"], [])
+        self.assertEqual(self.get(*phone).json()["events"]["items"], [])
+        self.assertEqual(self.get().json()["events"]["items"], [])
+        self.assertEqual(self.client.post(path, {**data, "enabled": "0"}, secure=True).status_code, 302)
+        self.assertEqual(self.get(*tablet).json()["events"]["items"], [])
+        revoke_device(self.a, tablet[0])
+        self.assertEqual(self.client.post(path, data, secure=True).status_code, 404)
+        self.assertEqual(self.get(*tablet).status_code, 401)
 
     def test_personal_widget_reads_only_own_open_private_tasks(self):
         for owner, visibility, title in [
