@@ -27,6 +27,25 @@ class DailyPlanTests(TestCase):
         self.url = reverse("prepare_event", args=[self.home, self.event.pk])
         self.fields = dict(revision=1, operation_id=str(uuid4()), title="Prepare", lead_days=2)
 
+    def test_shared_task_filters_before_limit_and_navigation(self):
+        Task.objects.bulk_create([Task(owner=self.author, title=f"Visit {i}", visibility="private")
+                                  for i in range(201)])
+        task = Task.objects.create(owner=self.other, title="Visit tomorrow")
+        Task.objects.create(owner=self.author, title="Visit later", assignee=self.other)
+        url = reverse("dashboard", args=[self.home]) + "?section=tasks&q=Visit&responsibility="
+        page = self.client.get(url + "unassigned")
+        self.assertEqual(page.context["open_tasks"], [task])
+        self.assertContains(page, 'aria-label="Zuständigkeit"')
+        self.assertNotContains(page, "Visit 0")
+        claim = reverse("responsibility", args=[self.home, task.pk]) + "?" + page.context["nav_query"]
+        response = self.client.post(claim, {"action":"claim", "revision":1}, follow=True)
+        self.assertEqual(response.context["list_query"], "Visit")
+        self.assertEqual(response.context["task_role"], "unassigned")
+        self.assertEqual(response.context["open_tasks"], [])
+        self.assertContains(response, "Keine offenen Treffer.")
+        self.assertEqual(self.client.get(url + "mine").context["open_tasks"], [task])
+        self.assertEqual(self.client.get(url + "other").status_code, 400)
+
     def test_self_claim_only_and_revision(self):
         task = Task.objects.create(owner=self.author, title="Claim", due=self.day)
         url = reverse("responsibility", args=[self.home, task.pk])

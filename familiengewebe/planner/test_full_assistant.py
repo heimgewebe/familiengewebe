@@ -8,6 +8,72 @@ from .test_personal_assistant import PersonalAssistantTests
 
 
 class FullCalendarTests(PersonalAssistantTests):
+    def test_claim_release_cas_replay_and_projection(self):
+        from .models import Task
+        path = reverse("calendar_assistant")
+        full = issue_device(self.a, self.ma.pk, "A", scope="personal_full")
+        other = issue_device(self.b, self.mb.pk, "B", scope="personal_full")
+        narrow = issue_device(self.a, self.ma.pk, "Cal", scope="calendar_assist")
+        task = Task.objects.create(owner=self.mb, visibility="shared", title="Shared")
+        take = dict(action="claim", kind="task", item_id=str(task.pk), revision=1, operation_id=str(uuid4()))
+        for owner, visibility in ((self.mb, "private"), (self.other, "shared"), (self.ma, "private")):
+            row = Task.objects.create(owner=owner, visibility=visibility, title="Denied")
+            self.assertEqual(self.post(dict(take, item_id=str(row.pk)), path, full).status_code, 404)
+        for invalid in (dict(take, revision=True), dict(take, assignee=str(self.mb.pk)),
+                        dict(take, kind="shopping"), {k:v for k,v in take.items() if k != "revision"}):
+            self.assertEqual(self.post(invalid, path, full).status_code, 400)
+        self.assertNotEqual(self.post(take, path, narrow).status_code, 200)
+        def find(role, auth=full):
+            return self.client.get(path, {"kind":"task", "responsibility":role},
+                                   secure=True, HTTP_AUTHORIZATION=self.auth(auth)).json()["items"]
+        self.assertEqual([r["id"] for r in find("unassigned")], [str(task.pk)])
+        item = self.post(take, path, full).json()["item"]
+        self.assertFalse(item["owned"])
+        self.assertEqual(item["responsibility"], "mine")
+        self.assertNotIn("assignee", item)
+        self.assertEqual(find("mine"), [item])
+        self.assertEqual(find("mine", other), [])
+        self.assertEqual(find("unassigned"), [])
+        self.assertEqual(self.post(take, path, other).status_code, 409)
+        self.assertEqual(self.post(dict(take, revision=2), path, other).status_code, 409)
+        self.assertTrue(self.post(take, path, full).json()["replayed"])
+        release = dict(take, action="release", revision=2)
+        self.assertEqual(self.post(release, path, full).status_code, 409)
+        release["operation_id"] = str(uuid4())
+        self.assertEqual(self.post(release, path, full).json()["item"]["responsibility"], "unassigned")
+        self.assertEqual(self.post(take, path, full).json()["item"]["revision"], 3)
+        task.refresh_from_db()
+        self.assertIsNone(task.assignee_id)
+
+    def test_prepare_validates_source_and_preserves_link_on_style_edit(self):
+        from .models import Task
+        path = reverse("calendar_assistant")
+        full = issue_device(self.a, self.ma.pk, "A", scope="personal_full")
+        other = issue_device(self.b, self.mb.pk, "B", scope="personal_full")
+        event = Event.objects.create(owner=self.ma, visibility="private", title="Visit",
+                                     start=date(2027, 1, 2), end=date(2027, 1, 3))
+        create = dict(action="prepare", kind="task", event_id=str(event.pk), revision=1,
+                      fields={"title":"Bring", "lead_days":3}, visibility="private", operation_id=str(uuid4()))
+        for days in (-1, 366, True, "2"):
+            self.assertEqual(self.post(dict(create, fields={"title":"X", "lead_days":days}), path, full).status_code, 400)
+        self.assertEqual(self.post(create, path, other).status_code, 404)
+        self.assertEqual(self.post(dict(create, visibility="shared"), path, full).status_code, 409)
+        self.assertEqual(self.post(dict(create, revision=2), path, full).status_code, 409)
+        self.assertFalse(Task.objects.exists())
+        item = self.post(create, path, full).json()["item"]
+        self.assertTrue(item["preparation"])
+        self.assertEqual(item["due"], "2026-12-30")
+        self.assertEqual(self.post(create, path, full).json()["item"], item)
+        self.assertEqual(Task.objects.count(), 1)
+        edit = dict(kind="task", action="update", item_id=item["id"], revision=1,
+                    fields={"important":True}, operation_id=str(uuid4()))
+        self.assertTrue(self.post(edit, path, full).json()["item"]["preparation"])
+        self.assertEqual(Task.objects.get().preparation_for_id, event.pk)
+        self.assertEqual(self.get(path, full, plan="day", days="1", scope="shared").json()["tasks"]["items"], [])
+        event.removed = True
+        event.save()
+        self.assertEqual(self.post(dict(create, operation_id=str(uuid4())), path, full).status_code, 404)
+
     def test_day_plan_reuses_visibility_and_merges_timed_intervals(self):
         from .models import Task, ShoppingItem
         path = reverse("calendar_assistant")
@@ -44,6 +110,8 @@ class FullCalendarTests(PersonalAssistantTests):
         self.assertEqual(plan["unoccupied_timed_intervals"], [
             {"start_at":"2027-01-01T23:00:00Z", "end_at":"2027-01-02T08:00:00Z"},
             {"start_at":"2027-01-02T11:00:00Z", "end_at":"2027-01-02T23:00:00Z"}])
+        self.assertEqual(plan["overlapping_timed_intervals"], [
+            {"start_at":"2027-01-02T09:30:00Z", "end_at":"2027-01-02T10:00:00Z"}])
         shared = self.get(path, full, plan="day", days="1", scope="shared").json()
         for key in ("tasks", "shopping", "events"):
             self.assertNotIn("Own private", {row["title"] for row in shared[key]["items"]})
@@ -65,6 +133,7 @@ class FullCalendarTests(PersonalAssistantTests):
         plan = self.get(path, full, plan="day", days="1").json()
         self.assertTrue(plan["events"]["truncated"])
         self.assertIsNone(plan["unoccupied_timed_intervals"])
+        self.assertIsNone(plan["overlapping_timed_intervals"])
         self.assertTrue(plan["tasks"]["truncated"])
         self.assertEqual(plan["tasks"]["items"][0]["id"], str(due.pk))
         self.assertEqual(plan["tasks"]["items"][0]["due_state"], "on_day")
