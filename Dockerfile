@@ -15,7 +15,7 @@ RUN chmod -R a+rX /app/familiengewebe \
     python manage.py collectstatic --noinput \
  && chmod -R a+rX /app/staticfiles
 USER 10001:10001
-CMD ["sh", "-ec", "python manage.py migrate --noinput && exec gunicorn -c /app/gunicorn.conf.py familiengewebe.planner.wsgi:application"]
+CMD ["sh", "-ec", "python manage.py migrate --check --noinput && exec gunicorn -c /app/gunicorn.conf.py familiengewebe.planner.wsgi:application"]
 
 FROM caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS proxy
 COPY --from=app /app/staticfiles /srv/static

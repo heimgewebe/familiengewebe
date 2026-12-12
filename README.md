@@ -6,11 +6,14 @@ nicht die Anwendung oder ihre Daten. Kein obligatorischer Yuvomi-Dienst.
 
 ## Aktueller eigener Fachkern
 
-Entwicklungsschnitt mit Django 5.2 LTS: Haushalte und Mitglieder, gemeinsame
+Privat betriebener Fachkern mit Django 5.2 LTS: Haushalte und Mitglieder, gemeinsame
 und private Ganztags-, Uhrzeit- und Serientermine, Aufgaben, Einkaufsartikel, revisionsgebundenes
 Abhaken, responsive Tages-, Wochen- und Monatsübersicht und gemeinsamer Widget-Snapshot (JSON) sowie authentifizierter ICS-Zeitraumexport.
-[Private Produktionskonfiguration (Kandidat)](docs/production.md); noch kein produktiver Betrieb, keine abgenommenen nativen Widgets,
-NABU-Laufzeitintegration. [Lesender CalDAV-Gerätezugang](docs/caldav.md) ist als integrierter Kandidat vorbereitet; native Client-Abnahme steht aus. [Native Widgets](docs/native-widgets.md): gemeinsamer Gerätezugang, Android-Glance- und iPad-WidgetKit-Kandidaten; Geräteabnahme offen. [Installierbare PWA und gemeinsamer Offline-Lesemodus](docs/offline-pwa.md).
+[Privater Betrieb und Wiederherstellung](docs/production.md) · [PWA mit begrenzter Offline-Synchronisation](docs/offline-pwa.md) · [Lesender CalDAV-Zugang](docs/caldav.md) · [Native Widgets](docs/native-widgets.md)
+
+Die Anwendung unterstützt wiederkehrende Aufgaben und einen Tagesplan aus den sichtbaren Daten. Persönliche Standardfarben sind frei wählbar. Themen liefern wiederverwendbare Farbwerte. Eine Einzelfarbe hat Vorrang. Beim persönlichen Scriptable-Widget kann der Eigentümer seine privaten Termine pro Zugang ausdrücklich freigeben. Gemeinsame Zugänge erhalten sie nie. Sichtbare Titel auf dem Startbildschirm sind auch für Umstehende lesbar.
+
+Eine Aktualisierung zum Warnbeginn ist ein Wunsch an iPadOS. Bei einem verspäteten Aufruf kann ein kurzes Fenster entfallen. Die mobile Offline-Nutzung, Sprachintegration und signierten nativen Clients haben jeweils eigene Abnahmekriterien. Der Betrieb eines Scriptable-Widgets deckt diese Wege nicht ab.
 
 ### Lokal mit synthetischen Daten
 

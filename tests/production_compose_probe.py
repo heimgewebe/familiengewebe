@@ -70,6 +70,7 @@ def main():
         envfile.write_text(
             f"FAMILIENGEWEBE_HOST={HOST}\nFAMILIENGEWEBE_PORT={port}\n"
             f"FAMILIENGEWEBE_SECRET_KEY={secrets.token_urlsafe(64)}\n"
+            f"FAMILIENGEWEBE_RUNTIME_PASSWORD={secrets.token_urlsafe(32)}\n"
             f"FAMILIENGEWEBE_DB_PASSWORD={secrets.token_urlsafe(32)}\n"
         )
         envfile.chmod(0o600)
@@ -141,6 +142,14 @@ def main():
 
         try:
             compose("up", "--build", "-d")
+            compose("exec", "-T", "app", "python", "-c",
+                    "import psycopg,os; db=psycopg.connect();"
+                    "assert 'FAMILIENGEWEBE_RUNTIME_PASSWORD' not in os.environ;"
+                    "assert db.execute(\"SELECT current_user,rolsuper,rolcreatedb,rolcreaterole,"
+                    "has_schema_privilege('public','CREATE'),"
+                    "has_table_privilege('django_migrations','INSERT') "
+                    "FROM pg_roles WHERE rolname=current_user\").fetchone()=="
+                    "('familiengewebe_runtime',False,False,False,False,False)")
             wait_ready()
             assert request("/login/", host="other.invalid")[0] == 421
             assert request("/static/planner/planner.css")[0] == 200
@@ -268,6 +277,8 @@ def main():
                 compose("exec", "-T", "db", "pg_restore", "-U", "familiengewebe",
                         "--exit-on-error", "--no-owner", "--no-acl",
                         "-d", "recovery_probe", stdin=stream)
+            # --no-acl restores need the same data grants as a fresh deployment.
+            compose("run", "--rm", "--no-deps", "-e", "PGDATABASE=recovery_probe", "release")
             # Verify the older snapshot really contains the formerly valid device.
             compose("exec", "-T", "-e", "PGDATABASE=recovery_probe", "app",
                     "python", "manage.py", "shell", "-c",

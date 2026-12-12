@@ -19,7 +19,30 @@ services:
     mem_limit: 384m
     cpus: 0.5
 
+  release:
+    # Same image as app, but only this one-shot job gets the owner login.
+    image: ${COMPOSE_PROJECT_NAME}-app
+    pull_policy: never
+    command: ["python", "-m", "familiengewebe.release"]
+    environment:
+      FAMILIENGEWEBE_HOSTS: ${FAMILIENGEWEBE_HOST:?dedicated private TLS hostname required}
+      FAMILIENGEWEBE_STATIC_ROOT: /app/staticfiles
+      PGHOST: db
+      PGDATABASE: familiengewebe
+      PGUSER: familiengewebe
+      PGPASSWORD: ${FAMILIENGEWEBE_DB_PASSWORD:?private database password required}
+      FAMILIENGEWEBE_RUNTIME_PASSWORD: ${FAMILIENGEWEBE_RUNTIME_PASSWORD:?separate app password required}
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [data]
+    read_only: true
+    tmpfs:
+      - /tmp:mode=1777,size=64m
+    restart: "no"
+
   app:
+    image: ${COMPOSE_PROJECT_NAME}-app
     build:
       context: .
       target: app
@@ -30,11 +53,13 @@ services:
       FAMILIENGEWEBE_STATIC_ROOT: /app/staticfiles
       PGHOST: db
       PGDATABASE: familiengewebe
-      PGUSER: familiengewebe
-      PGPASSWORD: ${FAMILIENGEWEBE_DB_PASSWORD:?private database password required}
+      PGUSER: familiengewebe_runtime
+      PGPASSWORD: ${FAMILIENGEWEBE_RUNTIME_PASSWORD:?separate app password required}
     depends_on:
       db:
         condition: service_healthy
+      release:
+        condition: service_completed_successfully
     volumes:
       - socket:/run/familiengewebe
     networks: [data]
