@@ -39,3 +39,25 @@ class BriefingDeliveryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     delivery.publish(topic, self.message, opener=self.opener)
         self.opener.open.assert_not_called()
+
+    def test_change_delivery_acks_only_accepted_generations(self):
+        from unittest.mock import patch
+        from uuid import uuid4
+        generation = str(uuid4())
+        message = {"generations": [generation], "sequence_id": "fg-" + "a" * 32,
+                   "title": "Familiengewebe", "body": "Es gibt neue Änderungen. Familiengewebe öffnen.",
+                   "click": "https://family.example.invalid/"}
+        config = {"1": "a" * 32}
+        with patch.object(delivery, "change_command", side_effect=[message, {"acknowledged": True}]) as command, \
+                patch.object(delivery, "publish", return_value=200) as publish:
+            self.assertEqual(delivery.deliver_changes(config), (1, 0))
+            publish.assert_called_once_with("a" * 32, message)
+            self.assertEqual(command.call_args.args, ("1", "--ack", generation))
+        with patch.object(delivery, "change_command", return_value=message) as command, \
+                patch.object(delivery, "publish", side_effect=TimeoutError):
+            self.assertEqual(delivery.deliver_changes(config), (0, 1))
+            command.assert_called_once_with("1")
+        with self.assertRaises(ValueError):
+            delivery.deliver_changes({"1": "a" * 32, "2": "a" * 32})
+        delivery.publish("a" * 32, message, opener=self.opener)
+        self.assertEqual(self.opener.open.call_args.args[0].get_header("X-sequence-id"), message["sequence_id"])

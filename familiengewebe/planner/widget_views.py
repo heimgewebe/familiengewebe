@@ -343,8 +343,8 @@ def _list_definition(row, member, *, appearance=False):
     from .models import Task
     value = {"id": str(row.pk), "title": row.title, "visibility": row.visibility,
              "owned": row.owner_id == member.pk, "revision": row.revision, "done": row.done}
+    value.update(task_context(row, member))
     if isinstance(row, Task):
-        value.update(task_context(row, member))
         value["due"] = row.due
         value["frequency"] = row.frequency
         value["completed_at"] = row.completed_at
@@ -376,8 +376,6 @@ def _list_read(request, member, projection):
         raise InvalidOperation
     if "responsibility" in request.GET:
         role = request.GET["responsibility"]
-        if kind != "task":
-            raise InvalidOperation
         rows = by_responsibility(rows, member, role)
     state = request.GET.get("status", "all")
     if state not in ("all", "open", "done"):
@@ -431,9 +429,8 @@ def _list_write(member, raw, operation, *, appearance=False):
             raise OperationConflict
         return JsonResponse({"schema_version": 1, "kind": kind, "operation_id": str(operation),
                              "item": _list_definition(row, member, appearance=appearance)})
-    expected = {"update": {"fields"}, "remove": set(), "completion": {"done"}}
-    if kind == "task":
-        expected.update(claim={"revision"}, release={"revision"})
+    expected = {"update": {"fields"}, "remove": set(), "completion": {"done"},
+                "claim": {"revision"}, "release": {"revision"}}
     if not isinstance(action, str) or action not in expected:
         raise InvalidOperation
     required = base | {"item_id"} | expected[action]
@@ -496,7 +493,7 @@ def _list_write(member, raw, operation, *, appearance=False):
     elif action == "completion":
         success = completion(member, model, item_id, revision, raw["done"])
     elif action in ("claim", "release"):
-        success = set_responsibility(member, item_id, revision, action == "claim")
+        success = set_responsibility(member, item_id, revision, action == "claim", model=model)
     else:
         success = remove_item(member, model, item_id, revision)
     if not success:

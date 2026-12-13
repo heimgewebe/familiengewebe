@@ -1,6 +1,14 @@
 <section class="panel settings-panel">
 <h2>Haushalt und Konto</h2><p>{{ household.name }}</p><p><a href="{% url 'appearance_settings' household.id %}">Farben und Aufmerksamkeit</a></p><p><a href="{% url 'home' %}?choose=1">Haushalt wechseln</a></p><form method="post" action="{% url 'logout' %}" data-offline-logout>{% csrf_token %}<button class="quiet" type="submit">Abmelden</button></form>
 </section>
+<section class="panel settings-panel"><h2>Änderungsbenachrichtigungen</h2>
+<p>Über Änderungen anderer Familienmitglieder informieren. Private Inhalte und eigene Aktionen werden nicht verschickt. Push setzt ein separat eingerichtetes persönliches Gerät voraus.</p>
+<form method="post" action="{% url 'notification_preferences' household.id %}">{% csrf_token %}
+<label><input type="checkbox" name="notify_events" value="yes" {% if notification_member.notify_events %}checked{% endif %}> Termine</label>
+<label><input type="checkbox" name="notify_tasks" value="yes" {% if notification_member.notify_tasks %}checked{% endif %}> Aufgaben</label>
+<label><input type="checkbox" name="notify_shopping" value="yes" {% if notification_member.notify_shopping %}checked{% endif %}> Einkauf</label>
+<button type="submit">Speichern</button></form>
+</section>
 <section class="panel settings-panel"><h2>Kalender &amp; Geräte</h2>
 <p><a href="{% url 'calendar_devices' household.id %}">Kalender- und Widget-Geräte verwalten</a></p>
 <p><a href="{% url 'calendar_import' household.id %}">ICS-Datei importieren</a></p>

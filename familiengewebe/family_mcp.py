@@ -513,8 +513,8 @@ class FamilyClient:
             raise FamilyError("Ungültiger Listenstatus.")
         query = {"kind": kind, "scope": scope, "status": status}
         if responsibility is not None:
-            if kind != "task" or responsibility not in ("mine", "unassigned"):
-                raise FamilyError("Zuständigkeit nur bei gemeinsamen Aufgaben filtern.")
+            if responsibility not in ("mine", "unassigned"):
+                raise FamilyError("Ungültiger Zuständigkeitsfilter.")
             query["responsibility"] = responsibility
         if q is not None:
             query["q"] = q
@@ -570,8 +570,8 @@ class FamilyClient:
         if action not in ("get", "create", "update", "remove", "completion", "claim", "release"):
             raise FamilyError("Ungültige Listenoperation.")
         if action in ("claim", "release"):
-            if kind != "task" or status == "done" or (item_id is not None and revision is None):
-                raise FamilyError("Offene gemeinsame Aufgabe mit aktueller Revision oder eindeutiger Suche erforderlich.")
+            if status == "done" or (item_id is not None and revision is None):
+                raise FamilyError("Offener gemeinsamer Eintrag mit aktueller Revision oder eindeutiger Suche erforderlich.")
             scope, status = "shared", "open"
         if action == "create":
             if (item_id is not None or q is not None or revision is not None or done is not None
@@ -757,7 +757,7 @@ def make_server(client):
                 im Monat, after7: sieben Tage nach Erledigung.
                 Bei Titelsuche für Erledigung bevorzugt status=open. update: Teiländerung,
                 leere due/quantity löschen die Angabe. completion: done true/false.
-                claim/release: offene gemeinsame Aufgabe selbst übernehmen oder freigeben,
+                claim/release: offene gemeinsame Aufgabe oder Einkaufsartikel selbst übernehmen oder freigeben,
                 mit item_id und revision oder eindeutigem q. Eigentümer darf freigeben.
                 prepare: für eigenen Einzeltermin event_id, dessen revision und visibility,
                 title der Aufgabe und lead_days (0–365) angeben. Keine weiteren Felder.

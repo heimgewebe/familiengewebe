@@ -4,13 +4,13 @@
   <label class="shop-toggle"><input type="checkbox" id="in-store"> Im Laden · große Häkchen</label>
 {% endif %}
 {% include "planner/create_entry.html" %}
-{% if dedicated and kind == "task" %}
+{% if dedicated %}
 <nav class="segmented" aria-label="Zuständigkeit">
   <a href="?{{ filter_url }}" {% if not task_role %}aria-current="page"{% endif %}>Alle</a>
   <a href="?{{ filter_url }}&amp;responsibility=mine" {% if task_role == "mine" %}aria-current="page"{% endif %}>Übernommen</a>
   <a href="?{{ filter_url }}&amp;responsibility=unassigned" {% if task_role == "unassigned" %}aria-current="page"{% endif %}>Unbesetzt</a>
 </nav>
-{% if task_role %}<p>{% if task_role == "mine" %}Gemeinsame Aufgaben, die du übernommen hast.{% else %}Gemeinsame Aufgaben ohne Zuständigkeit.{% endif %}</p>{% endif %}
+{% if task_role %}<p>{% if task_role == "mine" %}Gemeinsame Einträge, die du übernommen hast.{% else %}Gemeinsame Einträge ohne Zuständigkeit.{% endif %}</p>{% endif %}
 {% endif %}
 {% if dedicated %}<form method="get" class="list-search" role="search">
 {% if task_role %}<input type="hidden" name="responsibility" value="{{ task_role }}">{% endif %}

@@ -17,12 +17,15 @@ class EntryForm(forms.ModelForm):
     warning_minutes = forms.IntegerField(required=False, min_value=1, max_value=MAX_WARNING_MINUTES,
         label="Vorwarnzeit in Minuten", help_text="Leer lassen für die passende Standard-Vorwarnzeit.")
 
-    def __init__(self, *args, appearance_member=None, **kwargs):
+    def __init__(self, *args, appearance_member=None, edit_appearance=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.appearance_member_id = getattr(appearance_member, "pk", None)
         self.theme_choices = {}
         if self.instance._state.adding:
             self.fields["operation_id"].required = True
+        else:
+            self.fields.pop("operation_id", None)
+        if self.instance._state.adding or edit_appearance:
             if appearance_member is not None:
                 self.theme_choices = {name: color for name, color in appearance_member.theme_colors.items()
                                       if valid_color(color)}
@@ -34,9 +37,8 @@ class EntryForm(forms.ModelForm):
                 # An undated shopping article can be important but has no deadline.
                 self.fields.pop("warning_minutes", None)
         else:
-            # Existing revision-bound editing and occurrence editing retain
-            # their exact contracts; the same owner's appearance editor handles style.
-            for field in ("operation_id", "color", "important", "warning_minutes"):
+            # API, occurrence and older web clients keep their partial-edit contract.
+            for field in ("color", "important", "warning_minutes"):
                 self.fields.pop(field, None)
 
     def clean(self):

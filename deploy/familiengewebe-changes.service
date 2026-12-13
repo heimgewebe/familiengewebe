@@ -1,0 +1,13 @@
+[Unit]
+Description=Familiengewebe coalesced change notifications
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+ConditionPathExists=/etc/familiengewebe/changes-recipients.json
+
+[Service]
+Type=oneshot
+UMask=0077
+LoadCredential=recipients:/etc/familiengewebe/changes-recipients.json
+ExecStart=/usr/bin/python3 /opt/familiengewebe/deploy/family-briefing.py changes
+TimeoutStartSec=180
