@@ -57,10 +57,16 @@ class FakeClient:
         self.events = copy.deepcopy(events or {})
         self.calls = []
         self.reads = 0
+        self.private_acl = True
+        self.keep_tombstones = False
 
     def verify_calendar(self, identity, conf):
         if identity != CALENDAR or conf.connection != CONNECTION:
             raise g.Invalid("binding")
+
+    def verify_private_acl(self, identity):
+        if identity != CALENDAR or not self.private_acl:
+            raise g.Invalid("calendar_acl_not_owner_only")
 
     def snapshot(self, identity):
         self.reads += 1
@@ -75,7 +81,10 @@ class FakeClient:
             if self.events[identity]["etag"] != etag:
                 raise g.HttpFailure(412)
         if action == "delete":
-            del self.events[identity]
+            if self.keep_tombstones:
+                self.events[identity] = {"id": identity, "status": "cancelled"}
+            else:
+                del self.events[identity]
             return None
         self.events[identity] = {**copy.deepcopy(payload), "id": identity,
                                  "status": "confirmed", "etag": '"v%d"' % len(self.calls)}
@@ -150,10 +159,13 @@ class SyncTests(unittest.TestCase):
         self.desired = g.parse_snapshot(snapshot(occurrence()), self.config, DAY)
         self.identity = next(iter(self.desired))
         self.client = FakeClient()
+        self.state = {"epochs": {}, "pending_delete": None}
+        self.saved = []
 
     def sync(self, desired=None, apply=True):
         return g.synchronize(self.client, CALENDAR, self.config,
-                             self.desired if desired is None else desired, apply=apply)
+                             self.desired if desired is None else desired, state=self.state,
+                             persist=lambda value: self.saved.append(copy.deepcopy(value)), apply=apply)
 
     def test_plan_no_effect_idempotent_insert_patch_delete(self):
         preview = self.sync(apply=False)
@@ -170,6 +182,78 @@ class SyncTests(unittest.TestCase):
         self.sync({})
         self.assertEqual(self.client.calls[-1], ("delete", self.identity, '"v2"'))
         self.assertEqual(self.client.events, {})
+
+    def test_own_withdrawal_then_reshare_with_only_google_id_tombstone(self):
+        self.client.keep_tombstones = True
+        self.sync()
+        self.sync({})
+        self.assertEqual(self.state["epochs"], {self.identity: 1})
+        self.assertEqual(self.client.events[self.identity], {"id": self.identity, "status": "cancelled"})
+        self.assertFalse(any(self.sync()["remaining"].values()))
+        new_id = g.remote_identity(self.identity, 1)
+        self.assertEqual(self.client.calls[-1][:2], ("insert", new_id))
+        self.assertNotEqual(new_id, self.identity)
+        self.assertEqual(self.client.events[new_id]["extendedProperties"]["private"]["fgLogical"], self.identity)
+        self.sync()
+        self.assertEqual(len(self.client.calls), 3)
+        changed = copy.deepcopy(self.desired)
+        changed[self.identity]["summary"] = "Updated after re-share"
+        self.sync(changed)
+        self.assertEqual(self.client.calls[-1][:2], ("patch", new_id))
+        self.sync({})
+        self.assertEqual(self.state["epochs"][self.identity], 2)
+        self.sync()
+        self.assertEqual(self.client.calls[-1][:2], ("insert", g.remote_identity(self.identity, 2)))
+
+    def test_lost_delete_response_recovered_before_reshare(self):
+        self.client.keep_tombstones = True
+        self.sync()
+        original = self.client.apply
+        def uncertain(*args):
+            original(*args)
+            raise g.Invalid("transport_unknown")
+        self.client.apply = uncertain
+        with self.assertRaises(g.Invalid):
+            self.sync({})
+        self.assertEqual(self.state["pending_delete"]["identity"], self.identity)
+        self.assertEqual(self.saved[-1]["pending_delete"]["identity"], self.identity)
+        self.client.apply = original
+        # A new source snapshot now contains the explicitly re-shared event.
+        self.assertFalse(any(self.sync()["remaining"].values()))
+        self.assertIsNone(self.state["pending_delete"])
+        self.assertEqual(self.state["epochs"][self.identity], 1)
+        self.assertEqual(len(self.client.calls), 3)
+
+    def test_manual_cancellation_not_own_withdrawal(self):
+        self.sync()
+        self.client.events[self.identity] = {"id": self.identity, "status": "cancelled"}
+        self.assertEqual(self.sync()["remaining"]["conflicts"], 1)
+        self.assertEqual(self.state["epochs"], {})
+        self.assertEqual(len(self.client.calls), 1)
+
+    def test_stale_retirement_state_cannot_insert_duplicate(self):
+        self.sync()
+        self.sync({})
+        self.sync()
+        self.state["epochs"] = {}
+        self.assertEqual(self.sync()["remaining"]["conflicts"], 1)
+        self.assertEqual(len(self.client.calls), 3)
+
+    def test_stale_retirement_with_edited_remote_cannot_insert_duplicate(self):
+        self.sync()
+        self.sync({})
+        self.sync()
+        new_id = g.remote_identity(self.identity, 1)
+        self.client.events[new_id]["summary"] = "Google edit"
+        self.state["epochs"] = {}
+        self.assertEqual(self.sync()["remaining"]["conflicts"], 1)
+        self.assertEqual(len(self.client.calls), 3)
+
+    def test_acl_denial_prevents_any_mutation(self):
+        self.client.private_acl = False
+        with self.assertRaises(g.Invalid):
+            self.sync()
+        self.assertEqual(self.client.calls, [])
 
     def test_manual_edit_or_foreign_collision_never_overwritten(self):
         self.sync()
@@ -247,14 +331,36 @@ class SyncTests(unittest.TestCase):
 
 class ProtocolTests(unittest.TestCase):
     def test_token_scope_is_actual_and_exact(self):
-        for scope in ("", g.SCOPE + " https://www.googleapis.com/auth/calendar", g.SCOPE):
+        for scope in ("", g.WRITE_SCOPE, g.SCOPE + " https://www.googleapis.com/auth/calendar", g.SCOPE, " ".join(reversed(g.SCOPES))):
             def send(*args, **kwargs):
                 return json.dumps({"scope": scope, "token_type": "Bearer", "access_token": "token"}).encode()
-            if scope == g.SCOPE:
+            if set(scope.split()) == set(g.SCOPES):
                 self.assertEqual(g.oauth_access(config(), send=send), "token")
             else:
                 with self.assertRaises(g.Invalid):
                     g.oauth_access(config(), send=send)
+
+    def test_acl_exact_owner_only_and_all_pages(self):
+        owner = {"scope": {"type": "user", "value": "owner@example.invalid"}, "role": "owner"}
+        for forbidden in (
+                {"scope": {"type": "default"}, "role": "freeBusyReader"},
+                {"scope": {"type": "domain", "value": "example.invalid"}, "role": "reader"},
+                {"scope": {"type": "user", "value": "other@example.invalid"}, "role": "writer"},
+                {"scope": {"type": "group", "value": "group@example.invalid"}, "role": "reader"},
+                owner):
+            calls = []
+            def send(method, url, **kwargs):
+                calls.append((method, url))
+                body = {"kind": "calendar#acl", "items": [forbidden]} if "pageToken" in url else {
+                    "kind": "calendar#acl", "items": [owner], "nextPageToken": "next"}
+                return json.dumps(body).encode()
+            with self.assertRaises(g.Invalid):
+                g.GoogleClient("token", send=send).verify_private_acl(CALENDAR)
+            self.assertEqual(len(calls), 2)
+            self.assertTrue(all(m == "GET" and "/acl?" in url for m, url in calls))
+        def allowed(*args, **kwargs):
+            return json.dumps({"kind": "calendar#acl", "items": [owner]}).encode()
+        g.GoogleClient("token", send=allowed).verify_private_acl(CALENDAR)
 
     def test_google_if_match_no_invitation_and_pagination(self):
         calls = []
@@ -287,6 +393,9 @@ class ProtocolTests(unittest.TestCase):
                 return json.dumps({"scope": g.SCOPE, "token_type": "Bearer", "access_token": "token"}).encode()
             if method == "POST":
                 raise g.Invalid("transport_unknown")
+            if "/acl?" in url:
+                return json.dumps({"kind": "calendar#acl", "items": [
+                    {"scope": {"type": "user", "value": "owner@example.invalid"}, "role": "owner"}]}).encode()
             return json.dumps({"id": CALENDAR, "description": conf.marker}).encode()
         with tempfile.TemporaryDirectory() as name:
             directory = Path(name)
@@ -309,7 +418,7 @@ class ProtocolTests(unittest.TestCase):
                 self.fail("unexpected network operation")
             with self.assertRaises(g.Invalid):
                 g.run(config(), directory, send=unexpected)
-            g.atomic_state(directory / "state.json", {"version": 1, "binding": "x", "phase": "ready", "calendar": CALENDAR})
+            g.atomic_state(directory / "state.json", {"version": 2, "binding": "x", "phase": "ready", "calendar": CALENDAR, "epochs": {}, "pending_delete": None})
             with self.assertRaises(g.Invalid):
                 g.run(config(), directory, send=unexpected)
 
@@ -379,14 +488,15 @@ def dav_probe():
             assert len(desired) == 1
             assert next(iter(desired.values()))["summary"] == "Synthetic shared"
             client = FakeClient()
-            result = g.synchronize(client, CALENDAR, conf, desired, apply=True)
+            state = {"epochs": {}, "pending_delete": None}
+            result = g.synchronize(client, CALENDAR, conf, desired, state=state, persist=lambda value: None, apply=True)
             assert not any(result["remaining"].values()) and len(client.events) == 1
             shared.visibility = "private"
             shared.revision += 1
             shared.save(update_fields=["visibility", "revision"])
             desired = g.source_snapshot(conf, send=wsgi_send, today=DAY)
             assert not desired
-            result = g.synchronize(client, CALENDAR, conf, desired, apply=True)
+            result = g.synchronize(client, CALENDAR, conf, desired, state=state, persist=lambda value: None, apply=True)
             assert not any(result["remaining"].values()) and not client.events
             revoke_device(a, login)
             try:

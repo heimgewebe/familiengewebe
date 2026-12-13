@@ -1,7 +1,8 @@
 """Opt-in, outbound-only Google Calendar projection of the existing shared DAV calendar.
 
 No Django/database access, private scope, model calls, inbound writes or public feed.
-The remote managed-event marker is the projection's only per-event bookkeeping.
+The remote marker binds the logical occurrence; a private metadata journal
+records only withdrawal generations and an outstanding delete intent, never titles.
 """
 import argparse
 import base64
@@ -26,7 +27,12 @@ from zoneinfo import ZoneInfo
 
 from icalendar import Calendar
 
-SCOPE = "https://www.googleapis.com/auth/calendar.app.created"
+WRITE_SCOPE = "https://www.googleapis.com/auth/calendar.app.created"
+ACL_SCOPE = "https://www.googleapis.com/auth/calendar.acls.readonly"
+SCOPES = (WRITE_SCOPE, ACL_SCOPE)
+SCOPE = " ".join(SCOPES)
+MAX_RETIREMENTS = 20000
+MAX_STATE = 2 * 1024 * 1024
 GOOGLE = "https://www.googleapis.com/calendar/v3"
 TOKEN = "https://oauth2.googleapis.com/token"
 ZONE = ZoneInfo("Europe/Berlin")
@@ -118,7 +124,7 @@ class Config:
                     "past_days", "future_days", "consent", "calendar_privacy_confirmed"}
         if not required <= raw.keys() or raw.keys() - required - {"recover_calendar_id"}:
             raise Invalid("configuration_fields")
-        if raw["scope"] != SCOPE or raw["consent"] != "shared-calendar-to-google":
+        if not isinstance(raw["scope"], str) or set(raw["scope"].split()) != set(SCOPES) or raw["consent"] != "shared-calendar-to-google":
             raise Invalid("explicit_shared_consent_required")
         values = {k: raw[k] for k in required - {"scope", "consent"}}
         values["recover_calendar_id"] = raw.get("recover_calendar_id", "")
@@ -292,7 +298,8 @@ def oauth_access(config, *, send=transport):
                                "refresh_token": config.refresh_token, "grant_type": "refresh_token"}).encode("ascii"))
     value = json_object(raw)
     # A missing or wider effective scope is not silently accepted.
-    if (value.get("scope") != SCOPE or str(value.get("token_type", "")).lower() != "bearer"
+    if (not isinstance(value.get("scope"), str) or set(value["scope"].split()) != set(SCOPES)
+            or str(value.get("token_type", "")).lower() != "bearer"
             or not isinstance(value.get("access_token"), str)
             or not re.fullmatch(r"[A-Za-z0-9._~-]{1,8192}", value["access_token"])):
         raise Invalid("oauth_scope_or_token")
@@ -325,6 +332,38 @@ class GoogleClient:
         value = self.request("GET", "/calendars/" + quote(identity, safe=""))
         if value.get("id") != identity or value.get("description") != config.marker:
             raise Invalid("calendar_binding_mismatch")
+
+    def verify_private_acl(self, identity):
+        """Read only the bound calendar ACL; never mutate ACLs or inspect others."""
+        if not calendar_id_valid(identity):
+            raise Invalid("calendar_identity")
+        path = "/calendars/" + quote(identity, safe="") + "/acl"
+        seen, owner_count, page = set(), 0, None
+        for _ in range(20):
+            params = {"maxResults": 250, "showDeleted": "false"}
+            if page:
+                params["pageToken"] = page
+            result = self.request("GET", path + "?" + urlencode(params))
+            if result.get("kind") != "calendar#acl" or not isinstance(result.get("items"), list):
+                raise Invalid("calendar_acl_incomplete")
+            for rule in result["items"]:
+                if not isinstance(rule, dict) or not isinstance(rule.get("scope"), dict):
+                    raise Invalid("calendar_acl_incomplete")
+                role, scope = rule.get("role"), rule["scope"]
+                if role == "none":
+                    continue
+                if role != "owner" or scope.get("type") != "user" or not isinstance(scope.get("value"), str) or not scope["value"]:
+                    raise Invalid("calendar_acl_not_owner_only")
+                owner_count += 1
+            page = result.get("nextPageToken")
+            if page is None:
+                if owner_count != 1:
+                    raise Invalid("calendar_acl_not_owner_only")
+                return
+            if not isinstance(page, str) or not page or page in seen:
+                raise Invalid("calendar_acl_incomplete")
+            seen.add(page)
+        raise Invalid("calendar_acl_incomplete")
 
     def snapshot(self, identity):
         path = "/calendars/" + quote(identity, safe="") + "/events"
@@ -362,9 +401,16 @@ class GoogleClient:
         raise Invalid("unknown_action")
 
 
-def projection_payload(payload, connection):
+def remote_identity(logical, generation):
+    # The logical occurrence survives changes and repeated withdrawal. A
+    # successfully retired Google ID is never reused, even if its tombstone
+    # later disappears. A lost create response still has one exact identity.
+    return logical if generation == 0 else "fg" + sha(logical + "\0" + str(generation))
+
+
+def projection_payload(payload, connection, logical):
     return {**payload, "extendedProperties": {"private": {
-        "fgConnection": connection, "fgDigest": digest(payload)}}}
+        "fgConnection": connection, "fgLogical": logical, "fgDigest": digest(payload)}}}
 
 
 def owned_payload(item, identity, connection):
@@ -378,8 +424,10 @@ def owned_payload(item, identity, connection):
     if not isinstance(ext, dict) or set(ext) != {"private"}:
         raise Invalid("remote_event_marker")
     marker = ext["private"]
-    if (not isinstance(marker, dict) or set(marker) != {"fgConnection", "fgDigest"}
-            or marker["fgConnection"] != connection or not isinstance(marker["fgDigest"], str)
+    if (not isinstance(marker, dict) or set(marker) != {"fgConnection", "fgLogical", "fgDigest"}
+            or marker["fgConnection"] != connection
+            or not isinstance(marker["fgLogical"], str) or not EVENT_ID.fullmatch(marker["fgLogical"])
+            or not isinstance(marker["fgDigest"], str)
             or not HEX.fullmatch(marker["fgDigest"])):
         raise Invalid("remote_event_marker")
     # Do not silently overwrite/delete events enhanced in Google by hand.
@@ -410,27 +458,57 @@ def managed(item, connection):
     return isinstance(private, dict) and private.get("fgConnection") == connection
 
 
-def compute_plan(desired, remote, connection):
+def compute_plan(desired, remote, connection, epochs):
+    expected = {remote_identity(logical, epochs.get(logical, 0)): (logical, target)
+                for logical, target in desired.items()}
+    if len(expected) != len(desired):
+        raise Invalid("projection_identity_collision")
     operations, conflicts = [], []
-    for identity in sorted(set(desired) | {k for k, v in remote.items()
+    conflicted_logicals = set()
+    ambiguous = False
+    for identity in sorted(set(expected) | {k for k, v in remote.items()
                                            if managed(v, connection) or EVENT_ID.fullmatch(k)}):
-        item, target = remote.get(identity), desired.get(identity)
+        item = remote.get(identity)
+        logical, target = expected.get(identity, (None, None))
         if item is None:
             if target is not None:
-                operations.append(("insert", identity, projection_payload(target, connection), None))
+                operations.append(("insert", identity, projection_payload(target, connection, logical), None))
             continue
         if item.get("status") == "cancelled" and target is None:
             continue
         try:
             old = owned_payload(item, identity, connection)
+            actual_logical = item["extendedProperties"]["private"]["fgLogical"]
+            if (remote_identity(actual_logical, epochs.get(actual_logical, 0)) != identity
+                    or logical is not None and logical != actual_logical):
+                conflicted_logicals.add(actual_logical)
+                raise Invalid("remote_generation_mismatch")
         except Invalid:
             conflicts.append(identity)
+            if logical is not None:
+                conflicted_logicals.add(logical)
+            if managed(item, connection):
+                claimed = item["extendedProperties"]["private"].get("fgLogical")
+                if isinstance(claimed, str) and EVENT_ID.fullmatch(claimed):
+                    conflicted_logicals.add(claimed)
+                else:
+                    ambiguous = True
+            elif logical is None:
+                ambiguous = True
             continue
         if target is None:
             operations.append(("delete", identity, None, item["etag"]))
         elif digest(old) != digest(target):
-            operations.append(("patch", identity, projection_payload(target, connection), item["etag"]))
-    # Withdraw old projections before sending any new ones.
+            operations.append(("patch", identity, projection_payload(target, connection, logical), item["etag"]))
+    # Do not insert another copy if the corresponding logical occurrence has
+    # an unexpected active remote generation (e.g. after a stale restore).
+    operations = [op for op in operations if op[0] == "delete"
+                  or op[2]["extendedProperties"]["private"]["fgLogical"] not in conflicted_logicals]
+    # A missing marker on an unknown live reserved ID cannot be assigned
+    # safely to an occurrence. Preserve withdrawals, but do not add copies
+    # while that identity ambiguity remains.
+    if ambiguous:
+        operations = [op for op in operations if op[0] != "insert"]
     order = {"delete": 0, "patch": 1, "insert": 2}
     operations.sort(key=lambda op: (order[op[0]], op[1]))
     return operations, conflicts
@@ -441,20 +519,68 @@ def counts(operations, conflicts):
                for action in ("insert", "patch", "delete")}, "conflicts": len(conflicts)}
 
 
-def synchronize(client, calendar, config, desired, *, apply=False):
+def finish_withdrawal(state, persist):
+    pending = state["pending_delete"]
+    logical = pending["logical"]
+    if state["epochs"].get(logical, 0) != pending["generation"]:
+        raise Invalid("withdrawal_generation_mismatch")
+    state["epochs"][logical] = pending["generation"] + 1
+    state["pending_delete"] = None
+    persist(state)
+
+
+def reconcile_withdrawal(state, remote, persist):
+    pending = state["pending_delete"]
+    if pending is None:
+        return
+    item = remote.get(pending["identity"])
+    if item is None or item.get("status") == "cancelled":
+        finish_withdrawal(state, persist)
+    else:
+        # The complete fresh observation still contains a live event. Do
+        # not retire its ID; ordinary marker/digest/ETag rules decide what
+        # remains authorized against the current source.
+        state["pending_delete"] = None
+        persist(state)
+
+
+def synchronize(client, calendar, config, desired, *, state, persist, apply=False):
     client.verify_calendar(calendar, config)
-    operations, conflicts = compute_plan(desired, client.snapshot(calendar), config.connection)
+    client.verify_private_acl(calendar)
+    remote = client.snapshot(calendar)
+    if state["pending_delete"] is not None:
+        if not apply:
+            raise Invalid("withdrawal_recovery_requires_sync")
+        reconcile_withdrawal(state, remote, persist)
+    operations, conflicts = compute_plan(desired, remote, config.connection, state["epochs"])
     initial = counts(operations, conflicts)
     if not apply:
         return {"mode": "plan", "planned": initial, "remaining": initial}
     for action, identity, payload, etag in operations:
+        if action == "delete":
+            logical = remote[identity]["extendedProperties"]["private"]["fgLogical"]
+            generation = state["epochs"].get(logical, 0)
+            if generation >= 2**31 or (logical not in state["epochs"] and len(state["epochs"]) >= MAX_RETIREMENTS):
+                raise Invalid("withdrawal_history_limit")
+            state["pending_delete"] = {"logical": logical, "generation": generation,
+                                       "identity": identity, "etag": etag}
+            persist(state)
+        # Recheck the real ACL immediately before each external mutation.
+        # This cannot make provider-side ACL changes and event writes atomic.
+        client.verify_private_acl(calendar)
         result = client.apply(calendar, action, identity, payload, etag)
-        if action != "delete":
+        if action == "delete":
+            finish_withdrawal(state, persist)
+        else:
             actual = owned_payload(result or {}, identity, config.connection)
-            if digest(actual) != payload["extendedProperties"]["private"]["fgDigest"]:
+            if (digest(actual) != payload["extendedProperties"]["private"]["fgDigest"]
+                    or result["extendedProperties"] != payload["extendedProperties"]):
                 raise Invalid("mutation_readback_mismatch")
-    # A second authoritative read establishes convergence, not merely HTTP 2xx.
-    pending, conflicts = compute_plan(desired, client.snapshot(calendar), config.connection)
+    # Read back privacy and the complete target. A surviving retired ID is
+    # a visible conflict rather than another delete or a new duplicate.
+    client.verify_private_acl(calendar)
+    pending, conflicts = compute_plan(desired, client.snapshot(calendar),
+                                      config.connection, state["epochs"])
     return {"mode": "sync", "planned": initial, "remaining": counts(pending, conflicts)}
 
 
@@ -486,16 +612,32 @@ def read_state(path, config):
         mode = os.fstat(handle.fileno()).st_mode
         if mode & 0o077 or not stat.S_ISREG(mode):
             raise Invalid("state_permissions")
-        raw = handle.read(8193)
-        if len(raw) > 8192:
+        raw = handle.read(MAX_STATE + 1)
+        if len(raw) > MAX_STATE:
             raise Invalid("state_limit")
         value = json_object(raw)
-    if (set(value) != {"version", "binding", "phase", "calendar"}
-            or value["version"] != 1 or value["binding"] != config.binding
+    if (set(value) != {"version", "binding", "phase", "calendar", "epochs", "pending_delete"}
+            or value["version"] != 2 or value["binding"] != config.binding
             or value["phase"] not in ("provisioning", "ready")
             or (value["phase"] == "ready" and not calendar_id_valid(value["calendar"]))
             or (value["phase"] == "provisioning" and value["calendar"] is not None)):
         raise Invalid("state_binding")
+    epochs, pending = value["epochs"], value["pending_delete"]
+    if (not isinstance(epochs, dict) or len(epochs) > MAX_RETIREMENTS
+            or any(not EVENT_ID.fullmatch(k) or type(v) is not int or not 1 <= v <= 2**31
+                   for k, v in epochs.items())):
+        raise Invalid("withdrawal_state_invalid")
+    if pending is not None:
+        if (not isinstance(pending, dict) or set(pending) != {"logical", "generation", "identity", "etag"}
+                or not isinstance(pending["logical"], str) or not EVENT_ID.fullmatch(pending["logical"])
+                or type(pending["generation"]) is not int
+                or pending["generation"] != epochs.get(pending["logical"], 0)
+                or pending["identity"] != remote_identity(pending["logical"], pending["generation"])
+                or not isinstance(pending["etag"], str)
+                or not re.fullmatch(r'"[^"\x00-\x1f\x7f]{1,1024}"', pending["etag"])):
+            raise Invalid("withdrawal_state_invalid")
+    if value["phase"] == "provisioning" and (epochs or pending is not None):
+        raise Invalid("withdrawal_state_invalid")
     return value
 
 
@@ -519,7 +661,8 @@ def run(config, directory, *, send=transport):
         if config.mode == "provision":
             # Google generates calendar IDs: never blindly retry an unknown
             # create, even on restart. A separate exact marker readback recovers it.
-            state = {"version": 1, "binding": config.binding, "phase": "provisioning", "calendar": None}
+            state = {"version": 2, "binding": config.binding, "phase": "provisioning", "calendar": None,
+                     "epochs": {}, "pending_delete": None}
             atomic_state(path, state)
             value = client.provision(config)
             identity = value.get("id") if isinstance(value, dict) else None
@@ -528,8 +671,11 @@ def run(config, directory, *, send=transport):
             identity = config.recover_calendar_id
             client.verify_calendar(identity, config)
         else:
-            return synchronize(client, state["calendar"], config, desired, apply=config.mode == "sync")
-        atomic_state(path, {"version": 1, "binding": config.binding, "phase": "ready", "calendar": identity})
+            return synchronize(client, state["calendar"], config, desired, state=state,
+                               persist=lambda value: atomic_state(path, value), apply=config.mode == "sync")
+        client.verify_private_acl(identity)
+        atomic_state(path, {"version": 2, "binding": config.binding, "phase": "ready", "calendar": identity,
+                            "epochs": {}, "pending_delete": None})
         return {"mode": config.mode, "calendar_bound": True, "events_transferred": 0}
     finally:
         os.close(fd)
@@ -555,7 +701,7 @@ def enroll(argv):
     # only); the unattended runtime does not need this additional dependency.
     from google_auth_oauthlib.flow import InstalledAppFlow
     flow = InstalledAppFlow.from_client_secrets_file(
-        str(args.client_file), scopes=[SCOPE], autogenerate_code_verifier=True)
+        str(args.client_file), scopes=list(SCOPES), autogenerate_code_verifier=True)
     credentials = flow.run_local_server(host="127.0.0.1", port=0, open_browser=True,
                                         timeout_seconds=300, access_type="offline",
                                         prompt="consent", include_granted_scopes="false")

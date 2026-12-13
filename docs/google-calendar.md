@@ -21,23 +21,34 @@ Google-Hauptkalender. Kein bestehender Assistenten-/Widget-Zugang wird erweitert
   Keine automatische Veröffentlichung persönlicher Daten. Aufgabenfristen
   bleiben Aufgaben und werden nicht als Phantomtermine exportiert.
 - Der dedizierte sekundäre Google-Kalender wird unter der Google-Identität
-  des Eigentümers erstellt, nicht über ein Servicekonto. OAuth ausschließlich
-  mit Scope https://www.googleapis.com/auth/calendar.app.created.
-  Kein ACL-Scope und kein automatisches Teilen. Jedes projizierte Ereignis
-  hat Google-Sichtbarkeit private und keine automatisch zusätzlich
-  erzeugten Erinnerungen, Gäste oder Einladungen. Der Eigentümer muss
-  den Kalender in der Google-Oberfläche als nicht öffentlich prüfen.
-  Mit dem engen Scope kann der Adapter spätere ACL-Änderungen nicht
-  selbst beobachten; eine Freigabe privater Details ist damit nicht
-  garantiert rückholbar. Keine öffentliche Freigabe konfigurieren.
+  des Eigentümers erstellt, nicht über ein Servicekonto. Der engste
+  Schreib-Scope ist https://www.googleapis.com/auth/calendar.app.created.
+  Zusätzlich ist für die laufende Freigabeprüfung ausdrücklich
+  https://www.googleapis.com/auth/calendar.acls.readonly erforderlich:
+  Google erlaubt ACL-Listen nicht mit app.created allein. Der Lesescope
+  kann technisch die Freigabemetadaten aller eigenen Google-Kalender
+  lesen; der Adapter fragt ausschließlich die exakt gebundene sekundäre
+  Kalender-ID ab und speichert oder protokolliert keine ACL-Inhalte.
+  Kein ACL-Schreibrecht, keine Rechte für sonstige Kalenderereignisse.
+  Die vollständige paginierte ACL muss genau einen einzelnen Eigentümer
+  und keine anderen aktiven Freigaben enthalten. Bei öffentlichen,
+  Domain-, Gruppen- oder fremden Nutzerfreigaben, fehlender ACL oder
+  unvollständiger Antwort wird jede Synchronisationsmutation verweigert.
+  Vor und nach einem Lauf sowie unmittelbar vor jeder Mutation prüfen.
+  Jedes Ereignis bleibt private, ohne automatisch zusätzliche Erinnerungen,
+  Gäste oder Einladungen. Der Eigentümer prüft den Kalender außerdem im
+  Google-UI. Die ACL-Prüfung und Ereignisänderung sind beim Anbieter
+  nicht atomar; eine nachträgliche Freigabe oder zwischenzeitliche Änderung
+  kann bereits übertragene Daten nicht garantiert zurückholen.
 - Stabile CalDAV-Vorkommensidentität (auch nach Verschieben einer
-  Serienausnahme) ergibt eine deterministische Google-Ereignis-ID.
+  Serienausnahme) ergibt eine deterministische logische Identität und
+  innerhalb jeder Projektionsgeneration dieselbe Google-Ereignis-ID.
   Ganztag: exklusives Ende; Uhrzeit: derselbe absolute Zeitpunkt.
   Serien sind wie im bestehenden DAV-Vertrag einzelne Vorkommen, keine
   zweite Google-Serienautorität.
-- Der private Google-Marker enthält nur Verbindungskennung und Digest
-  der projizierten Felder. Kein zweiter lokaler Terminbestand und keine
-  lokale Kopie von Titeln. Beim Abgleich vollständige paginierte
+- Der private Google-Marker enthält nur Verbindungskennung, logische
+  Vorkommensidentität und Digest der projizierten Felder. Kein zweiter
+  lokaler Terminbestand und keine lokale Kopie von Titeln. Beim Abgleich vollständige paginierte
   Google-Liste, geschützte Änderung/Löschung mit If-Match, kein
   Überschreiben erkennbar extern bearbeiteter Ereignisse und kein
   Eingriff in unverwaltete Einträge. Namens-/Zeitänderung, Absage,
@@ -52,6 +63,19 @@ Google-Hauptkalender. Kein bestehender Assistenten-/Widget-Zugang wird erweitert
   entfernen. Nach unklarem Transport kein unmittelbarer Blindretry.
   Beim nächsten Lauf vollständige neue Zustandsprüfung; identische
   Ereignis-ID und Readback verhindern reguläre Doppelanlagen.
+  Vor einer eigenen Löschung wird die exakte ID/ETag/Generation atomar
+  im privaten Metadatenzustand festgehalten. Bei Erfolg oder nach einer
+  vollständigen neuen Beobachtung der Löschung wird die Generation
+  weitergeschaltet; bei Wiederfreigabe entsteht genau eine neue,
+  deterministische Google-ID, ohne alte Tombstones wiederzubeleben.
+  Eine manuell in Google gelöschte noch gewünschte Projektion ist ein
+  Konflikt, solange Google ihren Tombstone zurückliefert. Google kann
+  Tombstones später vollständig entfernen; ohne einen solchen Nachweis
+  wird die fehlende gewünschte Projektion nach Quellautorität neu angelegt.
+  Veraltete lokale Generationen dürfen keine zweite aktive Kopie erzeugen.
+  Das kleine lokale Journal enthält nur gehashte Identitäten, Zähler und
+  höchstens einen offenen Löschintent (maximal 20.000 zurückgezogene
+  Vorkommen, bei Erreichen Fehler statt ungesicherter Löschung).
   Fehler beim Erstellen des Kalenders selbst blockieren die Wiederholung
   bis zur exakten Zuordnung des eventuell bereits erstellten Kalenders.
 - Sichtbarkeitsentzug greift bei der nächsten erfolgreichen Synchronisation.
@@ -89,26 +113,31 @@ autorisierten Test-Google-Konto prüfen. Reale Familiendaten sind keine Testdate
    Der Bibliotheks-Flow verwendet PKCE, einen zufälligen Loopback-Port auf
    127.0.0.1 und den Browser des Eigentümers. Das CalDAV-Passwort wird
    verdeckt abgefragt. Der Callback wird nicht öffentlich bereitgestellt.
-   Der tatsächliche Refresh-Scope muss genau dem einzigen verlangten
-   Scope entsprechen. Das Ergebnis ist eine neue private JSON-Datei,
+   Die tatsächlich gewährten Refresh-Scopes müssen genau den beiden
+   oben genannten Berechtigungen entsprechen, unabhängig von deren Reihenfolge. Das Ergebnis ist eine neue private JSON-Datei,
    noch kein Kalender und keine Übertragung. Die Datei enthält Secrets:
    nicht ausgeben, auch nicht zur Diagnose.
 4. Über den vorhandenen autorisierten privaten Bereitstellungsweg die
    Datei auf dem Commonserver als root:root 0600 unter
    /etc/familiengewebe/google-calendar.json hinterlegen.
    Die freigegebene App-Revision in /opt/familiengewebe verwenden.
-   Vor Installation nachweisen, dass /usr/bin/python3 die vorhandene
-   icalendar-Bibliothek importieren kann (verifizierte Distribution /
-   vorhandene Runtime; kein neuer Package-Manager oder Cloud-Dienst).
+   Der Commonserver verwendet /usr/bin/python3 3.13.5; die Bibliothek
+   icalendar war bei der lesenden Prüfung am 13.12.2026 nicht installiert.
+   Vor Aktivierung den nativen Debian-Paketweg python3-icalendar regulär
+   zulassen und die tatsächlich installierte Version prüfen (kein
+   globales pip, kein neuer Package-Manager oder Cloud-Dienst).
    Die Entwicklungs-/CI-Regressionen verwenden icalendar 7.3.2;
-   abweichende Host-Version gegen die Quellprojektion prüfen.
+   die Host-Version gegen den tatsächlichen Serializer, Ganztag,
+   UTC-Zeiten und Serienausnahmen prüfen. Ohne Bibliothek und
+   bestandenen Nachweis den Timer nicht aktivieren.
 5. Die beiden Units aus deploy/ nach /etc/systemd/system/ übernehmen
    und mit systemd-analyze verify prüfen. Timer zunächst deaktiviert
    lassen. Einmalig mit der eingeschriebenen Einstellung mode=provision
    den Dienst starten. Dies legt nur einen leeren, dedizierten Kalender
    an. Der lokale Bindungszustand wird vor dem Insert atomar geschrieben.
 6. Den neuen Kalender in Google überprüfen: richtige Google-Identität,
-   nicht öffentlich, keine unbeabsichtigte Freigabe. Dann im geschützten
+   nur Eigentümer, nicht öffentlich, keine unbeabsichtigte Freigabe.
+   Der Adapter prüft dieselbe ACL zusätzlich selbst. Dann im geschützten
    Konfigurationsfile mode=plan einstellen und Dienst erneut starten.
    Nur Mengen von Einfügungen, Änderungen, Löschungen und Konflikten
    erscheinen im Log. Keine Titel oder Kalender-ID.
@@ -149,7 +178,10 @@ Provisionierung vornehmen. Keine automatische Neuanlage bei Zustandsverlust.
 Vor produktiver Nutzung das geschützte Konfigurationsfile und die lokale
 Bindung unter /var/lib/private/familiengewebe-google-calendar/ (tatsächlichen
 StateDirectory-Pfad prüfen) in die vorhandene verschlüsselte unabhängige
-Recovery aufnehmen. Die Datenbank allein enthält diese Bindung nicht.
+Recovery aufnehmen. Die Datenbank allein enthält diese Bindung und das Löschgenerationsjournal
+nicht. Nach Verlust oder veraltetem Restore nicht neu provisionieren und
+keine alten Generationen rekonstruieren, solange der Zielzustand nicht
+eindeutig abgeglichen ist.
 Nach Wiederherstellung keinen alten widerrufenen Zugang reaktivieren;
 separate lokale Geräte-/Google-Einwilligung regulär erneuern. Ein abweichender
 Quellgeräte-/Client-Identifier ist keine automatische Wiederbindung.
@@ -187,4 +219,10 @@ Google-OAuth-Grants, eines echten Google-Kalenders oder einer Anzeige
 auf einem Gerät. Eine produktive Abnahme erfordert zusätzlich den
 tatsächlichen engen OAuth-Grant, privaten Zielkalender, realen Testlauf
 mit synthetischen Daten, wiederholte idempotente Synchronisation,
-Änderungs-/Widerrufsprüfung, Recovery und sichtbare Nutzeranzeige.
+Änderungs-/Widerrufsprüfung, Wiederfreigabe nach tatsächlichem Google-DELETE
+(mit verbliebenem Tombstone), ACL-Negativtest mit einem ausdrücklich
+autorisierten synthetischen Testkalender, Recovery und sichtbare Nutzeranzeige.
+Google-Primärverträge:
+https://developers.google.com/workspace/calendar/api/auth
+https://developers.google.com/workspace/calendar/api/v3/reference/acl/list
+https://developers.google.com/workspace/calendar/api/v3/reference/events
