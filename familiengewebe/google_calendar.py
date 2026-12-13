@@ -301,7 +301,8 @@ def oauth_access(config, *, send=transport):
     if (not isinstance(value.get("scope"), str) or set(value["scope"].split()) != set(SCOPES)
             or str(value.get("token_type", "")).lower() != "bearer"
             or not isinstance(value.get("access_token"), str)
-            or not re.fullmatch(r"[A-Za-z0-9._~-]{1,8192}", value["access_token"])):
+            or len(value["access_token"]) > 8192
+            or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", value["access_token"])):
         raise Invalid("oauth_scope_or_token")
     return value["access_token"]
 

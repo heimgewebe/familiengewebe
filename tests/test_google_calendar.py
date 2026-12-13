@@ -340,6 +340,17 @@ class ProtocolTests(unittest.TestCase):
                 with self.assertRaises(g.Invalid):
                     g.oauth_access(config(), send=send)
 
+    def test_bearer_token_rfc6750_syntax_and_header_safety(self):
+        for token in ("example/abc+def==", "ya29.synthetic_token-._~",
+                      "a=b", "\r\nInjected: value", "", "a" * 8193):
+            def send(*args, **kwargs):
+                return json.dumps({"scope": g.SCOPE, "token_type": "Bearer", "access_token": token}).encode()
+            if token in ("example/abc+def==", "ya29.synthetic_token-._~"):
+                self.assertEqual(g.oauth_access(config(), send=send), token)
+            else:
+                with self.assertRaises(g.Invalid):
+                    g.oauth_access(config(), send=send)
+
     def test_acl_exact_owner_only_and_all_pages(self):
         owner = {"scope": {"type": "user", "value": "owner@example.invalid"}, "role": "owner"}
         for forbidden in (
