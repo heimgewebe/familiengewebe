@@ -189,7 +189,9 @@ def parse_calendar(raw, visibility):
 def import_events(member, items, visibility):
     # Serialize import batches for this member and recheck active membership.
     try:
-        member = Membership.objects.select_for_update().get(pk=member.pk, active=True)
+        # NO KEY UPDATE serializes imports for this member but permits
+        # recipient FK key-share checks from another member's import.
+        member = Membership.objects.select_for_update(no_key=True).get(pk=member.pk, active=True)
     except Membership.DoesNotExist:
         raise Http404 from None
     if not member.user.is_active:

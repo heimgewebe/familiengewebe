@@ -267,3 +267,38 @@ class ConcurrentImportTests(TransactionTestCase):
         self.assertEqual(results, [True])
         self.assertEqual(Event.objects.count(), 1)
         self.assertEqual(CreationReceipt.objects.count(), 1)
+
+    def test_concurrent_shared_imports_allow_recipient_fk_checks(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        from unittest.mock import patch
+        from .models import ChangeNotice
+        from .services import create_entry
+
+        h = Household.objects.create(name="Synthetic shared import race")
+        members = [Membership.objects.create(household=h, user=get_user_model().objects.create_user(
+            username=f"import-shared-{n}")) for n in range(2)]
+        items = parse_calendar(ics(entry()), "shared")
+        barrier = Barrier(2)
+
+        def create_after_both_members_locked(*args, **kwargs):
+            # import_events already holds its own membership row lock here.
+            barrier.wait(timeout=8)
+            return create_entry(*args, **kwargs)
+
+        def worker(member):
+            try:
+                import_events(member, items, "shared")
+            finally:
+                connections.close_all()
+
+        with patch("familiengewebe.planner.ical_import.create_entry",
+                   side_effect=create_after_both_members_locked):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                results = [pool.submit(worker, member) for member in members]
+                for result in results:
+                    result.result(timeout=15)
+        self.assertEqual(Event.objects.count(), 2)
+        self.assertEqual(CreationReceipt.objects.count(), 2)
+        self.assertEqual(set(ChangeNotice.objects.values_list("member_id", "category")),
+                         {(member.pk, "events") for member in members})
