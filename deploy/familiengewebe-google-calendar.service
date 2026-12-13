@@ -1,0 +1,24 @@
+[Unit]
+Description=Optional Familiengewebe Google Calendar projection
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/familiengewebe/google-calendar.json
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=familiengewebe-google-calendar
+StateDirectoryMode=0700
+LoadCredential=google-calendar.json:/etc/familiengewebe/google-calendar.json
+WorkingDirectory=/opt/familiengewebe
+ExecStart=/usr/bin/python3 -B -m familiengewebe.google_calendar
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+TimeoutStartSec=10min

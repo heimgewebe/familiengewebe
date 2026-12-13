@@ -24,6 +24,19 @@ CalDAV-Zugangsdaten funktionieren hier nicht und Widget-Zugangsdaten
 funktionieren nicht am DAV-Endpunkt. Beim Restore invalidiert der bestehende
 Befehl alle Credential-Arten.
 
+## Notwendigkeit und Betriebspriorität
+
+Zuerst die vorhandene PWA, Scriptable und native lesende Kalenderclients
+auf den tatsächlich verwendeten Geräten abnehmen. Sie teilen denselben
+Fachkern. Ein eigener signierter Client ist nur bei einer nachgewiesenen
+Funktionslücke (etwa zuverlässig erforderlicher gerätegebundener Anzeige,
+konkretem Widget-/Offline-Bedarf) weiter auszubauen. Bestehende native
+Quellen und Regressionen bleiben erhalten; kein zusätzlicher Signier- oder
+Distributionstrang ohne realen Bedarf. Die Geräteabnahme bleibt offen, sofern
+sie tatsächlich erforderlich ist. Bei Scriptable private Freigaben und
+Credentials nur für das ausdrücklich freigegebene Einzelgerät verwenden;
+eine kopierte Gerätekennung ist keine Hardwarebindung.
+
 ## Android
 
 Tatsächlicher Glance-AppWidgetReceiver, Kotlin, Android 8+.
