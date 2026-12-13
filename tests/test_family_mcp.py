@@ -272,7 +272,7 @@ class AdapterTests(unittest.TestCase):
                    done=False, responsibility="unassigned")
         for kind, action, params in [
                 ("task", "claim", {"item_id":key}),
-                ("shopping", "claim", {"item_id":key, "revision":1}),
+                ("shopping", "claim", {"item_id":key}),
                 ("task", "release", {"item_id":key, "revision":1, "event_id":event}),
                 ("task", "prepare", {"event_id":event, "revision":1, "lead_days":True,
                                     "visibility":"private", "fields":{"title":"Bad"}}),

@@ -8,7 +8,7 @@ from django.http import HttpResponse, JsonResponse, Http404, HttpResponseNotAllo
 from django.shortcuts import render, redirect, get_object_or_404
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
-from .models import Membership, Event, Task, ShoppingItem
+from .models import Membership, Event, Task, ShoppingItem, ChangeNotice
 from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm, PreparationForm
 from .services import create_preparation, task_context, by_responsibility
 from .services import set_responsibility, membership, visible, ordered_tasks, calendar, task_deadlines, create_entry, completion, update_event, update_item, remove_item, OperationConflict
@@ -69,7 +69,7 @@ def _list_query(request, section):
     if len(query) > 200 or any(ord(char) < 32 for char in query):
         raise ValueError("Invalid list query")
     result = {"q": query} if query else {}
-    if section == "tasks" and "responsibility" in request.GET:
+    if section in ("tasks", "shopping") and "responsibility" in request.GET:
         role = request.GET["responsibility"]
         if role not in ("mine", "unassigned"):
             raise ValueError("Invalid responsibility")
@@ -133,13 +133,16 @@ def _context(member, start, end, forms=None, mode="week", section="", create="",
         tasks = list(rows[:201])
     shopping = []
     if section in ("", "today", "shopping"):
-        items = visible(ShoppingItem, member).filter(title__icontains=search).select_related("owner")
+        items = visible(ShoppingItem, member).filter(title__icontains=search).select_related("owner", "assignee__user")
+        if role:
+            items = by_responsibility(items, member, role)
         if section == "today":
             items = items.order_by("done", "-important", "created_at", "id")
         shopping = list(items[:201])
     today = timezone.localdate()
     calendar_focus = today if section == "calendar" and start <= today < end else start
     return {"household": member.household, "member_id": member.pk, "start": start, "end": end,
+            "notification_member": member,
             "previous": previous, "next": end, "last": end - timedelta(days=1), "days": days,
             "mode": mode, "heading": {"day":"Unser Tag","week":"Unsere Woche","month":"Unser Monat"}[mode],
             "nav_query": _navigation(start, mode, section, query), "list_query": search,
@@ -265,8 +268,11 @@ def mark(request, household_id, kind, item_id):
 
 @login_required
 @require_POST
-def responsibility(request, household_id, item_id):
+def responsibility(request, household_id, item_id, kind="task"):
     member = membership(request.user, household_id)
+    model = {"task": Task, "shopping": ShoppingItem}.get(kind)
+    if model is None:
+        raise Http404
     try:
         start, _, mode = _window(request)
         section = _section(request)
@@ -275,12 +281,28 @@ def responsibility(request, household_id, item_id):
             raise ValueError
         url = _dashboard_url(household_id, start, mode, section, _list_query(request, section))
         ok = set_responsibility(member, item_id, int(request.POST.get("revision", "")),
-                                action == "claim")
+                                action == "claim", model=model)
     except (ValueError, OverflowError):
         return HttpResponse("Ungültige Änderung", status=400)
     if not ok:
-        return HttpResponse("Aufgabe nicht verfügbar oder bereits übernommen. Bitte neu laden.", status=409)
+        return HttpResponse("Eintrag nicht verfügbar oder bereits übernommen. Bitte neu laden.", status=409)
     return redirect(url)
+
+
+@login_required
+@require_POST
+@transaction.atomic
+def notification_preferences(request, household_id):
+    member = membership(request.user, household_id)
+    row = get_object_or_404(Membership.objects.select_for_update(no_key=True),
+                           pk=member.pk, active=True, user=request.user)
+    fields = ("notify_events", "notify_tasks", "notify_shopping")
+    for field in fields:
+        setattr(row, field, request.POST.get(field) == "yes")
+    row.save(update_fields=fields)
+    ChangeNotice.objects.filter(member=row, category__in=[
+        field.removeprefix("notify_") for field in fields if not getattr(row, field)]).delete()
+    return redirect(reverse("dashboard", args=[household_id]) + "?section=settings")
 
 
 @login_required
@@ -326,7 +348,7 @@ def item_detail(request, household_id, kind, item_id):
                "nav_query": nav, "section": section,
                "back_url": _dashboard_url(household_id, start, mode, section, query)}
     if request.method == "GET":
-        context["form"] = form_class(instance=row)
+        context["form"] = form_class(instance=row, appearance_member=member, edit_appearance=True)
         return render(request, "planner/item_detail.html", context)
     if request.method != "POST":
         return HttpResponseNotAllowed(["GET", "POST"])
@@ -347,12 +369,14 @@ def item_detail(request, household_id, kind, item_id):
         return redirect(context["back_url"])
     if action != "edit":
         return HttpResponse("Ungültige Aktion", status=400)
-    form = form_class(request.POST, instance=row)
+    form = form_class(request.POST, instance=row, appearance_member=member,
+                      edit_appearance=request.POST.get("appearance_edit") == "1")
     if not form.is_valid():
         context["form"] = form
         return render(request, "planner/item_detail.html", context, status=400)
     fields = (("title", "visibility", "due", "frequency") if kind == "task"
               else ("title", "visibility", "quantity"))
+    fields += tuple(name for name in ("color", "important", "warning_minutes") if name in form.cleaned_data)
     if not update_item(member, model, item_id, revision,
                        {field: getattr(form.instance, field) for field in fields}):
         return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
@@ -390,8 +414,8 @@ def _daily_plan(member, start, end, events, projection, *, shared_only):
         section = _project(rows, fields)
         for item, row in zip(section["items"], rows):
             item["owned"] = row.owner_id == member.pk
+            item.update(task_context(row, member))
             if key == "tasks":
-                item.update(task_context(row, member))
                 item["due_state"] = ("undated" if row.due is None else
                                      "before_day" if row.due < start else
                                      "on_day" if row.due == start else "later")
@@ -498,7 +522,7 @@ def event_detail(request, household_id, item_id):
         selected = request.GET.get("occurrence_date")
         selected_form = None
         try:
-            form = EventForm(instance=row, inclusive_dates=True)
+            form = EventForm(instance=row, inclusive_dates=True, appearance_member=member, edit_appearance=True)
         except (ValueError, OverflowError):
             form = None
             invalid = True
@@ -545,14 +569,15 @@ def event_detail(request, household_id, item_id):
                 inclusive_dates=request.POST.get("date_semantics") == "inclusive")
             if not selected_form.is_valid():
                 return render(request, "planner/event.html", {"household": member.household,
-                    "event": row, "nav_query": nav, "form": EventForm(instance=row, inclusive_dates=True),
+                    "event": row, "nav_query": nav, "form": EventForm(instance=row, inclusive_dates=True, appearance_member=member, edit_appearance=True),
                     "occurrences": list(expand(row)), "selected_occurrence": selected,
                     "occurrence_form": selected_form}, status=400)
             changes = occurrence_form_changes(row, selected, selected_form)
         except (ValueError, OverflowError):
             return HttpResponse("Ungültiges Serienvorkommen", status=400)
     elif action == "edit":
-        form = EventForm(request.POST, instance=row, inclusive_dates=request.POST.get("date_semantics") == "inclusive")
+        form = EventForm(request.POST, instance=row, inclusive_dates=request.POST.get("date_semantics") == "inclusive",
+                         appearance_member=member, edit_appearance=request.POST.get("appearance_edit") == "1")
         if not form.is_valid():
             # ModelForm mutates its instance; render occurrence list from persisted row.
             persisted = get_object_or_404(Event, pk=item_id, owner=member, removed=False)

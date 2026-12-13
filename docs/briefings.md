@@ -62,3 +62,44 @@ einer Anzeige auf dem Mobilgerät.
 Die Timer holen versäumte Meldungen nach einem Ausfall nicht nach.
 Bei deaktivierter Mitgliedschaft erfolgt keine Zustellung. Zum Abschalten
 beide Timer deaktivieren; die fachlichen Daten bleiben unberührt.
+
+## Änderungs-Pushs
+
+Getrennt von den beiden Briefings werden erfolgreiche Änderungen an gemeinsamen
+Terminen, Aufgaben und Einkaufsartikeln für andere aktive Mitglieder vorgemerkt.
+Eigene und ausschließlich private Änderungen, wirkungslose Wiederholungen und
+zurückgerollte Transaktionen erzeugen keine Meldung. Pro Empfänger und Kategorie
+existiert höchstens ein Marker; es werden keine Inhalte der Einträge kopiert.
+Die drei Kategorien lassen sich in den persönlichen Einstellungen abschalten.
+
+Der vorhandene Host-Transport über ntfy.sh versendet ausschließlich den
+generischen Hinweis auf Änderungen und den Link zur authentifizierten App.
+Er verwendet keine Titel, Termine, Haushalts- oder Mitgliedschafts-IDs im
+Nachrichtentext. Die Fachanwendung benötigt weiterhin keinen Internetzugriff.
+
+Nach dem regulären App-Release und der Migration 0017 die beiden Units
+`deploy/familiengewebe-changes.service` und
+`deploy/familiengewebe-changes.timer` root-owned installieren. Die vorhandenen
+Briefing-Timer und ihr Transport bleiben bestehen. Der zusätzliche Timer
+bündelt Änderungen im 45-Sekunden-Takt; es gibt keinen zusätzlichen Server.
+
+Die Datei `/etc/familiengewebe/changes-recipients.json` (root:root, 0600)
+enthält ausschließlich eine explizit autorisierte Zuordnung aktiver numerischer
+Mitgliedschafts-IDs zu ihren jeweils unterschiedlichen bereits eingerichteten
+ntfy-Topics (32–64 Zeichen aus Buchstaben, Ziffern, Bindestrich, Unterstrich).
+Keine automatische Übernahme von Themen anderer Dienste. Ein langer Topic-Name
+ersetzt keine serverseitige Zugriffskontrolle; Empfänger und deren tatsächliche
+Zugriffsgrenzen sind vor Aktivierung zu prüfen. Niemals Topic-Werte in Git,
+Chat, argv oder Logs ausgeben. Ohne diese Datei bleibt der Versand deaktiviert.
+
+Nach `systemctl daemon-reload` und `systemd-analyze verify` den Timer nur
+bei nachgewiesener Empfängerzuordnung aktivieren. Der Versand bestätigt nach
+HTTP-Erfolg ausschließlich die exakt gelesenen Generationen; neuere Marker
+bleiben bestehen. Bei Fehlern bleibt der Marker zur erneuten Zustellung erhalten.
+Bei unklarem Netzausgang ist eine Doppelzustellung nicht auszuschließen;
+der stabile Sequenzschlüssel ermöglicht die Zusammenfassung durch unterstützende
+Clients. Marker älter als 24 Stunden werden nicht mehr zugestellt. Bei
+Wiederherstellung werden alte Marker verworfen. Abschalten durch Deaktivieren
+des Timers bzw. Entfernen der Empfängerzuordnung. Eine tatsächliche Meldung auf
+dem vorgesehenen Mobilgerät nach einer regulären Änderung ist gesondert
+nachzuweisen; ein HTTP-Erfolg ist keine Geräteabnahme.

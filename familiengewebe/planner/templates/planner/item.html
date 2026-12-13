@@ -8,21 +8,21 @@
 {% if item.due %}<small {% if not item.done and item.due < today %}class="overdue"{% elif not item.done and item.due == today %}class="due-today"{% endif %}>{% if not item.done and item.due == today %}Heute fällig{% else %}{{ item.due|date:"j. M" }}{% if not item.done and item.due < today %} · überfällig{% endif %}{% endif %}</small>{% endif %}
 {% if kind == "task" and item.frequency != "none" %}<small>{{ item.get_frequency_display }} · {% if item.done %}Vorkommen erledigt{% else %}Wiederholung{% endif %}</small>{% endif %}
 {% if item.preparation_for_id %}<small>Vorbereitung</small>{% endif %}
-{% if kind == "task" and item.visibility == "shared" and not item.done %}
+{% if item.visibility == "shared" and not item.done %}
   {% if item.assignee_id and item.assignee.active and item.assignee.user.is_active and item.assignee.household_id == household.id %}
     <small>Zuständig · {% if item.assignee_id == member_id %}Du{% else %}{{ item.assignee.user.first_name|default:"Familienmitglied" }}{% endif %}</small>
   {% elif item.assignee_id %}<small>Zuständigkeit prüfen</small>{% endif %}
 {% endif %}
 {% if item.quantity %}<small>{{ item.quantity }}</small>{% endif %}</div></div>
-{% if kind == "task" and item.visibility == "shared" and not item.done %}
+{% if item.visibility == "shared" and not item.done %}
   {% if not item.assignee_id or item.assignee_id == member_id or item.owner_id == member_id %}
-    <form class="claim-form" method="post" action="{% url 'responsibility' household.id item.id %}?{{ nav_query }}">
+    <form class="claim-form" method="post" action="{% if kind == 'task' %}{% url 'responsibility' household.id item.id %}{% else %}{% url 'list_responsibility' household.id kind item.id %}{% endif %}?{{ nav_query }}">
       {% csrf_token %}<input type="hidden" name="revision" value="{{ item.revision }}">
       {% if item.assignee_id %}<button class="quiet" name="action" value="release">Freigeben</button>
       {% else %}<button class="quiet" name="action" value="claim">Übernehmen</button>{% endif %}
     </form>
   {% endif %}
 {% endif %}
-{% if item.owner_id == member_id %}<a class="appearance-edit" href="{% url 'appearance_settings' household.id %}?kind={{ kind }}&amp;id={{ item.id }}" aria-label="Farbe und Wichtigkeit: {{ item.title }}" title="Farbe und Wichtigkeit">◈</a><a class="item-edit" href="{% url 'item_detail' household.id kind item.id %}?{{ nav_query }}" aria-label="Bearbeiten: {{ item.title }}" title="Bearbeiten"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4zM14 6l4 4"/></svg></a>{% endif %}
+{% if item.owner_id == member_id %}<a class="item-edit" href="{% url 'item_detail' household.id kind item.id %}?{{ nav_query }}" aria-label="Bearbeiten: {{ item.title }}" title="Bearbeiten"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4zM14 6l4 4"/></svg></a>{% endif %}
 </div>
 {% endwith %}

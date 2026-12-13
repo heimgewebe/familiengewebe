@@ -3,7 +3,7 @@ from django.contrib.sessions.models import Session
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
-from familiengewebe.planner.models import CalendarDevice
+from familiengewebe.planner.models import CalendarDevice, ChangeNotice
 
 
 class Command(BaseCommand):
@@ -17,5 +17,7 @@ class Command(BaseCommand):
             raise CommandError("Run only against an isolated restored database; explicit confirmation required.")
         with transaction.atomic():
             sessions, _ = Session.objects.all().delete()
+            # Restored delivery markers do not represent new live changes.
+            ChangeNotice.objects.all().delete()
             devices = CalendarDevice.objects.filter(revoked_at__isnull=True).update(revoked_at=timezone.now())
         self.stdout.write(f"Invalidated restored sessions={sessions}, devices={devices}")

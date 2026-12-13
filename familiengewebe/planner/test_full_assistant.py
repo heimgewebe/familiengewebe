@@ -20,8 +20,9 @@ class FullCalendarTests(PersonalAssistantTests):
             row = Task.objects.create(owner=owner, visibility=visibility, title="Denied")
             self.assertEqual(self.post(dict(take, item_id=str(row.pk)), path, full).status_code, 404)
         for invalid in (dict(take, revision=True), dict(take, assignee=str(self.mb.pk)),
-                        dict(take, kind="shopping"), {k:v for k,v in take.items() if k != "revision"}):
+                        {k:v for k,v in take.items() if k != "revision"}):
             self.assertEqual(self.post(invalid, path, full).status_code, 400)
+        self.assertEqual(self.post(dict(take, kind="shopping"), path, full).status_code, 404)
         self.assertNotEqual(self.post(take, path, narrow).status_code, 200)
         def find(role, auth=full):
             return self.client.get(path, {"kind":"task", "responsibility":role},
@@ -44,6 +45,27 @@ class FullCalendarTests(PersonalAssistantTests):
         self.assertEqual(self.post(take, path, full).json()["item"]["revision"], 3)
         task.refresh_from_db()
         self.assertIsNone(task.assignee_id)
+
+    def test_shopping_claim_release_and_visibility(self):
+        from .models import ShoppingItem
+        path = reverse("calendar_assistant")
+        full = issue_device(self.a, self.ma.pk, "A", scope="personal_full")
+        other = issue_device(self.b, self.mb.pk, "B", scope="personal_full")
+        row = ShoppingItem.objects.create(owner=self.mb, visibility="shared", title="Shared")
+        take = dict(action="claim", kind="shopping", item_id=str(row.pk), revision=1,
+                    operation_id=str(uuid4()))
+        for owner, visibility in ((self.mb, "private"), (self.other, "shared")):
+            denied = ShoppingItem.objects.create(owner=owner, visibility=visibility, title="Denied")
+            self.assertEqual(self.post(dict(take, item_id=str(denied.pk)), path, full).status_code, 404)
+        item = self.post(take, path, full).json()["item"]
+        self.assertEqual(item["responsibility"], "mine")
+        self.assertTrue(self.post(take, path, full).json()["replayed"])
+        self.assertEqual(self.post(dict(take, revision=2), path, other).status_code, 409)
+        self.assertEqual(self.client.get(path, {"kind":"shopping", "responsibility":"mine"}, secure=True, HTTP_AUTHORIZATION=self.auth(full)).json()["items"], [item])
+        release = dict(take, action="release", revision=2, operation_id=str(uuid4()))
+        self.assertEqual(self.post(release, path, full).json()["item"]["responsibility"], "unassigned")
+        row.refresh_from_db()
+        self.assertIsNone(row.assignee_id)
 
     def test_prepare_validates_source_and_preserves_link_on_style_edit(self):
         from .models import Task

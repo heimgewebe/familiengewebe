@@ -19,6 +19,9 @@ class Membership(models.Model):
     active = models.BooleanField(default=True)
     display_color = models.CharField(max_length=7, blank=True, default="", validators=[validate_color])
     theme_colors = models.JSONField(default=dict, blank=True, validators=[validate_themes])
+    notify_events = models.BooleanField(default=True, db_default=True)
+    notify_tasks = models.BooleanField(default=True, db_default=True)
+    notify_shopping = models.BooleanField(default=True, db_default=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["household", "user"], name="one_membership")]
@@ -176,11 +179,33 @@ class Task(Owned):
 
 
 class ShoppingItem(Owned):
+    assignee = models.ForeignKey(Membership, null=True, blank=True, editable=False,
+                                 on_delete=models.SET_NULL, related_name="accepted_shopping")
     quantity = models.CharField(max_length=100, blank=True)
     done = models.BooleanField(default=False)
 
     class Meta(Owned.Meta):
+        constraints = Owned.Meta.constraints + [
+            models.CheckConstraint(
+                condition=Q(assignee__isnull=True) | Q(visibility="shared"), name="shopping_shared_claim"),
+        ]
         ordering = ["done", "created_at", "id"]
+
+
+class ChangeNotice(models.Model):
+    """Bounded coalesced delivery marker; never stores entry data or device secrets."""
+    member = models.ForeignKey(Membership, on_delete=models.CASCADE)
+    category = models.CharField(max_length=8, choices=[
+        ("events", "Termine"), ("tasks", "Aufgaben"), ("shopping", "Einkauf")])
+    generation = models.UUIDField(default=uuid.uuid4, editable=False)
+    queued_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["member", "category"], name="one_pending_change_category"),
+            models.CheckConstraint(condition=Q(category__in=["events", "tasks", "shopping"]),
+                                   name="valid_change_category"),
+        ]
 
 
 class CreationReceipt(models.Model):

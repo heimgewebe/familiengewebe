@@ -10,6 +10,7 @@ from django.http import Http404
 from .models import Membership, Event, Task, ShoppingItem, Owned, CreationReceipt
 from .calendar_core import expand, MAX_CANDIDATES, series_bounds, occurrence_value, event_zone, next_task_due
 from .appearance import normalize_color, MAX_WARNING_MINUTES
+from .changes import enqueue_change
 from datetime import timedelta
 
 
@@ -85,7 +86,8 @@ def task_context(row, member):
     role = ("private" if row.visibility == "private" else
             "unassigned" if row.assignee_id is None else
             "mine" if row.assignee_id == member.pk else "other")
-    return {"responsibility": role, "preparation": row.preparation_for_id is not None}
+    return {"responsibility": role, **(
+        {"preparation": row.preparation_for_id is not None} if isinstance(row, Task) else {})}
 
 
 def create_preparation(member, event, data):
@@ -145,6 +147,7 @@ def create_entry(member, form, *, preparation=None):
     # A failed insert rolls back the receipt too. A concurrent duplicate waits
     # on the unique key and observes the committed result, never a partial one.
     row.save(force_insert=True)
+    enqueue_change(member, type(row), is_shared=row.visibility == "shared")
     return row.pk
 
 
@@ -198,18 +201,24 @@ def completion(member, model, item_id, revision, done, *, shared_only=False):
             successor.save(force_insert=True)
         if undo is not None:
             undo.delete()
+        if row.done != done:
+            enqueue_change(member, model, is_shared=row.visibility == "shared")
         return True
-    if target.update(done=done, revision=F("revision") + 1):
-        return True
-    if not rows.exists():
+    row = rows.select_for_update(of=("self",)).first()
+    if row is None:
         raise Http404
-    return False
+    if row.revision != revision or not target.update(done=done, revision=F("revision") + 1):
+        return False
+    if row.done != done:
+        enqueue_change(member, model, is_shared=row.visibility == "shared")
+    return True
 
 
 def event_form_changes(form):
     return {key: getattr(form.instance, key) for key in
             ("title", "visibility", "start", "end", "start_at", "end_at",
-             "zone", "frequency", "repeat_count", "cancelled_dates")}
+             "zone", "frequency", "repeat_count", "cancelled_dates",
+             *(name for name in sorted(PRESENTATION_FIELDS) if name in form.cleaned_data))}
 
 
 def occurrence_changes(row, action, day):
@@ -293,18 +302,25 @@ def validated_presentation_changes(changes):
     return changes
 
 
-def set_responsibility(member, item_id, revision, take):
+@transaction.atomic
+def set_responsibility(member, item_id, revision, take, *, model=Task):
     """Claim only for self. The author may also release an abandoned claim."""
-    if type(take) is not bool or not 1 <= revision < 2147483647:
+    if model not in (Task, ShoppingItem) or type(take) is not bool or not 1 <= revision < 2147483647:
         raise ValueError("Invalid assignment")
+    if not Membership.objects.filter(pk=member.pk, household_id=member.household_id,
+                                     active=True, user__is_active=True).exists():
+        return False
     eligible = Membership.objects.filter(household_id=member.household_id).values("pk")
-    row = Task.objects.filter(pk=item_id, owner_id__in=eligible, visibility="shared",
+    row = model.objects.filter(pk=item_id, owner_id__in=eligible, visibility="shared",
                               done=False, revision=revision)
     if take:
         row = row.filter(assignee=None)
     else:
         row = row.exclude(assignee=None).filter(Q(assignee=member) | Q(owner=member))
-    return bool(row.update(assignee=member if take else None, revision=F("revision") + 1))
+    if not row.update(assignee=member if take else None, revision=F("revision") + 1):
+        return False
+    enqueue_change(member, model, is_shared=True)
+    return True
 
 
 @transaction.atomic
@@ -319,6 +335,12 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
     rows = Event.objects.filter(pk=item_id, owner=member, removed=False)
     if shared_only:
         rows = rows.filter(visibility=Owned.Visibility.SHARED)
+    previous = rows.select_for_update(of=("self",)).filter(revision=revision).first()
+    if previous is None:
+        if not rows.exists():
+            raise Http404
+        return False
+    meaningful = any(getattr(previous, k) != v for k, v in changes.items())
     date_fields = {"start", "end", "frequency", "repeat_count", "occurrence_overrides"}
     if date_fields & set(changes):
         current = rows.filter(revision=revision).values(*sorted(date_fields)).first()
@@ -352,11 +374,17 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
                         delta["due"] = due
                 if delta:
                     Task.objects.filter(pk=task.pk).update(**delta, revision=F("revision") + 1)
+                    enqueue_change(member, Task, was_shared=task.visibility == "shared",
+                                   is_shared=delta.get("visibility", task.visibility) == "shared")
+        if meaningful:
+            enqueue_change(member, Event, was_shared=previous.visibility == "shared",
+                           is_shared=changes.get("visibility", previous.visibility) == "shared")
         return True
     if not rows.exists():
         raise Http404
     return False
 
+@transaction.atomic
 def update_item(member, model, item_id, revision, changes):
     """Edit only one's own list entry; completion remains a shared action."""
     allowed = {Task: {"title", "visibility", "due", "frequency"},
@@ -369,13 +397,22 @@ def update_item(member, model, item_id, revision, changes):
     if not fields or fields - PRESENTATION_FIELDS not in (set(), allowed[model]):
         raise ValueError("Invalid item fields")
     changes = validated_presentation_changes(changes)
+    if changes.get("visibility") == "private":
+        changes["assignee"] = None
     if model is Task and "visibility" in changes:
-        if changes["visibility"] == "private":
-            changes["assignee"] = None
         # A manual edit of an open preparation makes it independent.
         changes.update(preparation_for=None, lead_days=None)
     rows = model.objects.filter(pk=item_id, owner=member)
+    previous = rows.select_for_update(of=("self",)).filter(revision=revision).first()
+    if previous is None:
+        if not rows.exists():
+            raise Http404
+        return False
+    meaningful = any(getattr(previous, k) != v for k, v in changes.items())
     if rows.filter(revision=revision).update(**changes, revision=F("revision") + 1):
+        if meaningful:
+            enqueue_change(member, model, was_shared=previous.visibility == "shared",
+                           is_shared=changes.get("visibility", previous.visibility) == "shared")
         return True
     if not rows.exists():
         raise Http404
@@ -392,5 +429,7 @@ def remove_item(member, model, item_id, revision):
             raise Http404
         if row.revision != revision:
             return False
+        shared = row.visibility == "shared"
         row.delete()
+        enqueue_change(member, model, was_shared=shared)
         return True
