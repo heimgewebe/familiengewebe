@@ -84,13 +84,48 @@ Briefing-Timer und ihr Transport bleiben bestehen. Der zusätzliche Timer
 bündelt Änderungen im 45-Sekunden-Takt; es gibt keinen zusätzlichen Server.
 
 Die Datei `/etc/familiengewebe/changes-recipients.json` (root:root, 0600)
-enthält ausschließlich eine explizit autorisierte Zuordnung aktiver numerischer
-Mitgliedschafts-IDs zu ihren jeweils unterschiedlichen bereits eingerichteten
-ntfy-Topics (32–64 Zeichen aus Buchstaben, Ziffern, Bindestrich, Unterstrich).
-Keine automatische Übernahme von Themen anderer Dienste. Ein langer Topic-Name
-ersetzt keine serverseitige Zugriffskontrolle; Empfänger und deren tatsächliche
-Zugriffsgrenzen sind vor Aktivierung zu prüfen. Niemals Topic-Werte in Git,
-Chat, argv oder Logs ausgeben. Ohne diese Datei bleibt der Versand deaktiviert.
+enthält ausschließlich explizit autorisierte Zuordnungen aktiver numerischer
+Mitgliedschafts-IDs zu getrennten persönlichen ntfy-Konten. Jeder Wert ist ein
+Objekt mit genau `topic` (32–64 Zeichen aus Buchstaben, Ziffern, Bindestrich,
+Unterstrich), `username` und `token` (ntfy-Access-Token: `tk_` und 29
+alphanumerische Zeichen). Konten, Topics und Tokens müssen jeweils eindeutig sein;
+die alte Topic-only-Map wird abgelehnt. Keine automatische Übernahme anderer
+Dienst-Credentials oder des bisher anonym lesbaren Briefing-Topics.
+
+Der Empfänger richtet sein eigenes, ausschließlich hierfür bestimmtes ntfy.sh-Konto
+und einen neuen Topic mit Reservierung **Private / deny-all** ein und meldet das
+vorgesehene Mobilgerät mit diesem Konto an. Gehostete Reservierungen benötigen
+einen entsprechend berechtigten Tarif; keine automatische Buchung. Ein eigenes
+widerrufbares Token für den Familiengewebe-Sender erstellen. ntfy-Tokens sind
+kontoweit berechtigt, nicht auf Senden oder einen Topic beschränkt. Keine
+Admin- oder dienstübergreifenden Konten verwenden. Der Sender verwendet HTTPS
+zum fest gebundenen ntfy.sh-Origin und prüft unmittelbar vor jedem POST über
+`GET /v1/account` den Kontonamen, die normale Benutzerrolle und die eigene
+deny-all-Reservierung. Fehlende, entzogene, falsche oder unlesbare Autorisierung
+verhindert den POST und damit auch den ACK. Ein Providerwechsel oder ein
+Reservierungswechsel zwischen Prüfung und POST ist dadurch nicht atomar
+ausgeschlossen. Die bestehenden beiden Briefings bleiben unverändert.
+
+Der Kontoinhaber hinterlegt die Zuordnung lokal im geschützten Credential-Pfad;
+keine Zugangsdaten, Topics oder Account-Antworten in Chat, Git, argv oder Logs.
+Vor Aktivierung die Mitgliedschaft und die persönliche Gerätebindung vor Ort
+prüfen. Die read-only Option `changes --verify-recipients` des vorhandenen
+Senders prüft mit demselben Credential die eigene Reservierung sowie den
+authentifizierten Lesezugriff und die Ablehnung anonymen Lesezugriffs. Sie sendet
+keine Nachricht und erzeugt keine Familiendaten. Beispielsweise im bestehenden
+lokalen Admin-Kontext, solange der Timer deaktiviert ist:
+
+```sh
+sudo systemd-run --wait --pipe --collect \
+  -p LoadCredential=recipients:/etc/familiengewebe/changes-recipients.json \
+  /usr/bin/python3 /opt/familiengewebe/deploy/family-briefing.py changes --verify-recipients
+```
+
+Dieser Providercheck ersetzt nicht die persönliche Gerätezuordnung. Ohne
+autorisiertes Credential, erfolgreiche Prüfung und sichere Wiederherstellung
+der neuen Credential-Datei bleibt der Timer deaktiviert. Bei Widerruf das
+betroffene Token im ntfy-Konto widerrufen und seine Zuordnung lokal entfernen;
+bereits laufende HTTP-Anfragen können nicht rückwirkend gestoppt werden.
 
 Nach `systemctl daemon-reload` und `systemd-analyze verify` den Timer nur
 bei nachgewiesener Empfängerzuordnung aktivieren. Der Versand bestätigt nach

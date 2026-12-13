@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID
 
@@ -38,19 +39,102 @@ def render(member_id, period):
     return message
 
 
-def publish(topic, message, *, opener=None):
+NTFY_ORIGIN = "https://ntfy.sh"
+
+
+def validate_destination(destination):
+    if (not isinstance(destination, dict) or set(destination) != {"topic", "username", "token"}
+            or not all(isinstance(value, str) for value in destination.values())
+            or not re.fullmatch(r"[-_A-Za-z0-9]{32,64}", destination["topic"])
+            or not re.fullmatch(r"[-_.A-Za-z0-9]{1,64}", destination["username"])
+            or not re.fullmatch(r"tk_[A-Za-z0-9]{29}", destination["token"])):
+        raise ValueError("Invalid authenticated change destination.")
+
+
+def validate_destinations(config):
+    if not isinstance(config, dict) or not 1 <= len(config) <= 32:
+        raise ValueError("Invalid change destinations.")
+    for member_id, destination in config.items():
+        if (not isinstance(member_id, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", member_id)
+                or int(member_id) > 2**63 - 1):
+            raise ValueError("Invalid change recipient.")
+        validate_destination(destination)
+    for field in ("topic", "username", "token"):
+        values = [destination[field] for destination in config.values()]
+        if field == "username":
+            values = [value.casefold() for value in values]
+        if len(set(values)) != len(values):
+            raise ValueError("Recipient accounts, topics and tokens must be distinct.")
+
+
+def require_private_reservation(destination, opener):
+    """Use the provider's current reservation authority; never log account data."""
+    validate_destination(destination)
+    request = Request(NTFY_ORIGIN + "/v1/account", method="GET",
+                      headers={"Authorization": "Bearer " + destination["token"],
+                               "Accept": "application/json", "Cache-Control": "no-cache"})
+    with opener.open(request, timeout=15) as response:
+        if response.status != 200:
+            raise RuntimeError("Notification account unavailable.")
+        raw = response.read(262145)
+    if len(raw) > 262144:
+        raise ValueError("Oversized notification account response.")
+    account = json.loads(raw)
+    if (not isinstance(account, dict) or account.get("username") != destination["username"]
+            or account.get("role") != "user"):
+        raise ValueError("Notification account identity mismatch.")
+    reservations = account.get("reservations")
+    if not isinstance(reservations, list):
+        raise ValueError("Notification reservation missing.")
+    matching = [item for item in reservations if isinstance(item, dict)
+                and item.get("topic") == destination["topic"]]
+    if len(matching) != 1 or matching[0].get("everyone") != "deny-all":
+        raise ValueError("Notification topic not privately reserved.")
+
+
+def verify_recipients(config, *, opener=None):
+    """Enrollment check only: no family entries or messages created."""
+    validate_destinations(config)
+    opener = opener or build_opener(ProxyHandler({}), NoRedirect())
+    for destination in config.values():
+        require_private_reservation(destination, opener)
+        path = NTFY_ORIGIN + "/" + destination["topic"] + "/auth"
+        with opener.open(Request(path, headers={
+                "Authorization": "Bearer " + destination["token"]}), timeout=15) as response:
+            if response.status != 200:
+                raise RuntimeError("Authenticated topic read unavailable.")
+        try:
+            with opener.open(Request(path), timeout=15):
+                pass
+        except HTTPError as exc:
+            status = exc.code
+            exc.close()
+            if status not in (401, 403):
+                raise RuntimeError("Anonymous topic access not verified.") from None
+        else:
+            raise RuntimeError("Anonymous topic access allowed.")
+
+
+def publish(topic, message, *, opener=None, destination=None):
     # Existing ntfy.sh convention: long opaque topic, never pass it in argv.
     if not re.fullmatch(r"[-_A-Za-z0-9]{32,64}", topic):
         raise ValueError("Invalid ntfy topic.")
     headers = {"Title": message["title"], "Click": message["click"],
                "Content-Type": "text/plain; charset=utf-8"}
+    opener = opener or build_opener(ProxyHandler({}), NoRedirect())
     if "sequence_id" in message:
         if not re.fullmatch(r"fg-[a-f0-9]{32}", message["sequence_id"]):
             raise ValueError("Invalid change sequence.")
+        validate_destination(destination)
+        if destination["topic"] != topic:
+            raise ValueError("Notification destination mismatch.")
+        require_private_reservation(destination, opener)
+        headers["Authorization"] = "Bearer " + destination["token"]
         headers["X-Sequence-ID"] = message["sequence_id"]
-    request = Request("https://ntfy.sh/" + topic,
+    elif destination is not None:
+        raise ValueError("Unexpected change destination for briefing.")
+    request = Request(NTFY_ORIGIN + "/" + topic,
                       data=message["body"].encode("utf-8"), method="POST", headers=headers)
-    opener = opener or build_opener(ProxyHandler({}), NoRedirect())
     with opener.open(request, timeout=15) as response:
         if not 200 <= response.status < 300:
             raise RuntimeError("Notification not accepted.")
@@ -72,18 +156,11 @@ def change_command(member_id, *args):
 
 
 def deliver_changes(config, *, dry_run=False):
-    # Explicit, local, per-member routing; no implicit topic reuse.
-    if not isinstance(config, dict) or not 1 <= len(config) <= 32:
-        raise ValueError("Invalid change destinations.")
-    for member_id, topic in config.items():
-        if (not re.fullmatch(r"[1-9][0-9]{0,18}", member_id) or int(member_id) > 2**63 - 1
-                or not isinstance(topic, str) or not re.fullmatch(r"[-_A-Za-z0-9]{32,64}", topic)):
-            raise ValueError("Invalid change destination.")
-    if len(set(config.values())) != len(config):
-        raise ValueError("Destinations must be distinct.")
+    # The legacy topic-only map is intentionally rejected.
+    validate_destinations(config)
     failures = 0
     delivered = 0
-    for member_id, topic in config.items():
+    for member_id, destination in config.items():
         try:
             message = change_command(member_id)
             if message == {"generations": []}:
@@ -100,7 +177,7 @@ def deliver_changes(config, *, dry_run=False):
                 raise ValueError("Invalid change payload.")
             if dry_run:
                 continue
-            publish(topic, message)
+            publish(destination["topic"], message, destination=destination)
             # Exact generations only: concurrent newer changes remain queued.
             args = [arg for generation in message["generations"] for arg in ("--ack", generation)]
             if change_command(member_id, *args) != {"acknowledged": True}:
@@ -111,15 +188,32 @@ def deliver_changes(config, *, dry_run=False):
     return delivered, failures
 
 
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate recipient configuration key.")
+        result[key] = value
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("period", choices=("morning", "evening", "changes"))
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--verify-recipients", action="store_true")
     args = parser.parse_args()
     try:
         credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
+        if args.verify_recipients and (args.period != "changes" or args.dry_run):
+            raise ValueError("Invalid recipient verification mode.")
         if args.period == "changes":
-            config = json.loads((credentials / "recipients").read_text(encoding="utf-8"))
+            config = json.loads((credentials / "recipients").read_text(encoding="utf-8"),
+                                object_pairs_hook=unique_object)
+            if args.verify_recipients:
+                verify_recipients(config)
+                print("Familiengewebe private recipient reservations verified; no messages sent")
+                return 0
             delivered, failures = deliver_changes(config, dry_run=args.dry_run)
             if delivered or failures:
                 print(f"Familiengewebe change delivery: accepted={delivered}, failed={failures}")
