@@ -32,6 +32,7 @@ ACL_SCOPE = "https://www.googleapis.com/auth/calendar.acls.readonly"
 SCOPES = (WRITE_SCOPE, ACL_SCOPE)
 SCOPE = " ".join(SCOPES)
 MAX_RETIREMENTS = 20000
+MAX_REMOTE_EVENTS = 10000
 MAX_STATE = 2 * 1024 * 1024
 GOOGLE = "https://www.googleapis.com/calendar/v3"
 TOKEN = "https://oauth2.googleapis.com/token"
@@ -378,7 +379,7 @@ class GoogleClient:
             if result.get("accessRole") != "owner" or not isinstance(result.get("items"), list):
                 raise Invalid("remote_calendar_not_owned_or_partial")
             for item in result["items"]:
-                if not isinstance(item, dict) or not isinstance(item.get("id"), str) or item["id"] in values or len(values) >= 10000:
+                if not isinstance(item, dict) or not isinstance(item.get("id"), str) or item["id"] in values or len(values) >= MAX_REMOTE_EVENTS:
                     raise Invalid("remote_projection_limit_or_duplicate")
                 values[item["id"]] = item
             page = result.get("nextPageToken")
@@ -396,7 +397,15 @@ class GoogleClient:
                                 payload={"id": identity, **payload}, expected=(200, 201))
         path += "/" + quote(identity, safe="") + "?sendUpdates=none"
         if action == "patch":
-            return self.request("PATCH", path, payload=payload, etag=etag)
+            # Google merges nested objects. Explicitly remove the former
+            # date/dateTime representation instead of creating an invalid
+            # start/end with both values. Preserve unrelated remote fields.
+            patch = dict(payload)
+            for field in ("start", "end"):
+                point_value = payload[field]
+                opposite = "dateTime" if "date" in point_value else "date"
+                patch[field] = {**point_value, opposite: None, "timeZone": None}
+            return self.request("PATCH", path, payload=patch, etag=etag)
         if action == "delete":
             return self.request("DELETE", path, etag=etag, expected=(204,))
         raise Invalid("unknown_action")
@@ -520,6 +529,13 @@ def counts(operations, conflicts):
                for action in ("insert", "patch", "delete")}, "conflicts": len(conflicts)}
 
 
+def capacity_usage(state, remote):
+    retired, items = len(state["epochs"]), len(remote)
+    return {"withdrawals": retired, "withdrawal_limit": MAX_RETIREMENTS,
+            "remote_items": items, "remote_limit": MAX_REMOTE_EVENTS,
+            "near_limit": retired * 5 >= MAX_RETIREMENTS * 4 or items * 5 >= MAX_REMOTE_EVENTS * 4}
+
+
 def finish_withdrawal(state, persist):
     pending = state["pending_delete"]
     logical = pending["logical"]
@@ -556,7 +572,8 @@ def synchronize(client, calendar, config, desired, *, state, persist, apply=Fals
     operations, conflicts = compute_plan(desired, remote, config.connection, state["epochs"])
     initial = counts(operations, conflicts)
     if not apply:
-        return {"mode": "plan", "planned": initial, "remaining": initial}
+        return {"mode": "plan", "planned": initial, "remaining": initial,
+                "usage": capacity_usage(state, remote)}
     for action, identity, payload, etag in operations:
         if action == "delete":
             logical = remote[identity]["extendedProperties"]["private"]["fgLogical"]
@@ -580,9 +597,11 @@ def synchronize(client, calendar, config, desired, *, state, persist, apply=Fals
     # Read back privacy and the complete target. A surviving retired ID is
     # a visible conflict rather than another delete or a new duplicate.
     client.verify_private_acl(calendar)
-    pending, conflicts = compute_plan(desired, client.snapshot(calendar),
+    final_remote = client.snapshot(calendar)
+    pending, conflicts = compute_plan(desired, final_remote,
                                       config.connection, state["epochs"])
-    return {"mode": "sync", "planned": initial, "remaining": counts(pending, conflicts)}
+    return {"mode": "sync", "planned": initial, "remaining": counts(pending, conflicts),
+            "usage": capacity_usage(state, final_remote)}
 
 
 def atomic_state(path, value):
@@ -740,6 +759,8 @@ def main():
         config = Config.load(json_object(raw))
         result = run(config, Path(os.environ["STATE_DIRECTORY"]))
         print(json.dumps(result, sort_keys=True))
+        if result.get("usage", {}).get("near_limit"):
+            print("Familiengewebe Google: projection capacity >= 80%; plan rotation before limit", file=sys.stderr)
         if result.get("mode") == "sync" and any(result["remaining"].values()):
             return 2
         return 0

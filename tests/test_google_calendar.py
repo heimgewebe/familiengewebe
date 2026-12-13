@@ -3,6 +3,7 @@ import copy
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import date, datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -255,6 +256,17 @@ class SyncTests(unittest.TestCase):
             self.sync()
         self.assertEqual(self.client.calls, [])
 
+    def test_capacity_warning_before_hard_limit_without_event_data(self):
+        self.sync()
+        with patch.object(g, "MAX_RETIREMENTS", 5), patch.object(g, "MAX_REMOTE_EVENTS", 5):
+            self.state["epochs"] = {("fg" + format(n, "064x")): 1 for n in range(4)}
+            self.client.events.update({str(n): {"id": str(n)} for n in range(3)})
+            usage = self.sync(apply=False)["usage"]
+            self.assertEqual(usage, {"withdrawals": 4, "withdrawal_limit": 5,
+                                    "remote_items": 4, "remote_limit": 5, "near_limit": True})
+            self.assertNotIn(self.identity, json.dumps(usage))
+        self.assertFalse(self.sync(apply=False)["usage"]["near_limit"])
+
     def test_manual_edit_or_foreign_collision_never_overwritten(self):
         self.sync()
         self.client.events[self.identity]["summary"] = "Extern geändert"
@@ -386,12 +398,43 @@ class ProtocolTests(unittest.TestCase):
             return b'{}'
         client = g.GoogleClient("token", send=send)
         self.assertEqual(set(client.snapshot(CALENDAR)), {"first", "second"})
-        client.apply(CALENDAR, "patch", "first", {"summary": "synthetic"}, '"old"')
+        client.apply(CALENDAR, "patch", "first", {"summary": "synthetic",
+            "start": {"date": "2026-12-13"}, "end": {"date": "2026-12-14"}}, '"old"')
         client.apply(CALENDAR, "delete", "first", None, '"new"')
         self.assertEqual(calls[-2][2]["headers"]["If-Match"], '"old"')
         self.assertEqual(calls[-1][2]["headers"]["If-Match"], '"new"')
         self.assertIn("sendUpdates=none", calls[-1][1])
         self.assertTrue(all(c[1].startswith(g.GOOGLE + "/") for c in calls))
+
+    def test_patch_nested_merge_converts_both_time_representations(self):
+        points = {"start": {"date": "2026-12-13"},
+                  "end": {"date": "2026-12-14"}}
+        calls = []
+        def send(method, url, **kwargs):
+            self.assertEqual(method, "PATCH")
+            self.assertEqual(kwargs["headers"]["If-Match"], '"bound"')
+            body = json.loads(kwargs["body"])
+            calls.append(body)
+            for field in ("start", "end"):
+                # Model Google's documented nested merge/null removal.
+                for key, value in body[field].items():
+                    if value is None:
+                        points[field].pop(key, None)
+                    else:
+                        points[field][key] = value
+                self.assertEqual(len({"date", "dateTime"} & points[field].keys()), 1)
+            return json.dumps(points).encode()
+        client = g.GoogleClient("token", send=send)
+        timed = {"start": {"dateTime": "2026-12-13T08:00:00Z"},
+                 "end": {"dateTime": "2026-12-13T09:00:00Z"}}
+        allday = {"start": {"date": "2026-12-13"}, "end": {"date": "2026-12-14"}}
+        self.assertEqual(client.apply(CALENDAR, "patch", "first", timed, '"bound"'), timed)
+        self.assertEqual(client.apply(CALENDAR, "patch", "first", allday, '"bound"'), allday)
+        self.assertIsNone(calls[0]["start"]["date"])
+        self.assertIsNone(calls[1]["end"]["dateTime"])
+        self.assertIsNone(calls[1]["end"]["timeZone"])
+        self.assertNotIn("date", timed["start"])
+        self.assertNotIn("dateTime", allday["end"])
 
     def test_no_blind_calendar_provision_retry_and_exact_recovery(self):
         calls = []
