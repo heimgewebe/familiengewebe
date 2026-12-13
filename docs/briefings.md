@@ -72,60 +72,88 @@ zurückgerollte Transaktionen erzeugen keine Meldung. Pro Empfänger und Kategor
 existiert höchstens ein Marker; es werden keine Inhalte der Einträge kopiert.
 Die drei Kategorien lassen sich in den persönlichen Einstellungen abschalten.
 
-Der vorhandene Host-Transport über ntfy.sh versendet ausschließlich den
-generischen Hinweis auf Änderungen und den Link zur authentifizierten App.
-Er verwendet keine Titel, Termine, Haushalts- oder Mitgliedschafts-IDs im
-Nachrichtentext. Die Fachanwendung benötigt weiterhin keinen Internetzugriff.
+Die Änderungs-Pushs nutzen einen eigenen nativen ntfy-Dienst auf dem bestehenden
+Commonserver. Keine kostenpflichtigen Reservierungen und keine öffentliche
+Freigabe. Die beiden bisherigen Briefings bleiben beim bisherigen Transport.
+Die Meldung enthält ausschließlich einen generischen Änderungshinweis und
+den Link zur authentifizierten App, keine Eintragstitel oder Mitgliedschafts-IDs.
 
-Nach dem regulären App-Release und der Migration 0017 die beiden Units
-`deploy/familiengewebe-changes.service` und
-`deploy/familiengewebe-changes.timer` root-owned installieren. Die vorhandenen
-Briefing-Timer und ihr Transport bleiben bestehen. Der zusätzliche Timer
-bündelt Änderungen im 45-Sekunden-Takt; es gibt keinen zusätzlichen Server.
+### Privater Broker
 
-Die Datei `/etc/familiengewebe/changes-recipients.json` (root:root, 0600)
-enthält ausschließlich explizit autorisierte Zuordnungen aktiver numerischer
-Mitgliedschafts-IDs zu getrennten persönlichen ntfy-Konten. Jeder Wert ist ein
-Objekt mit genau `topic` (32–64 Zeichen aus Buchstaben, Ziffern, Bindestrich,
-Unterstrich), `username` und `token` (ntfy-Access-Token: `tk_` und 29
-alphanumerische Zeichen). Konten, Topics und Tokens müssen jeweils eindeutig sein;
-die alte Topic-only-Map wird abgelehnt. Keine automatische Übernahme anderer
-Dienst-Credentials oder des bisher anonym lesbaren Briefing-Topics.
+Das offizielle signierte ntfy-Paketrepository verwenden
+(https://docs.ntfy.sh/install/#debianubuntu-repository); für den initialen
+Stand 2.38.4 vor Paketinstallation die Standard-Unit maskieren. Nicht das
+offene Standard-Setup starten. Native `ntfy.service` und vorhandene
+Tailscale-Serve-Identität von Familiengewebe nutzen; kein zusätzlicher
+Tailscale-Knoten, kein Funnel. Lokale Konfiguration `/etc/ntfy/server.yml`
+(root:ntfy, 0640):
 
-Der Empfänger richtet sein eigenes, ausschließlich hierfür bestimmtes ntfy.sh-Konto
-und einen neuen Topic mit Reservierung **Private / deny-all** ein und meldet das
-vorgesehene Mobilgerät mit diesem Konto an. Gehostete Reservierungen benötigen
-einen entsprechend berechtigten Tarif; keine automatische Buchung. Ein eigenes
-widerrufbares Token für den Familiengewebe-Sender erstellen. ntfy-Tokens sind
-kontoweit berechtigt, nicht auf Senden oder einen Topic beschränkt. Keine
-Admin- oder dienstübergreifenden Konten verwenden. Der Sender verwendet HTTPS
-zum fest gebundenen ntfy.sh-Origin und prüft unmittelbar vor jedem POST über
-`GET /v1/account` den Kontonamen, die normale Benutzerrolle und die eigene
-deny-all-Reservierung. Fehlende, entzogene, falsche oder unlesbare Autorisierung
-verhindert den POST und damit auch den ACK. Ein Providerwechsel oder ein
-Reservierungswechsel zwischen Prüfung und POST ist dadurch nicht atomar
-ausgeschlossen. Die bestehenden beiden Briefings bleiben unverändert.
-
-Der Kontoinhaber hinterlegt die Zuordnung lokal im geschützten Credential-Pfad;
-keine Zugangsdaten, Topics oder Account-Antworten in Chat, Git, argv oder Logs.
-Vor Aktivierung die Mitgliedschaft und die persönliche Gerätebindung vor Ort
-prüfen. Die read-only Option `changes --verify-recipients` des vorhandenen
-Senders prüft mit demselben Credential die eigene Reservierung sowie den
-authentifizierten Lesezugriff und die Ablehnung anonymen Lesezugriffs. Sie sendet
-keine Nachricht und erzeugt keine Familiendaten. Beispielsweise im bestehenden
-lokalen Admin-Kontext, solange der Timer deaktiviert ist:
-
-```sh
-sudo systemd-run --wait --pipe --collect \
-  -p LoadCredential=recipients:/etc/familiengewebe/changes-recipients.json \
-  /usr/bin/python3 /opt/familiengewebe/deploy/family-briefing.py changes --verify-recipients
+```yaml
+base-url: "https://<exakter-privater-familiengewebe-host>:8452"
+listen-http: "127.0.0.1:18084"
+auth-file: "/var/lib/ntfy/user.db"
+auth-default-access: "deny-all"
+cache-file: "/var/cache/ntfy/cache.db"
+cache-duration: "24h"
+enable-login: true
+enable-signup: false
+enable-reservations: false
+web-root: "disable"
+upstream-base-url: "https://ntfy.sh"
 ```
 
-Dieser Providercheck ersetzt nicht die persönliche Gerätezuordnung. Ohne
-autorisiertes Credential, erfolgreiche Prüfung und sichere Wiederherstellung
-der neuen Credential-Datei bleibt der Timer deaktiviert. Bei Widerruf das
-betroffene Token im ntfy-Konto widerrufen und seine Zuordnung lokal entfernen;
-bereits laufende HTTP-Anfragen können nicht rückwirkend gestoppt werden.
+Der vorhandene private Tailscale-Serve-Knoten leitet ausschließlich HTTPS
+8452 auf 127.0.0.1:18084. Port 443 und andere Routen bleiben bytegleich.
+Die native ntfy-App nutzt den exakten base-url mit Port, keine Browser-
+Session oder gemeinsame Cookies. Ein HTTP-Aufruf des lokalen Senders
+verbleibt auf Loopback. iOS bekommt über ntfy.sh/APNS nur Poll-ID,
+Topic-URL-Hash und generisches Wecksignal; der tatsächliche Inhalt wird
+durch die App authentifiziert über das Tailnet abgerufen. Bei fehlendem
+Tailnet kann lediglich die generische Meldung ankommen. Kein Beleg für
+vollständig privaten, nicht fälschbaren Apple-Wecksignaltransport.
+
+### Persönliche Konten und ACL
+
+Die native deklarative ntfy-Konfiguration ist Autorität: `auth-users`
+enthält ausschließlich normale Benutzer mit bcrypt-Passworthashes,
+`auth-access` exakt einen schreibenden Benutzer und einen lesenden
+Benutzer je freigegebener Mitgliedschaft und zufälligem Topic,
+`auth-tokens` genau ein widerrufbares Token des jeweiligen Senders.
+Keine Admin-, Wildcard- oder Anonymous-Allow-Regel; keine
+Topic-Reservierungen oder bezahlten Konten. Benutzername und ACL für
+Mitgliedschaft N: `family-send-N:<topic>:wo`, `family-recv-N:<topic>:ro`.
+Vor der Freigabe den echten lokalen Broker mit isolierten synthetischen
+Konten prüfen (authentifiziertes Schreiben und Lesen, jeweils getrennte
+Rechte; anonymes und haushaltsfremdes Lesen/Schreiben abgelehnt).
+Die aktive Mitgliedschaft und persönliche Gerätezuordnung lokal
+nachweisen; keine private Zuordnung aus bloßer Gerätebezeichnung ableiten.
+
+Die Datei `/etc/familiengewebe/changes-recipients.json` (root:root, 0600)
+enthält nur autorisierte numerische Mitgliedschafts-IDs als Schlüssel und
+Objekte mit genau `topic`, `username` (= family-send-N) und `token`.
+Topic 32–64 ASCII-Zeichen, Token 32 Zeichen einschließlich tk_. Keine
+gemeinsamen Zugangsdaten, keine Geheimnisse in Git, Chat, argv oder Logs.
+Nur der Host-Sender erhält den Schreibtoken; das Mobilgerät erhält
+ausschließlich die eigene Leseanmeldung. Die Host-Zustellung nutzt
+fest http://127.0.0.1:18084, ohne Proxy oder Redirect. Der Broker entscheidet
+nativ über jede Schreibanfrage. `changes --verify-recipients` prüft die
+lokale Senderidentität sowie abgelehnte Lesezugriffe des Senders und
+anonymer Clients; keine Nachricht wird dabei versendet. Der separate
+nachgewiesene ACL- und Gerätevertrag bleibt erforderlich.
+
+Nach der regulären Host-Übernahme die bestehenden
+`familiengewebe-changes.service` und `familiengewebe-changes.timer` verwenden,
+45-Sekunden-Takt. Kein weiterer Timer, kein App-Build. Die lokalen
+Admin-Änderungen an ntfy-Konfiguration und Empfängermap unter demselben
+`/run/lock/familiengewebe-deploy.lock` serialisieren. Erst nach geprüfter
+verschlüsselter Recovery (ntfy-Konfiguration und Empfängermap gemeinsam
+mit bestehender Recovery-Konfiguration) und persönlicher Gerätebindung
+aktivieren. Keine Wiederherstellung einer alten Benachrichtigungscache-DB;
+neuen Auth-Store aus der deklarativen Konfiguration initialisieren, alte
+Zugänge vor Freigabe widerrufen/neu einschreiben und aktive Mitgliedschaften
+neu prüfen. Der existierende Recovery-Pfad sichert auch die Tailscale-
+Identität; keine zweite Backup-Infrastruktur. Ohne Empfängermap bleibt
+Versand deaktiviert.
 
 Nach `systemctl daemon-reload` und `systemd-analyze verify` den Timer nur
 bei nachgewiesener Empfängerzuordnung aktivieren. Der Versand bestätigt nach
