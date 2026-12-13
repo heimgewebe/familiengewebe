@@ -15,6 +15,14 @@ Die Anwendung unterstützt wiederkehrende Aufgaben und einen Tagesplan aus den s
 
 Eine Aktualisierung zum Warnbeginn ist ein Wunsch an iPadOS. Bei einem verspäteten Aufruf kann ein kurzes Fenster entfallen. Die mobile Offline-Nutzung, Sprachintegration und signierten nativen Clients haben jeweils eigene Abnahmekriterien. Der Betrieb eines Scriptable-Widgets deckt diese Wege nicht ab.
 
+### Optionale Kalenderintegration
+
+[Google Kalender](docs/google-calendar.md) kann nach ausdrücklicher lokaler
+Freigabe die gemeinsame CalDAV-Projektion in einen dedizierten privaten
+Google-Kalender spiegeln. Keine private oder automatische Datenübertragung,
+kein zweiter Fachkern, kein Zugriff auf den Google-Hauptkalender. Die App
+bleibt ohne Google vollständig nutzbar.
+
 ### Alltag ab Schema 0016
 
 Das Briefing führt zum angezeigten Tag mit den aktuell offenen Listen. Vor der

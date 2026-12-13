@@ -121,10 +121,15 @@ im gleichen Compose-Projekt gegen die laufende Datenbank ausführen. Bei Fehler
 die laufende App behalten. Nach einer Wiederherstellung ohne ACL die Rechte
 auf der isolierten Zielkopie mit demselben Release-Schritt herstellen.
 
-Für einen Rückfall auf die vorherige App das kompatible Schema 0015 stehen
-lassen. Der alte Code ignoriert die Zusatzfreigabe. Ein Schema-Rückschritt
-wird bei vorhandenen Freigaben verweigert. Keine Entscheidungen zum Zweck
-eines Downgrades löschen. Vor erneuter Freigabe den vorgesehenen Umfang prüfen.
+Der aktuelle Stand verwendet Schema 0016 (Aufgabenübernahme,
+Terminvorbereitung und erweiterte Wiederholungen). Für einen App-Rückfall
+die exakt geprüfte kompatible App-/Proxy-/Adapter-Revision gemeinsam
+übernehmen; 7fdf9e33 und 06279f2c verwenden beide 0016. Keine pauschale
+Rückmigration auf 0015. Ein Schema-Rückschritt wird bei vorhandenen
+Bindungen oder neuen Wiederholungsregeln verweigert; alte Software darf
+neue fachliche Zustände nicht ignorieren. Vor Rückfall die tatsächlichen
+Felder und Revisionskompatibilität auf einer isolierten Sicherung prüfen.
+Keine Entscheidungen oder Daten zum Zweck eines Downgrades löschen.
 
 Die Images und Basis-Image-Digests sind an die Revision gebunden;
 die Anwendung startet erst nach erfolgreichen Migrationen. Ein bestehender
@@ -244,3 +249,10 @@ Der private TLS-Hostname bleibt zwingend. Keine öffentliche Freigabe oder DAV-M
 Radicale ist eine separat bezogene GPLv3-Laufzeitabhängigkeit; kein kombiniertes Image
 öffentlich verteilen, bevor die Lizenzpflichten des Gesamtwerks geklärt sind. Native
 Apple-Kalender-/DAVx5-Abnahme und unabhängiger produktiver Restore bleiben erforderlich.
+
+## Optionaler Google-Kalender
+
+Die einseitige [Google-Projektion](google-calendar.md) ist kein Bestandteil
+von App-Start, Datenbanknetz, privatem HTTPS-Eingang oder Standarddeployment.
+Nur nach separater expliziter Einwilligung und unabhängiger Recovery der
+Konfiguration und Kalenderbindung aktivieren; keine neuen eingehenden Ports.
