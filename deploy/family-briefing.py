@@ -39,7 +39,8 @@ def render(member_id, period):
     return message
 
 
-NTFY_ORIGIN = "https://ntfy.sh"
+BRIEFING_ORIGIN = "https://ntfy.sh"
+CHANGE_ORIGIN = "http://127.0.0.1:18084"
 
 
 def validate_destination(destination):
@@ -59,6 +60,8 @@ def validate_destinations(config):
                 or int(member_id) > 2**63 - 1):
             raise ValueError("Invalid change recipient.")
         validate_destination(destination)
+        if destination["username"] != "family-send-" + member_id:
+            raise ValueError("Notification sender is not bound to member.")
     for field in ("topic", "username", "token"):
         values = [destination[field] for destination in config.values()]
         if field == "username":
@@ -67,10 +70,9 @@ def validate_destinations(config):
             raise ValueError("Recipient accounts, topics and tokens must be distinct.")
 
 
-def require_private_reservation(destination, opener):
-    """Use the provider's current reservation authority; never log account data."""
-    validate_destination(destination)
-    request = Request(NTFY_ORIGIN + "/v1/account", method="GET",
+def require_sender_account(destination, opener):
+    """Check the local native account; the broker itself owns topic ACLs."""
+    request = Request(CHANGE_ORIGIN + "/v1/account", method="GET",
                       headers={"Authorization": "Bearer " + destination["token"],
                                "Accept": "application/json", "Cache-Control": "no-cache"})
     with opener.open(request, timeout=15) as response:
@@ -83,36 +85,31 @@ def require_private_reservation(destination, opener):
     if (not isinstance(account, dict) or account.get("username") != destination["username"]
             or account.get("role") != "user"):
         raise ValueError("Notification account identity mismatch.")
-    reservations = account.get("reservations")
-    if not isinstance(reservations, list):
-        raise ValueError("Notification reservation missing.")
-    matching = [item for item in reservations if isinstance(item, dict)
-                and item.get("topic") == destination["topic"]]
-    if len(matching) != 1 or matching[0].get("everyone") != "deny-all":
-        raise ValueError("Notification topic not privately reserved.")
+
+
+def require_read_denied(path, opener, token=None):
+    headers = {"Authorization": "Bearer " + token} if token is not None else {}
+    try:
+        with opener.open(Request(path, headers=headers), timeout=15):
+            pass
+    except HTTPError as exc:
+        status = exc.code
+        exc.close()
+        if status not in (401, 403):
+            raise RuntimeError("Notification access denial not verified.") from None
+    else:
+        raise RuntimeError("Unexpected notification read access.")
 
 
 def verify_recipients(config, *, opener=None):
-    """Enrollment check only: no family entries or messages created."""
+    """Read-only sender/anonymous probe. Recipient and write ACLs are separate."""
     validate_destinations(config)
     opener = opener or build_opener(ProxyHandler({}), NoRedirect())
     for destination in config.values():
-        require_private_reservation(destination, opener)
-        path = NTFY_ORIGIN + "/" + destination["topic"] + "/auth"
-        with opener.open(Request(path, headers={
-                "Authorization": "Bearer " + destination["token"]}), timeout=15) as response:
-            if response.status != 200:
-                raise RuntimeError("Authenticated topic read unavailable.")
-        try:
-            with opener.open(Request(path), timeout=15):
-                pass
-        except HTTPError as exc:
-            status = exc.code
-            exc.close()
-            if status not in (401, 403):
-                raise RuntimeError("Anonymous topic access not verified.") from None
-        else:
-            raise RuntimeError("Anonymous topic access allowed.")
+        require_sender_account(destination, opener)
+        path = CHANGE_ORIGIN + "/" + destination["topic"] + "/auth"
+        require_read_denied(path, opener, destination["token"])
+        require_read_denied(path, opener)
 
 
 def publish(topic, message, *, opener=None, destination=None):
@@ -122,18 +119,21 @@ def publish(topic, message, *, opener=None, destination=None):
     headers = {"Title": message["title"], "Click": message["click"],
                "Content-Type": "text/plain; charset=utf-8"}
     opener = opener or build_opener(ProxyHandler({}), NoRedirect())
+    origin = BRIEFING_ORIGIN
     if "sequence_id" in message:
         if not re.fullmatch(r"fg-[a-f0-9]{32}", message["sequence_id"]):
             raise ValueError("Invalid change sequence.")
         validate_destination(destination)
         if destination["topic"] != topic:
             raise ValueError("Notification destination mismatch.")
-        require_private_reservation(destination, opener)
+        # The private local ntfy broker enforces native deny-all and write-only ACLs.
+        # Never send these credentials to the public briefing provider.
+        origin = CHANGE_ORIGIN
         headers["Authorization"] = "Bearer " + destination["token"]
         headers["X-Sequence-ID"] = message["sequence_id"]
     elif destination is not None:
         raise ValueError("Unexpected change destination for briefing.")
-    request = Request(NTFY_ORIGIN + "/" + topic,
+    request = Request(origin + "/" + topic,
                       data=message["body"].encode("utf-8"), method="POST", headers=headers)
     with opener.open(request, timeout=15) as response:
         if not 200 <= response.status < 300:
@@ -212,7 +212,7 @@ def main():
                                 object_pairs_hook=unique_object)
             if args.verify_recipients:
                 verify_recipients(config)
-                print("Familiengewebe private recipient reservations verified; no messages sent")
+                print("Familiengewebe local sender identities and denied reads verified; no messages sent")
                 return 0
             delivered, failures = deliver_changes(config, dry_run=args.dry_run)
             if delivered or failures:
