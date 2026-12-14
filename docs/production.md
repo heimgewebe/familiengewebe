@@ -147,6 +147,54 @@ docker compose -p familiengewebe --env-file /etc/familiengewebe/runtime.env exec
 Weitere Mitglieder mit `--household-id <ID>` hinzufügen. Passwort nur an
 der interaktiven, nicht protokollierten Eingabe.
 
+## Persönliche ntfy-Einschreibung auf dem Commonserver
+
+Der Host-Helfer `deploy/familiengewebe-ntfy-einschreiben.py` ist für den
+bestehenden nativen privaten Broker ntfy 2.38.4 und den geprüften
+Familiengewebe-Hoststand `3c70c40d` bestimmt. Er ist kein neuer
+Remote-Secret-Dienst. Aus dem geschützten, geprüften Commit ausschließlich
+diesen Helfer als root:root mit Modus 0700 unter
+`/usr/local/sbin/familiengewebe-ntfy-einschreiben` installieren.
+Vorhandene abweichende Dateien nicht blind überschreiben; Quell- und
+Ziel-SHA256 abgleichen. Der App-Checkout, Container, Broker und Timer
+bleiben bei dieser Host-Only-Auslieferung unverändert.
+
+Der nicht schreibende Vorabtest prüft die tatsächliche native Version,
+den privaten Ursprung, den aktiven Broker, die vorhandenen Root-Dateirechte,
+den gemeinsamen Deployment-Lock, den leeren Anmeldestand, den deaktivierten
+Änderungstimer und die bestehende autorisierte Mitgliedschaft:
+
+```sh
+sudo /usr/local/sbin/familiengewebe-ntfy-einschreiben --check
+```
+
+Die eigentliche Anmeldung erfolgt ausschließlich durch den Eigentümer in
+einem vertrauenswürdigen, nicht protokollierten interaktiven Terminal
+auf dem Commonserver:
+
+```sh
+sudo /usr/local/sbin/familiengewebe-ntfy-einschreiben
+```
+
+Das Lesepasswort wird verdeckt eingegeben, der separate Schreibzugang
+lokal erzeugt. Keine Passwortübergabe über Argumente, Umgebungsvariablen,
+Chat, Tool-Ausgaben oder einen allgemeinen Remote-Proxy. Der Helfer
+verwendet feste native Programme, den bestehenden Deployment-Lock und
+`deny-all` mit getrennten Lese-/Schreibrechten. Er sendet keine Nachricht
+und aktiviert den Timer nicht. Vorhandene Anmeldungen werden nicht
+überschrieben. Bei einer offenen Transaktion nimmt ein erneuter lokaler
+Aufruf diese zunächst zurück; erst danach darf bewusst neu eingeschrieben
+werden. Nur die tatsächlich erforderlichen ntfy-Neustarts beim Ändern
+oder Zurücknehmen seiner Konfiguration sind Bestandteil der Anmeldung.
+
+Keine Freigabe des Timers bei vorhandenem Recovery- oder Staging-Marker.
+Das vorhandene verschlüsselte Backup-Paar muss nach abgeschlossener
+Einschreibung die zusammengehörigen ntfy-Dateien enthalten; ein Snapshot
+während einer unterbrochenen Einschreibung ist kein Abnahmenachweis.
+Wiederherstellung und neue persönliche Gerätebindung getrennt bestätigen.
+Erst anschließend Änderungstimer regulär aktivieren und eine natürliche
+tatsächliche Benachrichtigung auf dem autorisierten iPad nachweisen.
+
 ## Backup und Wiederherstellung
 
 Die vorhandene verschlüsselte Restic-Infrastruktur ist die Backup-Autorität.
