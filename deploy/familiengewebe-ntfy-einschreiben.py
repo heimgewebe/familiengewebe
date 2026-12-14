@@ -21,8 +21,9 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import warnings
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 ROOT = Path('/etc/familiengewebe')
@@ -43,9 +44,13 @@ SAFE_ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LANG': 'C.UTF-8',
             'DOCKER_HOST': 'unix:///var/run/docker.sock'}
 
 
+class EnrollmentError(RuntimeError):
+    """Fixed, non-sensitive diagnostic authored by this helper."""
+
+
 def require(condition, message):
     if not condition:
-        raise RuntimeError(message)
+        raise EnrollmentError(message)
 
 
 def run(args, *, data=None, check=True):
@@ -270,6 +275,7 @@ def rollback_pending(gid):
     # ntfy declarative users, ACLs and tokens are withdrawn on restart.
     # Keep the journal on any failed native readback, including restart failure.
     run(['systemctl', 'restart', 'ntfy.service'])
+    wait_broker_ready()
     require(run(['systemctl', 'is-active', 'ntfy.service']).stdout.strip() == 'active',
             'Broker-Rücknahme nicht aktiv bestätigt.')
     require_empty_native_accounts()
@@ -295,6 +301,7 @@ def apply_enrollment(before, config_bytes, map_bytes, gid, verify):
                 'Vorzustand geändert.')
         atomic_write(CONFIG, config_bytes, gid, 0o640, stage=stage_path(CONFIG, txid))
         run(['systemctl', 'restart', 'ntfy.service'])
+        wait_broker_ready()
         verify()
         atomic_write(MAP, map_bytes, ROOT_GID, 0o600, create_only=True, stage=stage_path(MAP, txid))
         require(checked_file(CONFIG, gid, 0o640) == config_bytes
@@ -331,15 +338,35 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def get(path, auth=None):
+def get(path, auth=None, *, timeout=10):
     headers = {'Authorization': auth} if auth else {}
     opener = build_opener(ProxyHandler({}), NoRedirect())
     try:
-        with opener.open(Request(ORIGIN + path, headers=headers), timeout=10) as response:
+        with opener.open(Request(ORIGIN + path, headers=headers), timeout=timeout) as response:
             return response.status, response.read(262144)
     except HTTPError as exc:
         exc.close()
         return exc.code, b''
+
+
+def wait_broker_ready(timeout=15.0):
+    # The installed unit is Type=simple: systemctl restart returning is
+    # not a listening/readiness barrier. Never authenticate before health.
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        try:
+            status, body = get('/v1/health', timeout=min(1.0, remaining))
+            if status == 200 and json.loads(body).get('healthy') is True:
+                return
+        except (URLError, OSError, ValueError, AttributeError):
+            pass
+        time.sleep(min(0.1, max(0.0, deadline - time.monotonic())))
+    raise EnrollmentError('ntfy nimmt nach dem Neustart keine gesunden HTTP-Verbindungen an.')
+
+
+def valid_reader_password(password):
+    return (len(password) >= 12 and len(password.encode()) <= 72
+            and not any(ord(ch) < 32 or ord(ch) == 127 for ch in password))
 
 
 def host_preflight(*, recovering=False):
@@ -402,9 +429,9 @@ def enroll(gid):
     print('Vorhandener Briefing-Empfänger: Mitgliedschaft', member)
     require(input('Dies ist mein eigener Familiengewebe-Zugang. Einschreiben? [ja/NEIN] ').strip() == 'ja',
             'Abgebrochen; nichts geändert.')
-    password = hidden_password('Neues, einzigartiges ntfy-Lesepasswort (mind. 16 Zeichen): ')
-    require(16 <= len(password) and len(password.encode()) <= 72 and not any(ord(ch) < 32 or ord(ch) == 127 for ch in password),
-            'Passwortlänge unzulässig.')
+    password = hidden_password('Neues, einzigartiges ntfy-Lesepasswort (mind. 12 Zeichen, Sonderzeichen optional): ')
+    require(valid_reader_password(password),
+            'Mindestens 12 Zeichen, höchstens 72 UTF-8-Bytes und keine Steuerzeichen.')
     require(password == hidden_password('Lesepasswort wiederholen: '), 'Passwörter stimmen nicht überein.')
     sender, reader = 'family-send-' + member, 'family-recv-' + member
     topic = 'fg-' + secrets.token_hex(24)
@@ -457,7 +484,12 @@ if __name__ == '__main__':
                 print('ntfy_local_enrollment_ready=true; mutation=false')
             else:
                 enroll(gid)
-    except BaseException:
-        # Never echo subprocess output or exception text containing credentials.
+    except EnrollmentError as error:
+        # Only the fixed diagnostic strings from our own checks are displayed.
+        print(str(error), file=sys.stderr)
         print('Einschreibung abgebrochen. Timer nicht aktivieren; Zustand lokal prüfen.', file=sys.stderr)
+        sys.exit(1)
+    except BaseException:
+        # Never echo subprocess output or arbitrary exception text containing credentials.
+        print('Einschreibung abgebrochen. Lokaler Befehls-, Datei- oder Verbindungsfehler; Timer nicht aktivieren.', file=sys.stderr)
         sys.exit(1)

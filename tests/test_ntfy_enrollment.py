@@ -1,4 +1,5 @@
 """Synthetic, isolated transaction tests; no production paths or ntfy process."""
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import importlib.util
 import json
 import multiprocessing
@@ -8,6 +9,7 @@ import signal
 import stat
 import subprocess
 import tempfile
+import threading
 import unittest
 from unittest import mock
 import warnings
@@ -40,6 +42,9 @@ class TransactionTests(unittest.TestCase):
         self.run = mock.patch.object(m, 'run', side_effect=self.fake_run)
         self.run.start()
         self.addCleanup(self.run.stop)
+        readiness = mock.patch.object(m, 'wait_broker_ready')
+        self.ready = readiness.start()
+        self.addCleanup(readiness.stop)
 
     def fake_run(self, args, **kw):
         if args == ['systemctl','is-active',m.TIMER]:
@@ -84,6 +89,28 @@ class TransactionTests(unittest.TestCase):
         self.assertFalse(m.present(m.pending_path()))
         self.assertFalse(list(m.ROOT.glob('.*.enrollment-*')))
         self.assertEqual(self.restarts, 1)
+
+    def test_readiness_precedes_verification_and_rollback_readback(self):
+        order = []
+        self.ready.side_effect = lambda: order.append(('ready', self.restarts))
+
+        def reject():
+            order.append(('verify', self.restarts))
+            raise RuntimeError('synthetic auth failure')
+
+        with self.assertRaises(RuntimeError):
+            self.apply(reject)
+        self.restored()
+        self.assertEqual(order, [('ready', 1), ('verify', 1), ('ready', 2)])
+
+    def test_readiness_timeout_rolls_back_without_authentication(self):
+        self.ready.side_effect = [m.EnrollmentError('synthetic readiness failure'), None]
+        verify = mock.Mock()
+        with self.assertRaises(m.EnrollmentError):
+            self.apply(verify)
+        verify.assert_not_called()
+        self.restored()
+        self.assertEqual(self.ready.call_count, 2)
 
     def test_existing_enrollment_untouched(self):
         m.MAP.write_bytes(b'other synthetic enrollment')
@@ -348,6 +375,63 @@ class TransactionTests(unittest.TestCase):
             self.assertEqual(args, (['ntfy','user','hash'],))
             self.assertNotIn('env',kw)
             self.assertEqual(kw['data'], fixture+'\n'+fixture+'\n')
+
+class ReadinessTests(unittest.TestCase):
+    def test_real_loopback_listener_becomes_ready_after_refused_connection(self):
+        class HealthHandler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200 if self.path == '/v1/health' else 404)
+                self.end_headers()
+                self.wfile.write(b'{"healthy":true}')
+
+            def log_message(self, *_args):
+                pass
+
+        # Bind without listen: the first real HTTP connection must fail.
+        server = HTTPServer(('127.0.0.1', 0), HealthHandler, bind_and_activate=False)
+        self.addCleanup(server.server_close)
+        server.server_bind()
+        origin = 'http://127.0.0.1:' + str(server.server_address[1])
+        real_get = m.get
+        thread = None
+        refused = []
+
+        def start_after_refusal(*args, **kwargs):
+            nonlocal thread
+            try:
+                return real_get(*args, **kwargs)
+            except m.URLError:
+                if thread is not None:
+                    raise
+                refused.append(True)
+                server.server_activate()
+                thread = threading.Thread(target=server.serve_forever, daemon=True)
+                thread.start()
+                raise
+
+        try:
+            with mock.patch.object(m, 'ORIGIN', origin), mock.patch.object(
+                    m, 'get', side_effect=start_after_refusal):
+                m.wait_broker_ready(timeout=2.0)
+            self.assertEqual(refused, [True])
+        finally:
+            if thread is not None:
+                server.shutdown()
+                thread.join(2)
+
+    def test_health_failure_is_bounded_and_non_sensitive(self):
+        with mock.patch.object(m, 'get', return_value=(200, b'{"healthy":false}')):
+            with self.assertRaisesRegex(m.EnrollmentError, 'gesunden HTTP'):
+                m.wait_broker_ready(timeout=0.05)
+
+    def test_plain_letters_allowed_without_composition_rules(self):
+        self.assertTrue(m.valid_reader_password('abcdefabcdef'))
+        self.assertTrue(m.valid_reader_password('one two three'))
+        self.assertFalse(m.valid_reader_password('x' * 11))
+        self.assertFalse(m.valid_reader_password('x' * 73))
+        self.assertFalse(m.valid_reader_password('x' * 12 + '\n'))
+        self.assertFalse(m.valid_reader_password('ä' * 37))
+
 
 class NativeCommandTests(unittest.TestCase):
     def test_fixed_native_binary_and_environment(self):

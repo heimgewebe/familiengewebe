@@ -176,8 +176,10 @@ auf dem Commonserver:
 sudo /usr/local/sbin/familiengewebe-ntfy-einschreiben
 ```
 
-Das Lesepasswort wird verdeckt eingegeben, der separate Schreibzugang
-lokal erzeugt. Keine Passwortübergabe über Argumente, Umgebungsvariablen,
+Das Lesepasswort wird verdeckt eingegeben (mindestens 12 Zeichen, keine
+vorgeschriebenen Sonderzeichen; einzigartig für diesen Zugang). Der separate
+Schreibzugang wird lokal erzeugt. Nach einem ntfy-Neustart wartet der Helfer
+begrenzt auf den gesunden HTTP-Endpunkt, bevor er die Identitäten prüft. Keine Passwortübergabe über Argumente, Umgebungsvariablen,
 Chat, Tool-Ausgaben oder einen allgemeinen Remote-Proxy. Der Helfer
 verwendet feste native Programme, den bestehenden Deployment-Lock und
 `deny-all` mit getrennten Lese-/Schreibrechten. Er sendet keine Nachricht
