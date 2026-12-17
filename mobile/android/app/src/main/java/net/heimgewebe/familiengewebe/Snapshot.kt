@@ -18,6 +18,11 @@ internal fun endpoint(value: String): URI {
     return uri
 }
 
+internal fun shoppingPage(widgetUrl: String): URI {
+    val source = endpoint(widgetUrl)
+    return URI(source.scheme, null, source.host, source.port, "/", "section=shopping", null)
+}
+
 internal fun validLogin(value: String) = Regex("device-[0-9a-f]{32}").matches(value)
 internal fun validSecret(value: String) = Regex("[A-Za-z0-9_-]{43}").matches(value)
 
