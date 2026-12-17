@@ -19,6 +19,16 @@ class SnapshotTest {
         assertFalse(validSecret("x"))
         assertTrue(validSecret("x".repeat(43)))
     }
+    @Test fun shoppingPageKeepsOnlyValidatedOrigin() {
+        assertEquals("https://family.invalid:8443/?section=shopping",
+            shoppingPage("https://family.invalid:8443/api/v1/widget/snapshot/").toASCIIString())
+        assertEquals("https://family.invalid/?section=shopping",
+            shoppingPage("https://family.invalid/api/v1/widget/snapshot/").toASCIIString())
+        for (invalid in listOf("https://family.invalid/api/v1/widget/snapshot/?token=x",
+            "https://a@family.invalid/api/v1/widget/snapshot/", "http://family.invalid/api/v1/widget/snapshot/")) {
+            assertThrows(Exception::class.java) { shoppingPage(invalid) }
+        }
+    }
     private val raw = """{"schema_version":1,"display_zone":"Europe/Berlin",
         "events":{"items":[{"title":"Termin","all_day":false,"start_at":"2027-01-02T08:30:00Z"}],"truncated":false,"invalid_count":0},
         "tasks":{"items":[{"title":"Aufgabe"}],"truncated":true},

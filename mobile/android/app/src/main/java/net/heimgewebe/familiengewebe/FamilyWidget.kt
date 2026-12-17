@@ -1,6 +1,8 @@
 package net.heimgewebe.familiengewebe
 
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.datastore.preferences.core.Preferences
@@ -18,10 +20,12 @@ import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.appwidget.provideContent
+import androidx.glance.appwidget.action.actionStartActivity as startBrowserActivity
 import androidx.glance.background
 import androidx.glance.unit.ColorProvider
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.layout.Column
+import androidx.glance.layout.Row
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.padding
 import androidx.glance.text.Text
@@ -63,9 +67,16 @@ class FamilyWidget : GlanceAppWidget() {
         val snapshot = display.snapshot
         val tall = LocalSize.current.height >= 220.dp
         Column(GlanceModifier.fillMaxSize().background(Color(0xFFF0F4EA))
-            .padding(12.dp).clickable(actionStartActivity<MainActivity>())) {
-            Text("Familiengewebe", style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Bold,
-                color = ColorProvider(Color(0xFF20352A))))
+            .padding(12.dp)) {
+            Row {
+                Text("Familiengewebe", modifier = GlanceModifier.clickable(actionStartActivity<MainActivity>()),
+                    style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Bold, color = ColorProvider(Color(0xFF20352A))))
+                display.shoppingUrl?.let { url ->
+                    Text("Einkauf öffnen", modifier = GlanceModifier.padding(start = 8.dp)
+                        .clickable(startBrowserActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))),
+                        style = TextStyle(fontSize = 11.sp, color = ColorProvider(Color(0xFF20352A))))
+                }
+            }
             if (snapshot == null) {
                 Text(display.status, style = TextStyle(fontSize = 12.sp, color = ColorProvider(Color(0xFF20352A))))
             } else {
