@@ -27,6 +27,9 @@ import androidx.glance.appwidget.SizeMode
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.fillMaxSize
+import androidx.glance.layout.fillMaxWidth
+import java.time.LocalDate
+import java.util.Locale
 import androidx.glance.layout.padding
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
@@ -65,7 +68,10 @@ class FamilyWidget : GlanceAppWidget() {
     }
     @Composable private fun Content(display: WidgetStore.Display) {
         val snapshot = display.snapshot
-        val tall = LocalSize.current.height >= 220.dp
+        val size = LocalSize.current
+        val tall = size.height >= 220.dp
+        val today = LocalDate.now(ZoneId.of("Europe/Berlin"))
+        val dayCount = if (!tall) 1 else if (size.width >= 300.dp) 4 else 3
         Column(GlanceModifier.fillMaxSize().background(Color(0xFFF0F4EA))
             .padding(12.dp)) {
             Row {
@@ -84,16 +90,36 @@ class FamilyWidget : GlanceAppWidget() {
                     .withZone(ZoneId.of("Europe/Berlin")).format(Instant.ofEpochMilli(display.fetchedAt))
                 Text("Stand: " + time + if (snapshot.incomplete) " · unvollständig" else "",
                     style = TextStyle(fontSize = 10.sp, color = ColorProvider(Color(0xFF42564A))))
-                Text("Termine " + snapshot.events.size + " · Aufgaben " + snapshot.tasks.size +
-                    " · Einkauf " + snapshot.shopping.size, maxLines = 1, style = TextStyle(fontSize = 11.sp, color = ColorProvider(Color(0xFF20352A))))
-                if (tall) {
-                    Section("Termine", snapshot.events.take(2))
-                    Section("Aufgaben", snapshot.tasks.take(2))
-                    Section("Einkauf", snapshot.shopping.take(2))
+                val days = snapshot.calendar(today, dayCount)
+                if (days.isEmpty()) {
+                    Section("Termine", snapshot.events.take(if (tall) 2 else 1))
                 } else {
-                    val first = snapshot.events.firstOrNull() ?: snapshot.tasks.firstOrNull()
-                        ?: snapshot.shopping.firstOrNull() ?: "Keine gemeinsamen Einträge"
-                    Text(first, maxLines = 2, style = TextStyle(fontSize = 12.sp))
+                    val firstDate = days.first().date.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.GERMAN))
+                    Text(firstDate, modifier = GlanceModifier.padding(top = 5.dp),
+                        style = TextStyle(fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ColorProvider(Color(0xFF20352A))))
+                    days.chunked(if (size.width >= 245.dp) 2 else 1).forEach { group ->
+                        Row(GlanceModifier.fillMaxWidth()) {
+                            group.forEach { day ->
+                                Column(GlanceModifier.defaultWeight().padding(end = 4.dp, top = 4.dp)
+                                    .background(if (day.date == today) Color(0xFFD8EADB) else Color(0xFFE5EDE1))
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)) {
+                                    val label = day.date.format(DateTimeFormatter.ofPattern("EEE dd.MM.", Locale.GERMAN))
+                                    Text(if (day.date == today) "Heute · " + label else label,
+                                        maxLines = 1, style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Bold))
+                                    day.entries.take(if (size.width < 245.dp) 1 else 2).forEach {
+                                        Text(it, maxLines = 1, style = TextStyle(fontSize = 10.sp))
+                                    }
+                                    if (day.entries.isEmpty()) Text("–", style = TextStyle(fontSize = 10.sp))
+                                    val hidden = day.entries.size - if (size.width < 245.dp) 1 else 2
+                                    if (hidden > 0) Text("+$hidden weitere", maxLines = 1, style = TextStyle(fontSize = 9.sp))
+                                }
+                            }
+                        }
+                    }
+                }
+                if (tall && size.height >= 250.dp) {
+                    Section("Aufgaben", snapshot.tasks.take(if (size.height >= 295.dp) 2 else 1))
+                    Section("Einkauf", snapshot.shopping.take(if (size.height >= 295.dp) 2 else 1))
                 }
             }
         }

@@ -3,6 +3,7 @@ package net.heimgewebe.familiengewebe
 import org.json.JSONObject
 import java.net.URI
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -29,8 +30,27 @@ internal fun validSecret(value: String) = Regex("[A-Za-z0-9_-]{43}").matches(val
 private fun String.takeCodePoints(limit: Int): String =
     substring(0, offsetByCodePoints(0, minOf(limit, codePointCount(0, length))))
 
+internal data class CalendarEvent(val title: String, val date: LocalDate, val end: LocalDate,
+                                  val time: String)
+internal data class CalendarDeadline(val title: String, val date: LocalDate)
+internal data class CalendarDay(val date: LocalDate, val entries: List<String>)
+
 internal data class Snapshot(val events: List<String>, val tasks: List<String>,
-                             val shopping: List<String>, val incomplete: Boolean) {
+                             val shopping: List<String>, val incomplete: Boolean,
+                             val from: LocalDate?, val until: LocalDate?,
+                             val calendarEvents: List<CalendarEvent>, val deadlines: List<CalendarDeadline>) {
+    fun calendar(today: LocalDate, maxDays: Int): List<CalendarDay> {
+        val end = until ?: return emptyList()
+        val start = from ?: return emptyList()
+        if (today < start || today >= end) return emptyList()
+        return (0 until maxDays).map { today.plusDays(it.toLong()) }.takeWhile { it < end }.map { day ->
+            val events = calendarEvents.filter { day >= it.date && day < it.end }.map {
+                (if (day > it.date && it.time != "Ganztägig") "Fortsetzung" else it.time) + " · " + it.title
+            }
+            CalendarDay(day, events + deadlines.filter { it.date == day }.map { "Fällig · " + it.title })
+        }
+    }
+
     companion object {
         fun parse(raw: String): Snapshot {
             val root = JSONObject(raw)
@@ -58,7 +78,24 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
             val incomplete = listOf("events", "tasks", "shopping").any {
                 root.getJSONObject(it).getBoolean("truncated")
             } || root.getJSONObject("events").optInt("invalid_count", 0) > 0
-            return Snapshot(events, tasks, shopping, incomplete)
+            fun date(row: JSONObject, field: String) =
+                    row.optString(field).takeIf { it.isNotBlank() }?.let { runCatching { LocalDate.parse(it) }.getOrNull() }
+            val berlin = ZoneId.of("Europe/Berlin")
+            val clock = DateTimeFormatter.ofPattern("HH:mm").withZone(berlin)
+            val calendarEvents = events.indices.mapNotNull { i ->
+                val row = root.getJSONObject("events").getJSONArray("items").getJSONObject(i)
+                val day = date(row, "start") ?: return@mapNotNull null
+                val end = date(row, "end")?.takeIf { it > day } ?: return@mapNotNull null
+                val time = if (row.getBoolean("all_day")) "Ganztägig" else clock.format(Instant.parse(row.getString("start_at")))
+                CalendarEvent(title(row), day, end, time)
+            }
+            val deadlines = tasks.indices.mapNotNull { i ->
+                val row = root.getJSONObject("tasks").getJSONArray("items").getJSONObject(i)
+                if (row.optBoolean("done")) return@mapNotNull null
+                date(row, "due")?.let { CalendarDeadline(title(row), it) }
+            }
+            return Snapshot(events, tasks, shopping, incomplete, date(root, "from"),
+                date(root, "to_exclusive"), calendarEvents, deadlines)
         }
     }
 }
