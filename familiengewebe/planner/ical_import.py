@@ -1,9 +1,8 @@
 """Bounded, intentionally loss-aware first iCalendar import."""
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from uuid import UUID, uuid5
 
-from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.http import Http404
 from icalendar import Calendar
@@ -163,7 +162,7 @@ def parse_calendar(raw, visibility):
         raise ValueError("Ungültiger Kalender.")
     result = []
     seen = set()
-    for times, event in zip(validated_times, components):
+    for times, event in zip(validated_times, components, strict=True):
         if event.name != "VEVENT" or event.errors or event.subcomponents:
             raise ValueError("Ungültiger Termin.")
         uid, title = str(event["UID"]), str(event["SUMMARY"])

@@ -1,6 +1,6 @@
 """One presentation contract; no scheduling, permissions or copied domain state."""
 import re
-from datetime import datetime, time, timedelta, timezone
+from datetime import time, timedelta, timezone
 from django.core.exceptions import ValidationError
 
 HEX = re.compile(r"#[0-9a-fA-F]{6}\Z", re.ASCII)

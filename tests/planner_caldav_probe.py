@@ -1,9 +1,18 @@
 """Disposable real-client probe of the production WSGI CalDAV adapter.
 Run through planner_caldav_probe.sh. All accounts, credentials and data synthetic.
 """
-import os,sys,pathlib,tempfile,hashlib,urllib.request,urllib.error,zipfile,io,threading,base64,secrets,hmac,types,datetime,collections
-from contextlib import contextmanager
-from email.utils import format_datetime
+import os
+import sys
+import pathlib
+import tempfile
+import hashlib
+import urllib.request
+import urllib.error
+import zipfile
+import io
+import threading
+import base64
+import datetime
 from wsgiref.simple_server import make_server,WSGIRequestHandler
 sys.path.append(sys.argv[1]+"/lib/python3.13/site-packages")
 # Never open an existing or production database from this executable probe.
@@ -37,12 +46,9 @@ if pg_probe:
     assert not connection.introspection.table_names(), "nonempty database"
 from django.core.management import call_command
 from django.contrib.auth import get_user_model
-from django.db import transaction,connections
+from django.db import connections
 from familiengewebe.planner.models import Household,Membership,Event,CalendarDevice
-from familiengewebe.planner.calendar_devices import issue_device, authenticate_device, device_membership, revoke_device
-from familiengewebe.planner.calendar_core import expand
-from familiengewebe.planner.ical_export import serialize_calendar
-from icalendar import Calendar
+from familiengewebe.planner.calendar_devices import issue_device, revoke_device
 with tempfile.TemporaryDirectory(prefix="family-dav-module-") as directory:
     raw=urllib.request.urlopen("https://files.pythonhosted.org/packages/7d/32/eb086f9bb5a7339296c57a9376728c701075aaafff20e3761e2f9c33f884/radicale-3.9.2-py3-none-any.whl",timeout=20).read(1048576)
     assert hashlib.sha256(raw).hexdigest()=="88a28c460af1f1c09745fefe1fb91aaf1b631499240eaaef5796a347b4c965ba"
@@ -50,8 +56,7 @@ with tempfile.TemporaryDirectory(prefix="family-dav-module-") as directory:
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         z.extractall(root)
     sys.path.insert(0,directory)
-    from radicale import config,auth,rights,storage,item
-    from radicale.app import Application
+    from radicale import config
     call_command("migrate",verbosity=0)
     U=get_user_model()
     a,b,c=[U.objects.create_user(username=n) for n in ("synthetic-a","synthetic-b","synthetic-c")]
@@ -175,7 +180,8 @@ with tempfile.TemporaryDirectory(prefix="family-dav-module-") as directory:
             # Keep one unchanged appointment, so the client never needs to
             # disable its intentional protection against an empty remote.
             anchor=Event.objects.create(owner=ma,title="Unchanged synthetic anchor",visibility="shared",start=d,end=d+datetime.timedelta(days=1))
-            import subprocess,json
+            import subprocess
+            import json
             client_root=root/"client"
             client_root.mkdir(mode=0o700)
             local=client_root/"calendar"

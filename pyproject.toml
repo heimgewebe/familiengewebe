@@ -1,0 +1,24 @@
+[project]
+name = "familiengewebe"
+version = "0"
+requires-python = ">=3.11"
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = ["familiengewebe/planner/migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "C90"]
+# Line length is not gated: the code base is deliberately compact and a
+# formatter run would rewrite ~6500 lines. Revisit as a separate decision.
+ignore = ["E501"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
+
+[tool.ruff.lint.per-file-ignores]
+# Tests and disposable probes favour compact fixtures; closures in loops are
+# called within the same iteration.
+"tests/*" = ["C901", "E401", "E402", "E501", "E701", "E702", "B023"]
+"familiengewebe/planner/test*.py" = ["E402", "E501", "E701", "E702", "B023"]

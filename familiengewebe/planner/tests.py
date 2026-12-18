@@ -10,7 +10,7 @@ from time import monotonic, sleep
 from unittest import skipUnless
 from unittest.mock import patch
 from django.urls import reverse
-from .models import Household, Membership, Event, Task, ShoppingItem, CreationReceipt
+from .models import Household, Membership, Event, Task, CreationReceipt
 
 
 class PlannerClient(Client):

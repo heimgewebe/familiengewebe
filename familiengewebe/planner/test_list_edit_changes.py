@@ -12,7 +12,7 @@ from django.urls import reverse
 from .forms import ShoppingForm
 from .models import ChangeNotice, Event, Household, Membership, ShoppingItem, Task
 from .services import (completion, create_entry, remove_item, set_responsibility,
-                       update_event, update_item)
+                       update_item)
 from .tests import PlannerClient
 
 

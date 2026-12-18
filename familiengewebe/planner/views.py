@@ -412,7 +412,7 @@ def _daily_plan(member, start, end, events, projection, *, shared_only):
     for key, query, fields in groups:
         rows = list(query[:51])
         section = _project(rows, fields)
-        for item, row in zip(section["items"], rows):
+        for item, row in zip(section["items"], rows, strict=False):
             item["owned"] = row.owner_id == member.pk
             item.update(task_context(row, member))
             if key == "tasks":
