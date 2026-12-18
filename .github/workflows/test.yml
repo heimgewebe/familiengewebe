@@ -19,7 +19,7 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ matrix.python }}
-      - run: python -m pip install -r requirements-test.txt
+      - run: python -m pip install -r requirements-core.txt
       - run: python -W error::ResourceWarning -m unittest discover -s tests -v
       - run: node --test tests/scriptable_widget.test.mjs
       - name: Own planner migrations and tests
@@ -47,7 +47,7 @@ jobs:
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
         with:
           python-version: '3.13'
-      - run: python -m pip install -r requirements-test.txt 'psycopg[binary]==3.3.4'
+      - run: python -m pip install -r requirements-core.txt 'psycopg[binary]==3.3.4'
       - name: Locate runner PostgreSQL tools
         run: |
           bindir="$(pg_config --bindir 2>/dev/null || true)"

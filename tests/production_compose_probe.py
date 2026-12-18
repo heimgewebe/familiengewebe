@@ -42,7 +42,7 @@ def restrictive_build_context(directory):
     context.mkdir(mode=0o700)
     inputs = subprocess.check_output([
         "git", "ls-files", "-z", "--", "compose.yaml", "Dockerfile",
-        ".dockerignore", "requirements-test.txt", "requirements-production.txt",
+        ".dockerignore", "requirements-production.lock",
         "manage.py", "familiengewebe", "deploy/gunicorn.conf.py", "deploy/Caddyfile",
     ], cwd=ROOT).split(b"\0")
     for raw_path in filter(None, inputs):
