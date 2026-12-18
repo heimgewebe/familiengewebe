@@ -208,7 +208,7 @@ class RecurringTaskConcurrencyTests(TransactionTestCase):
             finally:
                 close_old_connections()
 
-        with patch("familiengewebe.planner.offline_sync.completion", ordered_completion):
+        with patch("familiengewebe.planner.operations.completion", ordered_completion):
             with ThreadPoolExecutor(max_workers=2) as pool:
                 results = list(pool.map(finish, (owner, other)))
         self.assertCountEqual(results, [200, 409])

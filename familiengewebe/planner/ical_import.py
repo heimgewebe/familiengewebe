@@ -1,9 +1,8 @@
 """Bounded, intentionally loss-aware first iCalendar import."""
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from uuid import UUID, uuid5
 
-from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.http import Http404
 from icalendar import Calendar
@@ -25,8 +24,8 @@ EVENT_FIELDS = {"UID", "SUMMARY", "DTSTART", "DTEND", "DTSTAMP", "SEQUENCE",
 OWN_UID = re.compile(r"([0-9a-f-]{36})(?::(\d{4}-\d{2}-\d{2}))?@familiengewebe\.invalid")
 
 
-def _structure(raw):
-    """Bound and reject unsupported structures before calling external parser."""
+def _unfold(raw):
+    """Bounded RFC 5545 line unfolding."""
     if not raw or len(raw) > MAX_FILE or b"\x00" in raw:
         raise ValueError("ICS-Datei fehlt oder überschreitet 64 KiB.")
     lines = []
@@ -43,47 +42,39 @@ def _structure(raw):
         lines.pop()
     if len(lines) > 2000:
         raise ValueError("Zu viele ICS-Eigenschaften.")
-    state = "start"
-    cal = {}
-    events = []
-    for raw_line in lines:
-        if len(raw_line) > 4096:
-            raise ValueError("Zu lange ICS-Eigenschaft.")
-        line = raw_line.decode("utf-8")
-        if any(ord(ch) < 32 or ord(ch) == 127 for ch in line):
-            raise ValueError("Ungültiges Steuerzeichen.")
-        if line.upper() == "BEGIN:VCALENDAR" and state == "start":
-            state = "calendar"
-        elif line.upper() == "BEGIN:VEVENT" and state == "calendar":
-            events.append({})
-            if len(events) > MAX_EVENTS:
-                raise ValueError("Maximal 100 Termine pro Import.")
-            state = "event"
-        elif line.upper() == "END:VEVENT" and state == "event":
-            state = "calendar"
-        elif line.upper() == "END:VCALENDAR" and state == "calendar":
-            state = "end"
-        elif state in ("calendar", "event"):
-            key, sep, value = line.partition(":")
-            bits = key.split(";")
-            name = bits[0].upper()
-            target = cal if state == "calendar" else events[-1]
-            allowed = CAL_FIELDS if state == "calendar" else EVENT_FIELDS
-            if not sep or name not in allowed or name in target:
-                raise ValueError("Nicht unterstützte oder mehrfache ICS-Eigenschaft/Komponente.")
-            params = {}
-            for bit in bits[1:]:
-                param, eq, val = bit.partition("=")
-                param = param.upper()
-                if (not eq or name not in ("DTSTART", "DTEND")
-                        or param not in ("VALUE", "TZID") or param in params
-                        or not re.fullmatch(r"[A-Za-z0-9_+./-]{1,80}", val)):
-                    raise ValueError("Nicht unterstützter ICS-Parameter.")
-                params[param] = val
-            target[name] = (params, value)
-        else:
-            raise ValueError("Ungültige ICS-Komponentenfolge.")
-    if state != "end" or not events or cal.get("VERSION") != ({}, "2.0"):
+    return lines
+
+
+def _property(line, state, target):
+    key, sep, value = line.partition(":")
+    bits = key.split(";")
+    name = bits[0].upper()
+    allowed = CAL_FIELDS if state == "calendar" else EVENT_FIELDS
+    if not sep or name not in allowed or name in target:
+        raise ValueError("Nicht unterstützte oder mehrfache ICS-Eigenschaft/Komponente.")
+    params = {}
+    for bit in bits[1:]:
+        param, eq, val = bit.partition("=")
+        param = param.upper()
+        if (not eq or name not in ("DTSTART", "DTEND")
+                or param not in ("VALUE", "TZID") or param in params
+                or not re.fullmatch(r"[A-Za-z0-9_+./-]{1,80}", val)):
+            raise ValueError("Nicht unterstützter ICS-Parameter.")
+        params[param] = val
+    target[name] = (params, value)
+
+
+# (current state, upper-cased line) -> next state for component boundaries.
+TRANSITIONS = {
+    ("start", "BEGIN:VCALENDAR"): "calendar",
+    ("calendar", "BEGIN:VEVENT"): "event",
+    ("event", "END:VEVENT"): "calendar",
+    ("calendar", "END:VCALENDAR"): "end",
+}
+
+
+def _check_supported(cal, events):
+    if cal.get("VERSION") != ({}, "2.0") or not events:
         raise ValueError("Erwartet wird ein ICS-2.0-Kalender mit Terminen.")
     if cal.get("CALSCALE", ({}, "GREGORIAN"))[1].upper() != "GREGORIAN":
         raise ValueError("Nur gregorianischer Kalender unterstützt.")
@@ -98,6 +89,33 @@ def _structure(raw):
                 or spec.get("LOCATION", ({}, ""))[1] != ""
                 or spec.get("DESCRIPTION", ({}, ""))[1] != ""):
             raise ValueError("Termin enthält nicht abbildbare Status-, Orts- oder Textangaben.")
+
+
+def _structure(raw):
+    """Bound and reject unsupported structures before calling external parser."""
+    state = "start"
+    cal = {}
+    events = []
+    for raw_line in _unfold(raw):
+        if len(raw_line) > 4096:
+            raise ValueError("Zu lange ICS-Eigenschaft.")
+        line = raw_line.decode("utf-8")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in line):
+            raise ValueError("Ungültiges Steuerzeichen.")
+        following = TRANSITIONS.get((state, line.upper()))
+        if following == "event":
+            events.append({})
+            if len(events) > MAX_EVENTS:
+                raise ValueError("Maximal 100 Termine pro Import.")
+        if following:
+            state = following
+        elif state in ("calendar", "event"):
+            _property(line, state, cal if state == "calendar" else events[-1])
+        else:
+            raise ValueError("Ungültige ICS-Komponentenfolge.")
+    if state != "end":
+        raise ValueError("Erwartet wird ein ICS-2.0-Kalender mit Terminen.")
+    _check_supported(cal, events)
     return events
 
 
@@ -163,7 +181,7 @@ def parse_calendar(raw, visibility):
         raise ValueError("Ungültiger Kalender.")
     result = []
     seen = set()
-    for times, event in zip(validated_times, components):
+    for times, event in zip(validated_times, components, strict=True):
         if event.name != "VEVENT" or event.errors or event.subcomponents:
             raise ValueError("Ungültiger Termin.")
         uid, title = str(event["UID"]), str(event["SUMMARY"])

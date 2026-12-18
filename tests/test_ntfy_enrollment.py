@@ -361,7 +361,7 @@ class TransactionTests(unittest.TestCase):
 
     def test_no_visible_getpass_fallback(self):
         def fallback(_prompt):
-            warnings.warn('synthetic echo fallback', m.getpass.GetPassWarning)
+            warnings.warn('synthetic echo fallback', m.getpass.GetPassWarning, stacklevel=2)
             self.fail('must not proceed to fallback input')
         with mock.patch.object(m.getpass,'getpass',side_effect=fallback):
             with self.assertRaises(m.getpass.GetPassWarning): m.hidden_password('fixture prompt')

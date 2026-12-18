@@ -1,9 +1,9 @@
-from datetime import date, datetime, timezone as utc
+from datetime import date
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
-from .appearance import presentation, normalize_color, validate_themes
+from .appearance import normalize_color, validate_themes
 from .calendar_core import expand
 from .models import Household, Membership, Event, Task, ShoppingItem
 from .services import completion

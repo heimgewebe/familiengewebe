@@ -1,5 +1,12 @@
 """Real Chrome regression; synthetic loopback only. Run with --with-import on import-capable revisions."""
-import os,sys,subprocess,tempfile,select,secrets,time,shutil
+import os
+import sys
+import subprocess
+import tempfile
+import select
+import secrets
+import time
+import shutil
 from pathlib import Path
 
 

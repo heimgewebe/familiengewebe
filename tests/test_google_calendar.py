@@ -479,7 +479,6 @@ class ProtocolTests(unittest.TestCase):
 
 def dav_probe():
     """Actual Django/Radicale WSGI REPORT, isolated DB, synthetic Google."""
-    import base64
     import io
     import os
     from wsgiref.util import setup_testing_defaults

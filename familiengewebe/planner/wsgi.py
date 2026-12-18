@@ -1,4 +1,4 @@
-"""One existing Gunicorn worker; /dav/ uses device Basic auth, all else Django."""
+"""WSGI entry point: /dav/ uses device Basic auth, all else Django."""
 from django.core.wsgi import get_wsgi_application
 from django.conf import settings
 from django.db import close_old_connections
@@ -6,7 +6,7 @@ from django.http.request import split_domain_port, validate_host
 
 django_application = get_wsgi_application()
 
-from .caldav import build_application, principal, MAX_REQUEST_BYTES
+from .caldav import build_application, principal, MAX_REQUEST_BYTES  # noqa: E402 (after Django setup)
 
 dav_application = build_application()
 READ_METHODS = {"GET", "HEAD", "OPTIONS", "PROPFIND", "REPORT"}
