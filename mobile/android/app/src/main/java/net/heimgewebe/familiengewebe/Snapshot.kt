@@ -41,6 +41,8 @@ internal fun validSecret(value: String) = Regex("[A-Za-z0-9_-]{43}").matches(val
 private fun String.takeCodePoints(limit: Int): String =
     substring(0, offsetByCodePoints(0, minOf(limit, codePointCount(0, length))))
 
+internal fun listCount(loaded: Int, truncated: Boolean) = "$loaded" + if (truncated) "+" else ""
+
 internal data class WidgetMark(val rgb: Long? = null, val important: Boolean = false)
 internal data class WidgetChip(val title: String, val mark: WidgetMark)
 internal data class CalendarEvent(val title: String, val date: LocalDate, val end: LocalDate,
@@ -62,7 +64,8 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
                              val shopping: List<String>, val incomplete: Boolean,
                              val from: LocalDate?, val until: LocalDate?,
                              val calendarEvents: List<CalendarEvent>, val deadlines: List<CalendarDeadline>,
-                             val taskChips: List<WidgetChip>, val shoppingChips: List<WidgetChip>) {
+                             val taskChips: List<WidgetChip>, val shoppingChips: List<WidgetChip>,
+                             val tasksTruncated: Boolean, val shoppingTruncated: Boolean) {
     fun calendar(today: LocalDate, maxDays: Int): List<CalendarDay> {
         val end = until ?: return emptyList()
         val start = from ?: return emptyList()
@@ -123,7 +126,9 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
                 tasks.mapIndexed { i, label -> WidgetChip(label, widgetMark(
                     root.getJSONObject("tasks").getJSONArray("items").getJSONObject(i))) },
                 shopping.mapIndexed { i, label -> WidgetChip(label, widgetMark(
-                    root.getJSONObject("shopping").getJSONArray("items").getJSONObject(i))) })
+                    root.getJSONObject("shopping").getJSONArray("items").getJSONObject(i))) },
+                root.getJSONObject("tasks").getBoolean("truncated"),
+                root.getJSONObject("shopping").getBoolean("truncated"))
         }
     }
 }
