@@ -32,6 +32,7 @@ import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.fillMaxSize
 import androidx.glance.layout.fillMaxWidth
+import androidx.glance.layout.height
 import java.time.LocalDate
 import java.util.Locale
 import androidx.glance.layout.padding
@@ -67,7 +68,7 @@ class FamilyWidget : GlanceAppWidget() {
         provideContent {
             val revision = currentState<Preferences>()[refreshRevision]
             val display = remember(revision) { WidgetStore.display(context) }
-            Content(display)
+            Content(display, context.resources.configuration.fontScale)
         }
     }
     private val canvas = Color(0xFF10141B)
@@ -88,8 +89,8 @@ class FamilyWidget : GlanceAppWidget() {
             fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, color = ColorProvider(color)))
     }
 
-    @Composable private fun Chip(value: WidgetChip) {
-        Row(GlanceModifier.fillMaxWidth().padding(top = 2.dp).cornerRadius(7.dp)
+    @Composable private fun Chip(value: WidgetChip, height: Int) {
+        Row(GlanceModifier.fillMaxWidth().height(height.dp).padding(top = 2.dp).cornerRadius(7.dp)
             .background(tile).padding(horizontal = 5.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically) {
             val tint = value.mark.rgb?.let { Color(0xFF000000L or it) } ?: accent
@@ -102,14 +103,15 @@ class FamilyWidget : GlanceAppWidget() {
         }
     }
 
-    @Composable private fun Content(display: WidgetStore.Display) {
+    @Composable private fun Content(display: WidgetStore.Display, fontScale: Float) {
         val size = LocalSize.current
         val large = size.height >= 220.dp
         val wide = size.width >= 245.dp
         val today = LocalDate.now(ZoneId.of("Europe/Berlin"))
         val snapshot = display.snapshot
+        val metrics = WidgetMetrics(fontScale)
         Column(GlanceModifier.fillMaxSize().background(canvas).padding(10.dp)) {
-            Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(GlanceModifier.fillMaxWidth().height(metrics.header.dp), verticalAlignment = Alignment.CenterVertically) {
                 Caption("Familiengewebe", bold = true, size = 15,
                     modifier = GlanceModifier.defaultWeight().clickable(actionStartActivity<MainActivity>()))
                 if (snapshot != null) {
@@ -122,12 +124,23 @@ class FamilyWidget : GlanceAppWidget() {
                 Text(display.status, maxLines = 2, style = TextStyle(fontSize = 11.sp, color = ColorProvider(muted)))
             } else {
                 val days = snapshot.calendar(today, if (large && wide) 4 else if (large) 2 else 1)
+                val groups = days.chunked(if (large && wide) 2 else 1)
+                val calendarEntries = if (size.height >= 285.dp) 2 else 1
+                val rows = metrics.listRows(size.height.value, groups.map { group ->
+                    group.maxOf { day ->
+                        val count = day.chips.size
+                        if (count == 0) metrics.dayLabel
+                        else count.coerceAtMost(calendarEntries) * metrics.chip +
+                            if (count > calendarEntries) metrics.dayLabel else 0
+                    }
+                })
                 val calUrl = display.sectionUrls[WidgetSection.CALENDAR]
                 Column(GlanceModifier.fillMaxWidth().padding(top = 4.dp).cornerRadius(10.dp)
                     .background(panel).open(calUrl).padding(6.dp)) {
                     val month = today.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.GERMAN))
-                    Caption(if (wide) "Kalender · " + month + "  ›" else "Kalender  ›", accent, true, 11)
-                    days.chunked(if (large && wide) 2 else 1).forEach { group ->
+                    Caption(if (wide) "Kalender · " + month + "  ›" else "Kalender  ›", accent, true, 11,
+                        modifier = GlanceModifier.height(metrics.heading.dp))
+                    groups.forEach { group ->
                         Row(GlanceModifier.fillMaxWidth()) {
                             group.forEach { day ->
                                 Column(GlanceModifier.defaultWeight().padding(end = 3.dp, top = 3.dp)
@@ -135,42 +148,39 @@ class FamilyWidget : GlanceAppWidget() {
                                     .open(calUrl).padding(horizontal = 5.dp, vertical = 3.dp)) {
                                     val label = day.date.format(DateTimeFormatter.ofPattern("EEE dd.MM.", Locale.GERMAN))
                                     Caption(if (day.date == today) "Heute · " + label else label,
-                                        if (day.date == today) accent else ink, true, 10)
-                                    val entries = if (size.height >= 285.dp) 2 else 1
-                                    day.chips.take(entries).forEach { Chip(it) }
-                                    if (day.chips.isEmpty()) Caption("Keine Einträge", muted, size = 9)
-                                    if (day.chips.size > entries) Caption("+${day.chips.size - entries} weitere", muted, size = 9)
+                                        if (day.date == today) accent else ink, true, 10,
+                                        modifier = GlanceModifier.height(metrics.dayLabel.dp))
+                                    day.chips.take(calendarEntries).forEach { Chip(it, metrics.chip) }
+                                    if (day.chips.isEmpty()) Caption("Keine Einträge", muted, size = 9,
+                                        modifier = GlanceModifier.height(metrics.dayLabel.dp))
+                                    if (day.chips.size > calendarEntries) Caption("Weitere im Kalender", muted, size = 9,
+                                        modifier = GlanceModifier.height(metrics.dayLabel.dp))
                                 }
                             }
                         }
                     }
-                    if (days.isEmpty()) Caption("Keine Tagesansicht verfügbar", muted, size = 9)
-                }
-                val rows = when {
-                    size.height >= 305.dp -> 4
-                    size.height >= 265.dp -> 3
-                    large -> 1
-                    else -> 0
                 }
                 Row(GlanceModifier.fillMaxWidth().padding(top = 4.dp)) {
                     ListCard("Aufgaben", snapshot.taskChips, display.sectionUrls[WidgetSection.TASKS],
-                        GlanceModifier.defaultWeight().padding(end = 3.dp), rows)
+                        GlanceModifier.defaultWeight().padding(end = 3.dp), rows, metrics)
                     ListCard("Einkauf", snapshot.shoppingChips, display.sectionUrls[WidgetSection.SHOPPING],
-                        GlanceModifier.defaultWeight().padding(start = 3.dp), rows)
+                        GlanceModifier.defaultWeight().padding(start = 3.dp), rows, metrics)
                 }
             }
         }
     }
 
     @Composable private fun ListCard(label: String, values: List<WidgetChip>, url: String?,
-                                     modifier: GlanceModifier, limit: Int) {
+                                     modifier: GlanceModifier, limit: Int, metrics: WidgetMetrics) {
         Column(modifier.cornerRadius(10.dp).background(panel).open(url).padding(6.dp)) {
-            Caption("$label  ${values.size}  ›", accent, true, 10)
-            values.take(limit).forEach { Chip(it) }
-            if (limit > 0) {
-                if (values.isEmpty()) Caption("Keine offenen", muted, size = 9)
-                else if (values.size > limit) Caption("+${values.size - limit} weitere", muted, size = 9)
+            Caption("$label  ${values.size}  ›", accent, true, 10,
+                modifier = GlanceModifier.height(metrics.heading.dp))
+            // Nested groups keep each Glance Column within its direct-child limit.
+            values.take(limit).chunked(8).forEach { group ->
+                Column(GlanceModifier.fillMaxWidth()) { group.forEach { Chip(it, metrics.chip) } }
             }
+            if (limit > 0 && values.isEmpty()) Caption("Keine offenen", muted, size = 9,
+                modifier = GlanceModifier.height(metrics.dayLabel.dp))
         }
     }
 }
