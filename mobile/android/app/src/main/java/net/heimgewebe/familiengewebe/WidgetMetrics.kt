@@ -36,7 +36,12 @@ internal class WidgetMetrics(fontScale: Float) {
             dayRows[index] = lines
             return true
         }
-        fun current() = WidgetPlan(false, dayRows.toList(), shown)
+        fun current(): WidgetPlan {
+            val hiddenCalendar = shown == 0 && calendarCounts.any { it > 0 } &&
+                calendarCounts.indices.none { calendarCounts[it] > 0 && dayRows[it] > 0 }
+            return if (hiddenCalendar) WidgetPlan(true, emptyList(), 0)
+                else WidgetPlan(false, dayRows.toList(), shown)
+        }
 
         // Choose a prefix of one order for this snapshot. Increasing the height can then
         // add detail, but a calendar expansion cannot take back an already visible list row.

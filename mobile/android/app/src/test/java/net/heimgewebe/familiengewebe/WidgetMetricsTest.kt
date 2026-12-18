@@ -12,6 +12,13 @@ class WidgetMetricsTest {
         assertTrue(16 + large.header + 3 + large.heading + large.chip <= 110)
     }
 
+    @Test fun calendarOnlyShowsARealPreviewAtMinimumHeight() {
+        val m = WidgetMetrics(1f)
+        assertTrue(m.plan(110f, listOf(3, 0), 0).compact)
+        assertTrue(m.plan(110f, listOf(0, 3), 0).compact)
+        assertFalse(m.plan(300f, listOf(0, 3), 0).compact)
+    }
+
     @Test fun growingTheWidgetDoesNotTakeAwayVisibleListRows() {
         for (scale in listOf(1f, 1.5f, 2f)) for (counts in listOf(listOf(0, 0), listOf(3, 3), listOf(0, 3))) {
             val m = WidgetMetrics(scale)

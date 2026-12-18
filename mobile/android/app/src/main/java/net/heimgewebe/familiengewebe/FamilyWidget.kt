@@ -125,9 +125,13 @@ class FamilyWidget : GlanceAppWidget() {
             if (snapshot == null) {
                 Text(display.status, maxLines = 2, style = TextStyle(fontSize = 11.sp, color = ColorProvider(muted)))
             } else if (plan.compact) {
-                val todayChip = dayGroups.firstOrNull()?.firstOrNull()?.chips?.firstOrNull()
+                val nextDay = dayGroups.asSequence().flatten().firstOrNull { it.chips.isNotEmpty() }
+                val nextChip = nextDay?.chips?.firstOrNull()?.let { chip ->
+                    if (nextDay.date == today) chip else chip.copy(title =
+                        nextDay.date.format(DateTimeFormatter.ofPattern("dd.MM.")) + " · " + chip.title)
+                }
                 val preview = when {
-                    todayChip != null -> todayChip to WidgetSection.CALENDAR
+                    nextChip != null -> nextChip to WidgetSection.CALENDAR
                     snapshot.taskChips.isNotEmpty() -> snapshot.taskChips.first() to WidgetSection.TASKS
                     snapshot.shoppingChips.isNotEmpty() -> snapshot.shoppingChips.first() to WidgetSection.SHOPPING
                     else -> null
