@@ -2,10 +2,10 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-green; icon-glyph: calendar-alt;
 // Familiengewebe: read-only presentation of the existing shared widget API.
-// Version 9: quiet compact chips and optional member/entry appearance metadata.
+// Version 10: dark slate surfaces, mint highlights and colored entry chips.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 9;
+const VERSION = 10;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -61,7 +61,7 @@ function readOptionalDate(item) {
   return null;
 }
 function entryAppearance(item, now) {
-  // Optional additive metadata: an old backend keeps the neutral V7 palette.
+  // Optional additive metadata: an old backend keeps the neutral palette.
   const a = item && item.appearance;
   if (!a || typeof a !== 'object' || Array.isArray(a)) return undefined;
   const color = typeof a.color === 'string' && /^#[0-9a-f]{6}$/i.test(a.color) ? a.color : '';
@@ -196,32 +196,27 @@ function clearConfig() {
   for (const key of LEGACY_KEYS) if (Keychain.contains(key)) Keychain.remove(key);
 }
 function palette() {
-  const dyn = (a, b) => Color.dynamic(new Color(a), new Color(b));
+  // Always dark on the Home Screen, even when iPadOS uses light appearance.
   return {
-    bg: dyn('#F7F9F6', '#17221E'),
-    fg: dyn('#172B22', '#F1F6F2'),
-    muted: dyn('#53665D', '#B0C4B7'),
-    accent: dyn('#1F6549', '#90D9AC'),
-    accentSoft: dyn('#DDEDE1', '#20382F'),
-    card: dyn('#E8F0E8', '#294338'),
-    card2: dyn('#EEF4EE', '#223730'),
-    line: dyn('#D3E1D5', '#365348'),
-    overdue: dyn('#973C29', '#FFC5B1'),
-    overdueSoft: dyn('#F2E0D9', '#54352D')
+    bg: new Color('#11161D'),
+    fg: new Color('#F2F6FB'),
+    muted: new Color('#B9C5D2'),
+    accent: new Color('#A6E5CD'),
+    accentSoft: new Color('#243A38'),
+    card: new Color('#273440'),
+    card2: new Color('#1D2732'),
+    weekend: new Color('#18212B'),
+    overdue: new Color('#FFC0AE'),
+    overdueSoft: new Color('#462C2E')
   };
 }
 function tintedChip(appearance) {
   if (!appearance || !/^#[0-9a-f]{6}$/i.test(appearance.color)) return null;
   const rgb = [1,3,5].map(i => parseInt(appearance.color.slice(i,i+2),16));
-  const mix = (base, weight) => rgb.map((n,i) => Math.round(base[i]*(1-weight)+n*weight));
-  const hex = ns => '#'+ns.map(n=>n.toString(16).padStart(2,'0')).join('');
-  const foreground = ns => {
-    const v=ns.map(n=>n/255).map(n=>n<=.04045?n/12.92:((n+.055)/1.055)**2.4);
-    return .2126*v[0]+.7152*v[1]+.0722*v[2]>.179?'#000000':'#FFFFFF';
-  };
-  const light=mix([246,244,239],.30), dark=mix([34,55,47],.42);
-  return {bg:Color.dynamic(new Color(hex(light)),new Color(hex(dark))),
-    fg:Color.dynamic(new Color(foreground(light)),new Color(foreground(dark)))};
+  const slate = [35, 46, 58];
+  const tint = rgb.map((n,i) => Math.round(slate[i] * 0.70 + n * 0.30));
+  const hex = ns => '#' + ns.map(n => n.toString(16).padStart(2,'0')).join('');
+  return {bg: new Color(hex(tint)), fg: new Color('#FFFFFF')};
 }
 function txt(parent, s, size, color, bold = false, lines = 1, opacity = 1) {
   const t = parent.addText(String(s));
@@ -293,8 +288,8 @@ function addDayCell(parent, cell, p, metrics, isFirst) {
   col.layoutVertically();
   col.size = new Size(cell.width, metrics.height);
   const weekend = d.date.getUTCDay() === 0 || d.date.getUTCDay() === 6;
-  col.backgroundColor = isFirst ? p.accentSoft : weekend ? p.bg : p.card2;
-  col.cornerRadius = 7;
+  col.backgroundColor = isFirst ? p.accentSoft : weekend ? p.weekend : p.card2;
+  col.cornerRadius = 9;
   const compact = metrics.height < 100;
   col.setPadding(compact ? 4 : 6, occupied ? 5 : 3, compact ? 3 : 5, occupied ? 5 : 3);
   col.spacing = compact ? 1 : 2;
@@ -325,7 +320,7 @@ function addDayCell(parent, cell, p, metrics, isFirst) {
     chip.backgroundColor = look ? look.bg : e.deadline || e.next ? p.accentSoft : p.card;
     if (attention) { chip.borderWidth = 2; chip.borderColor = p.overdue; }
     else if (e.next) { chip.borderWidth = 1; chip.borderColor = p.accent; }
-    chip.cornerRadius = 5;
+    chip.cornerRadius = 6;
     chip.setPadding(compact ? 2 : 3, 4, compact ? 2 : 3, 4);
     chip.spacing = 0;
     const mark = attention ? '! ' : e.appearance && e.appearance.important ? '★ ' : '';
@@ -411,7 +406,7 @@ function addList(parent, spec, p, compact, stamp = '', home = null, style = DEFA
   // session authentication and the normal household chooser.
   if (home) box.url = home + '?section=' + (spec.mark === '–' ? 'shopping' : 'tasks');
   const header = box.addStack(); header.layoutHorizontally(); header.centerAlignContent();
-  txt(header, spec.title, compact ? 11 : Math.max(13, style.font - 2), p.fg, true);
+  txt(header, spec.title, compact ? 11 : Math.max(13, style.font - 2), p.accent, true);
   const metaFont = Math.max(10, style.font - 6);
   const more = overflowText(spec.items.length - spec.plan.shown, spec.truncated, spec.width < 180);
   if (spec.width >= 180 || !more) {
@@ -438,7 +433,7 @@ function addList(parent, spec, p, compact, stamp = '', home = null, style = DEFA
       const a = item.appearance, look = tintedChip(a);
       const attention = a && (a.near || a.overdue);
       chip.backgroundColor = look ? look.bg : overdue ? p.overdueSoft : today ? p.accentSoft : spec.mark === '–' ? p.card2 : p.card;
-      chip.cornerRadius = 6;
+      chip.cornerRadius = 8;
       if (attention) { chip.borderWidth = 2; chip.borderColor = p.overdue; }
       const mark = attention || overdue ? '!' : a && a.important ? '★' : spec.mark;
       txt(chip, mark, style.font, look ? look.fg : overdue ? p.overdue : p.accent, true);
