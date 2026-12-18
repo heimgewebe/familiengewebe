@@ -229,6 +229,22 @@ class HouseholdTests(TestCase):
                 self.assertEqual(self.client.post(self.add("event"), self.event_data(**changes)).status_code, 400)
         self.assertFalse(Event.objects.exists())
 
+    def test_series_end_date_sets_inclusive_occurrence_count(self):
+        result = self.client.post(self.add("event"), self.event_data(frequency="weekly", repeat_until="2027-04-11"))
+        self.assertEqual(result.status_code, 302)
+        self.assertEqual(Event.objects.get().repeat_count, 4)  # 21.3., 28.3., 4.4., 11.4.
+
+    def test_series_end_date_rejects_conflicts_and_overflow(self):
+        for changes in [
+            {"repeat_until": "2027-04-11"},  # no frequency
+            {"frequency": "weekly", "repeat_count": 3, "repeat_until": "2027-04-11"},
+            {"frequency": "weekly", "repeat_until": "2027-03-21"},
+            {"frequency": "daily", "repeat_until": "2027-12-31"},  # more than 100
+        ]:
+            with self.subTest(changes=changes):
+                self.assertEqual(self.client.post(self.add("event"), self.event_data(**changes)).status_code, 400)
+        self.assertFalse(Event.objects.exists())
+
     def test_foreign_zone_and_midnight_boundary(self):
         self.assertEqual(self.client.post(self.add("event"), self.event_data(
             start="2027-01-01", end="2027-01-02", start_time="23:30", end_time="00:00",

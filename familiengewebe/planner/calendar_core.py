@@ -48,6 +48,24 @@ def occurrence_days(start, frequency, count):
     return [d.date() for d in rrule(FREQUENCIES[frequency], dtstart=datetime.combine(start, time()), count=count)]
 
 
+def count_until(start, frequency, until):
+    """Occurrences from start up to and including until, within MAX_COUNT."""
+    if frequency not in FREQUENCIES:
+        raise ValueError("Ein Serienende braucht eine Wiederholung.")
+    if until <= start:
+        raise ValueError("Das Serienende muss nach dem Beginn liegen.")
+    if not 1900 <= start.year <= 2100 or not 1900 <= until.year <= 2100:
+        raise ValueError("Serie außerhalb des unterstützten Zeitraums.")
+    days = rrule(FREQUENCIES[frequency], dtstart=datetime.combine(start, time()),
+                 until=datetime.combine(until, time()), count=MAX_COUNT + 1)
+    count = days.count()
+    if count > MAX_COUNT:
+        raise ValueError(f"Bis zu diesem Datum wären es mehr als {MAX_COUNT} Termine.")
+    if count < 2:
+        raise ValueError("Bis zu diesem Datum entsteht keine Wiederholung.")
+    return count
+
+
 def next_task_due(due, frequency, today):
     """Calendar rules skip missed dates. after7 is relative to actual completion.
 

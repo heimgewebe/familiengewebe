@@ -3,7 +3,7 @@ from datetime import timedelta
 from django import forms
 from .models import Event, Task, ShoppingItem
 from .appearance import normalize_color, MAX_WARNING_MINUTES, valid_color
-from .calendar_core import event_zone, local_instant, occurrence_days
+from .calendar_core import MAX_COUNT, count_until, event_zone, local_instant, occurrence_days
 
 
 class EntryForm(forms.ModelForm):
@@ -63,7 +63,10 @@ class EventForm(EntryForm):
     end_time = forms.TimeField(required=False, label="Ende Uhrzeit", widget=forms.TimeInput(format="%H:%M", attrs={"type": "time"}))
     zone = forms.CharField(required=False, max_length=80, initial="Europe/Berlin", label="Zeitzone (bei Uhrzeitterminen)")
     frequency = forms.ChoiceField(required=False, choices=Event._meta.get_field("frequency").choices, label="Wiederholung")
-    repeat_count = forms.IntegerField(required=False, min_value=1, max_value=100, initial=1, label="Anzahl Termine")
+    repeat_count = forms.IntegerField(required=False, min_value=1, max_value=MAX_COUNT, initial=1, label="Anzahl Termine")
+    repeat_until = forms.DateField(required=False, label="Oder Serie bis einschließlich",
+                                   help_text=f"Statt einer Anzahl; höchstens {MAX_COUNT} Termine.",
+                                   widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
 
     class Meta:
         model = Event
@@ -90,10 +93,31 @@ class EventForm(EntryForm):
             else:
                 self.initial["zone"] = "Europe/Berlin"
 
+    def _apply_repeat_until(self, data):
+        """Translate an inclusive series end date into the stored occurrence count."""
+        start, until = data.get("start"), data["repeat_until"]
+        if data["frequency"] == "none":
+            self.add_error("repeat_until", "Ein Serienende braucht eine Wiederholung.")
+            return False
+        if start is None:
+            return False
+        if self.data.get(self.add_prefix("repeat_count")) not in (None, "", "1") and self.instance._state.adding:
+            self.add_error("repeat_until", "Entweder Anzahl oder Serienende angeben.")
+            return False
+        try:
+            count = count_until(start, data["frequency"], until)
+        except (ValueError, OverflowError) as error:
+            self.add_error("repeat_until", str(error))
+            return False
+        data["repeat_count"] = count
+        return True
+
     def clean(self):
         data = super().clean()
         data["frequency"] = data.get("frequency") or "none"
         data["repeat_count"] = data.get("repeat_count") or 1
+        if data.get("repeat_until") is not None and not self._apply_repeat_until(data):
+            return data
         self.instance.start_at = self.instance.end_at = None
         start, end = data.get("start"), data.get("end")
         first, last = data.get("start_time"), data.get("end_time")
