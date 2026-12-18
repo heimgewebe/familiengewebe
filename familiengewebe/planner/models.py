@@ -254,3 +254,20 @@ class WidgetPrivateEvents(models.Model):
     """Explicit opt-in for one personal widget credential. Absent by default."""
     device = models.OneToOneField(CalendarDevice, on_delete=models.CASCADE, primary_key=True,
                                   related_name="private_events_grant")
+
+
+class LoginAttempt(models.Model):
+    """Password attempt marker for throttling; stores only a login digest."""
+    key = models.CharField(max_length=64)
+    at = models.DateTimeField(db_index=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["key", "at"], name="login_attempt_key_at")]
+
+
+class LoginThrottle(models.Model):
+    """Single row locked to serialize throttle decisions across workers."""
+    id = models.PositiveSmallIntegerField(primary_key=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=Q(id=1), name="one_login_throttle")]

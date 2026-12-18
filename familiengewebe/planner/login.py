@@ -1,42 +1,46 @@
-"""Bound password attempts in the single-process private production deployment.
+"""Bound password attempts per normalized login and across the deployment.
 
-No network-provided identity is trusted here. Attempts are limited per
-normalized login and across the worker; entries expire within one minute.
-The deliberately single Gunicorn worker shares this limiter across threads.
-A restart resets the window; this is not a distributed rate limiter.
+No network-provided identity is trusted here. Attempts are recorded in the
+database, so the limit survives restarts and holds across Gunicorn workers.
+Only a SHA-256 digest of the normalized login is stored; rows older than the
+window are deleted on every decision.
 """
-from collections import deque
+from datetime import timedelta
 from hashlib import sha256
-from threading import Lock
-from time import monotonic
 from unicodedata import normalize
 
 from django.contrib.auth.views import LoginView
+from django.db import transaction
 from django.http import HttpResponse
+from django.utils import timezone
+
+from .models import LoginAttempt, LoginThrottle
+
+
+def login_key(username):
+    # Keep no plaintext identifier and never trust client IP headers.
+    return sha256(normalize("NFKC", username.strip()).casefold().encode(
+        "utf-8", errors="replace")).hexdigest()
 
 
 class LoginBudget:
-    def __init__(self, *, per_login=6, total=30, seconds=60, clock=monotonic):
+    def __init__(self, *, per_login=6, total=30, seconds=60, clock=timezone.now):
         self.per_login = per_login
         self.total = total
         self.seconds = seconds
         self.clock = clock
-        self.attempts = deque()
-        self.lock = Lock()
 
     def admit(self, username):
-        # Keep no plaintext identifier and never trust client IP headers.
-        key = sha256(normalize("NFKC", username.strip()).casefold().encode(
-            "utf-8", errors="replace")).digest()
-        with self.lock:
+        key = login_key(username)
+        with transaction.atomic():
+            # The single throttle row serializes concurrent decisions.
+            LoginThrottle.objects.select_for_update().get_or_create(id=1)
             now = self.clock()
-            while self.attempts and self.attempts[0][0] <= now - self.seconds:
-                self.attempts.popleft()
-            if len(self.attempts) >= self.total:
+            LoginAttempt.objects.filter(at__lte=now - timedelta(seconds=self.seconds)).delete()
+            recent = LoginAttempt.objects.all()
+            if recent.count() >= self.total or recent.filter(key=key).count() >= self.per_login:
                 return False
-            if sum(item[1] == key for item in self.attempts) >= self.per_login:
-                return False
-            self.attempts.append((now, key))
+            LoginAttempt.objects.create(key=key, at=now)
             return True
 
 

@@ -1,4 +1,4 @@
-"""One existing Gunicorn worker; /dav/ uses device Basic auth, all else Django."""
+"""WSGI entry point: /dav/ uses device Basic auth, all else Django."""
 from django.core.wsgi import get_wsgi_application
 from django.conf import settings
 from django.db import close_old_connections
