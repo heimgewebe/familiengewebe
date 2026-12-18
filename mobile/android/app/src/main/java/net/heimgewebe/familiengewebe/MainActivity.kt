@@ -44,7 +44,7 @@ class MainActivity : Activity() {
         text("Familiengewebe · native Widgets")
         val status = text(WidgetStore.display(this).status)
         statusView = status
-        text("Im Familiengewebe unter Gerätezugänge → Native Widgets anmelden. Nur gemeinsame Daten erscheinen auf dem Startbildschirm.")
+        text("Im Familiengewebe unter Gerätezugänge anmelden. Ein persönliches Widget zeigt gemeinsame Einträge und zusätzlich die eigenen privaten Aufgaben. Private Termine nur nach gesonderter Freigabe.")
         val url = edit("HTTPS-Widget-URL", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         val login = edit("Gerätebenutzer", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
         val secret = edit("Gerätepasswort", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)

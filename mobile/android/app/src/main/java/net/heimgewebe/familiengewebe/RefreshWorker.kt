@@ -44,7 +44,7 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 var raw: String? = null
                 var status = "Verbindung nicht verfügbar"
                 try {
-                    val connection = endpoint(config.url).toURL().openConnection() as HttpsURLConnection
+                    val connection = snapshotWithAppearance(config.url).toURL().openConnection() as HttpsURLConnection
                     try {
                         connection.instanceFollowRedirects = false
                         connection.connectTimeout = 8_000

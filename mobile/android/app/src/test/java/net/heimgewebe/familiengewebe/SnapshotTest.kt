@@ -51,4 +51,37 @@ class SnapshotTest {
         val withQuantity = Snapshot.parse(raw.replace("2 l", quantity))
         assertTrue(withQuantity.shopping.single().endsWith(quantity))
     }
+    @Test fun daysGroupMultidayEventsAndDueTasksAcrossYearBoundary() {
+        val snapshot = Snapshot.parse("""{"schema_version":1,"display_zone":"Europe/Berlin",
+            "from":"2026-12-31","to_exclusive":"2027-01-03",
+            "events":{"items":[{"title":"Reise","all_day":true,"start":"2026-12-31","end":"2027-01-02"},
+                {"title":"Abends","all_day":false,"start":"2026-12-31","end":"2027-01-02","start_at":"2026-12-31T22:30:00Z"}],"truncated":false},
+            "tasks":{"items":[{"title":"Anrufen","due":"2027-01-01"},{"title":"Ohne Frist"}],"truncated":false},
+            "shopping":{"items":[],"truncated":false}}""")
+        val today = java.time.LocalDate.parse("2026-12-31")
+        val days = snapshot.calendar(today, 4)
+        assertEquals(3, days.size)
+        assertEquals(listOf("Ganztägig · Reise", "23:30 · Abends"), days[0].entries)
+        assertEquals(listOf("Ganztägig · Reise", "Fortsetzung · Abends", "Fällig · Anrufen"), days[1].entries)
+        assertTrue(days[2].entries.isEmpty())
+        assertTrue(snapshot.calendar(today.minusDays(1), 4).isEmpty())
+        assertTrue(snapshot.calendar(today.plusDays(3), 4).isEmpty())
+    }
+    @Test fun sectionLinksAndAppearanceStayOnValidatedOrigin() {
+        val url = "https://family.invalid:8443/api/v1/widget/snapshot/"
+        assertEquals("https://family.invalid:8443/?section=calendar", widgetPage(url, WidgetSection.CALENDAR).toString())
+        assertEquals("https://family.invalid:8443/?section=tasks", widgetPage(url, WidgetSection.TASKS).toString())
+        assertEquals("https://family.invalid:8443/?section=shopping", widgetPage(url, WidgetSection.SHOPPING).toString())
+        assertEquals("$url?appearance=1", snapshotWithAppearance(url).toString())
+        assertThrows(Exception::class.java) { widgetPage("$url?pw=x", WidgetSection.CALENDAR) }
+    }
+    @Test fun customColorsAndImportanceAreAdditive() {
+        val value = Snapshot.parse(raw.replace("\"quantity\":\"2 l\"",
+            "\"quantity\":\"2 l\",\"appearance\":{\"color\":\"#FEFB41\",\"important\":true}"))
+        assertEquals(0xFEFB41L, value.shoppingChips.single().mark.rgb)
+        assertTrue(value.shoppingChips.single().mark.important)
+        assertNull(value.taskChips.single().mark.rgb)
+        val invalid = org.json.JSONObject("""{"appearance":{"color":"red","important":"true"}}""")
+        assertEquals(WidgetMark(), widgetMark(invalid))
+    }
 }
