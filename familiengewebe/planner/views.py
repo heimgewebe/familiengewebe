@@ -11,7 +11,9 @@ from django.views.decorators.http import require_GET, require_POST
 from .models import Membership, Event, Task, ShoppingItem, ChangeNotice
 from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm, PreparationForm
 from .services import create_preparation, task_context, by_responsibility
-from .services import set_responsibility, membership, visible, ordered_tasks, calendar, task_deadlines, create_entry, completion, update_event, update_item, remove_item, OperationConflict
+from .services import (set_responsibility, membership, visible, ordered_tasks, calendar, task_deadlines,
+                       create_entry, completion, update_event, update_item, remove_item, OperationConflict,
+                       occurrence_form, occurrence_form_changes, occurrence_changes, event_form_changes)
 from .calendar_core import expand, local_instant, HOUSEHOLD_ZONE
 from .ical_export import serialize_calendar
 from .pwa_views import offline_binding
@@ -516,31 +518,8 @@ def event_detail(request, household_id, item_id):
         return HttpResponse("Ungültige Ansicht", status=400)
     nav = _navigation(start, mode, section)
     row = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
-    from .services import occurrence_form, occurrence_form_changes
     if request.method == "GET":
-        invalid = False
-        selected = request.GET.get("occurrence_date")
-        selected_form = None
-        try:
-            form = EventForm(instance=row, inclusive_dates=True, appearance_member=member, edit_appearance=True)
-        except (ValueError, OverflowError):
-            form = None
-            invalid = True
-        try:
-            occurrences = list(expand(row))
-        except (ValueError, OverflowError):
-            occurrences = []
-            invalid = True
-        if selected is not None:
-            try:
-                selected_form = occurrence_form(row, selected, inclusive_dates=True)
-            except (ValueError, OverflowError):
-                return HttpResponse("Ungültiges Serienvorkommen", status=400)
-        return render(request, "planner/event.html", {"household": member.household, "event": row, "nav_query": nav,
-                      "form": form, "occurrences": occurrences, "invalid_event": invalid,
-                      "preparation": PreparationForm(auto_id="prep_%s", initial={"revision": row.revision}),
-                      "linked": row.preparations.filter(owner=member, done=False),
-                      "selected_occurrence": selected, "occurrence_form": selected_form})
+        return _event_detail_page(request, member, row, nav)
     if request.method != "POST":
         return HttpResponseNotAllowed(["GET", "POST"])
     try:
@@ -552,53 +531,84 @@ def event_detail(request, household_id, item_id):
     if revision != row.revision:
         return HttpResponse("Termin wurde geändert. Bitte neu laden.", status=409)
     action = request.POST.get("action")
-    if action == "remove":
-        if request.POST.get("confirm") != "yes":
-            return HttpResponse("Bestätigung erforderlich", status=400)
-        changes = {"removed": True}
-    elif action in ("cancel", "restore", "reset_occurrence"):
-        from .services import occurrence_changes
-        try:
-            changes = occurrence_changes(row, action, request.POST.get("occurrence_date"))
-        except (ValueError, OverflowError):
-            return HttpResponse("Ungültiges Serienvorkommen", status=400)
-    elif action == "edit_occurrence":
-        selected = request.POST.get("occurrence_date")
-        try:
-            selected_form = occurrence_form(row, selected, request.POST,
-                inclusive_dates=request.POST.get("date_semantics") == "inclusive")
-            if not selected_form.is_valid():
-                return render(request, "planner/event.html", {"household": member.household,
-                    "event": row, "nav_query": nav, "form": EventForm(instance=row, inclusive_dates=True, appearance_member=member, edit_appearance=True),
-                    "occurrences": list(expand(row)), "selected_occurrence": selected,
-                    "occurrence_form": selected_form}, status=400)
-            changes = occurrence_form_changes(row, selected, selected_form)
-        except (ValueError, OverflowError):
-            return HttpResponse("Ungültiges Serienvorkommen", status=400)
-    elif action == "edit":
-        form = EventForm(request.POST, instance=row, inclusive_dates=request.POST.get("date_semantics") == "inclusive",
-                         appearance_member=member, edit_appearance=request.POST.get("appearance_edit") == "1")
-        if not form.is_valid():
-            # ModelForm mutates its instance; render occurrence list from persisted row.
-            persisted = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
-            invalid = False
-            try:
-                occurrences = list(expand(persisted))
-            except (ValueError, OverflowError):
-                occurrences = []
-                invalid = True
-            return render(request, "planner/event.html", {"household": member.household,
-                "event": persisted, "nav_query": nav, "form": form, "occurrences": occurrences,
-                "invalid_event": invalid}, status=400)
-        from .services import event_form_changes
-        changes = event_form_changes(form)
-    else:
-        return HttpResponse("Ungültige Aktion", status=400)
+    changes = _event_detail_changes(request, member, row, nav, action)
+    if isinstance(changes, HttpResponse):
+        return changes
     if not update_event(member, item_id, revision, changes):
         return HttpResponse("Termin wurde geändert. Bitte neu laden.", status=409)
     if action == "remove":
         return redirect(_dashboard_url(household_id, start, mode, section))
     return redirect(reverse("event_detail", kwargs={"household_id": household_id, "item_id": item_id}) + "?" + nav)
+
+
+def _expanded(row):
+    """Occurrences for display, and whether the stored series is invalid."""
+    try:
+        return list(expand(row)), False
+    except (ValueError, OverflowError):
+        return [], True
+
+
+def _event_detail_page(request, member, row, nav):
+    invalid = False
+    selected = request.GET.get("occurrence_date")
+    selected_form = None
+    try:
+        form = EventForm(instance=row, inclusive_dates=True, appearance_member=member, edit_appearance=True)
+    except (ValueError, OverflowError):
+        form = None
+        invalid = True
+    occurrences, invalid_series = _expanded(row)
+    if selected is not None:
+        try:
+            selected_form = occurrence_form(row, selected, inclusive_dates=True)
+        except (ValueError, OverflowError):
+            return HttpResponse("Ungültiges Serienvorkommen", status=400)
+    return render(request, "planner/event.html", {"household": member.household, "event": row, "nav_query": nav,
+                  "form": form, "occurrences": occurrences, "invalid_event": invalid or invalid_series,
+                  "preparation": PreparationForm(auto_id="prep_%s", initial={"revision": row.revision}),
+                  "linked": row.preparations.filter(owner=member, done=False),
+                  "selected_occurrence": selected, "occurrence_form": selected_form})
+
+
+def _event_detail_changes(request, member, row, nav, action):
+    """Validated changes for one POSTed action, or an error response."""
+    if action == "remove":
+        if request.POST.get("confirm") != "yes":
+            return HttpResponse("Bestätigung erforderlich", status=400)
+        return {"removed": True}
+    inclusive = request.POST.get("date_semantics") == "inclusive"
+    if action in ("cancel", "restore", "reset_occurrence"):
+        try:
+            return occurrence_changes(row, action, request.POST.get("occurrence_date"))
+        except (ValueError, OverflowError):
+            return HttpResponse("Ungültiges Serienvorkommen", status=400)
+    if action == "edit_occurrence":
+        selected = request.POST.get("occurrence_date")
+        try:
+            selected_form = occurrence_form(row, selected, request.POST, inclusive_dates=inclusive)
+            if not selected_form.is_valid():
+                return render(request, "planner/event.html", {"household": member.household,
+                    "event": row, "nav_query": nav,
+                    "form": EventForm(instance=row, inclusive_dates=True, appearance_member=member,
+                                      edit_appearance=True),
+                    "occurrences": list(expand(row)), "selected_occurrence": selected,
+                    "occurrence_form": selected_form}, status=400)
+            return occurrence_form_changes(row, selected, selected_form)
+        except (ValueError, OverflowError):
+            return HttpResponse("Ungültiges Serienvorkommen", status=400)
+    if action == "edit":
+        form = EventForm(request.POST, instance=row, inclusive_dates=inclusive,
+                         appearance_member=member, edit_appearance=request.POST.get("appearance_edit") == "1")
+        if not form.is_valid():
+            # ModelForm mutates its instance; render occurrence list from persisted row.
+            persisted = get_object_or_404(Event, pk=row.pk, owner=member, removed=False)
+            occurrences, invalid = _expanded(persisted)
+            return render(request, "planner/event.html", {"household": member.household,
+                "event": persisted, "nav_query": nav, "form": form, "occurrences": occurrences,
+                "invalid_event": invalid}, status=400)
+        return event_form_changes(form)
+    return HttpResponse("Ungültige Aktion", status=400)
 
 
 @login_required
