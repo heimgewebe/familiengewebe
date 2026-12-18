@@ -11,7 +11,7 @@ internal object WidgetStore {
     class Config(val url: String, val login: String, val secret: String, val generation: String)
     data class Attempt(val config: Config, val ticket: String)
     data class Display(val snapshot: Snapshot?, val fetchedAt: Long, val status: String,
-                       val shoppingUrl: String?)
+                       val sectionUrls: Map<WidgetSection, String>)
     private fun file(context: Context) = AtomicFile(File(context.noBackupFilesDir, "widget-state.json"))
     private fun read(context: Context): JSONObject = try {
         JSONObject(file(context).readFully().toString(Charsets.UTF_8))
@@ -73,9 +73,11 @@ internal object WidgetStore {
         else null
         val status = if (snapshot == null && fetchedAt > 0) "Daten veraltet – bitte aktualisieren"
             else state.optString("status", "Nicht verbunden")
-        val shoppingUrl = if (snapshot != null) config(state)?.let { configured ->
-            runCatching { shoppingPage(configured.url).toASCIIString() }.getOrNull()
-        } else null
-        return Display(snapshot, fetchedAt, status, shoppingUrl)
+        val sectionUrls = config(state)?.let { configured ->
+            runCatching { WidgetSection.entries.associateWith {
+                widgetPage(configured.url, it).toASCIIString()
+            } }.getOrNull()
+        }.orEmpty()
+        return Display(snapshot, fetchedAt, status, sectionUrls)
     }
 }

@@ -19,9 +19,20 @@ internal fun endpoint(value: String): URI {
     return uri
 }
 
-internal fun shoppingPage(widgetUrl: String): URI {
+internal enum class WidgetSection(val query: String) {
+    CALENDAR("calendar"), TASKS("tasks"), SHOPPING("shopping")
+}
+
+internal fun widgetPage(widgetUrl: String, section: WidgetSection): URI {
     val source = endpoint(widgetUrl)
-    return URI(source.scheme, null, source.host, source.port, "/", "section=shopping", null)
+    return URI(source.scheme, null, source.host, source.port, "/", "section=" + section.query, null)
+}
+
+internal fun shoppingPage(widgetUrl: String): URI = widgetPage(widgetUrl, WidgetSection.SHOPPING)
+
+internal fun snapshotWithAppearance(widgetUrl: String): URI {
+    val source = endpoint(widgetUrl)
+    return URI(source.scheme, null, source.host, source.port, source.path, "appearance=1", null)
 }
 
 internal fun validLogin(value: String) = Regex("device-[0-9a-f]{32}").matches(value)
@@ -30,24 +41,37 @@ internal fun validSecret(value: String) = Regex("[A-Za-z0-9_-]{43}").matches(val
 private fun String.takeCodePoints(limit: Int): String =
     substring(0, offsetByCodePoints(0, minOf(limit, codePointCount(0, length))))
 
+internal data class WidgetMark(val rgb: Long? = null, val important: Boolean = false)
+internal data class WidgetChip(val title: String, val mark: WidgetMark)
 internal data class CalendarEvent(val title: String, val date: LocalDate, val end: LocalDate,
-                                  val time: String)
-internal data class CalendarDeadline(val title: String, val date: LocalDate)
-internal data class CalendarDay(val date: LocalDate, val entries: List<String>)
+                                  val time: String, val mark: WidgetMark)
+internal data class CalendarDeadline(val title: String, val date: LocalDate, val mark: WidgetMark)
+internal data class CalendarDay(val date: LocalDate, val chips: List<WidgetChip>) {
+    val entries get() = chips.map { it.title }
+}
+
+internal fun widgetMark(row: JSONObject): WidgetMark {
+    val appearance = row.optJSONObject("appearance") ?: return WidgetMark()
+    val color = (appearance.opt("color") as? String)
+        ?.takeIf { Regex("#[0-9a-fA-F]{6}").matches(it) }
+        ?.substring(1)?.toLongOrNull(16)
+    return WidgetMark(color, appearance.opt("important") == true && !row.optBoolean("done"))
+}
 
 internal data class Snapshot(val events: List<String>, val tasks: List<String>,
                              val shopping: List<String>, val incomplete: Boolean,
                              val from: LocalDate?, val until: LocalDate?,
-                             val calendarEvents: List<CalendarEvent>, val deadlines: List<CalendarDeadline>) {
+                             val calendarEvents: List<CalendarEvent>, val deadlines: List<CalendarDeadline>,
+                             val taskChips: List<WidgetChip>, val shoppingChips: List<WidgetChip>) {
     fun calendar(today: LocalDate, maxDays: Int): List<CalendarDay> {
         val end = until ?: return emptyList()
         val start = from ?: return emptyList()
         if (today < start || today >= end) return emptyList()
         return (0 until maxDays).map { today.plusDays(it.toLong()) }.takeWhile { it < end }.map { day ->
             val events = calendarEvents.filter { day >= it.date && day < it.end }.map {
-                (if (day > it.date && it.time != "Ganztägig") "Fortsetzung" else it.time) + " · " + it.title
+                WidgetChip((if (day > it.date && it.time != "Ganztägig") "Fortsetzung" else it.time) + " · " + it.title, it.mark)
             }
-            CalendarDay(day, events + deadlines.filter { it.date == day }.map { "Fällig · " + it.title })
+            CalendarDay(day, events + deadlines.filter { it.date == day }.map { WidgetChip("Fällig · " + it.title, it.mark) })
         }
     }
 
@@ -87,15 +111,19 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
                 val day = date(row, "start") ?: return@mapNotNull null
                 val end = date(row, "end")?.takeIf { it > day } ?: return@mapNotNull null
                 val time = if (row.getBoolean("all_day")) "Ganztägig" else clock.format(Instant.parse(row.getString("start_at")))
-                CalendarEvent(title(row), day, end, time)
+                CalendarEvent(title(row), day, end, time, widgetMark(row))
             }
             val deadlines = tasks.indices.mapNotNull { i ->
                 val row = root.getJSONObject("tasks").getJSONArray("items").getJSONObject(i)
                 if (row.optBoolean("done")) return@mapNotNull null
-                date(row, "due")?.let { CalendarDeadline(title(row), it) }
+                date(row, "due")?.let { CalendarDeadline(title(row), it, widgetMark(row)) }
             }
             return Snapshot(events, tasks, shopping, incomplete, date(root, "from"),
-                date(root, "to_exclusive"), calendarEvents, deadlines)
+                date(root, "to_exclusive"), calendarEvents, deadlines,
+                tasks.mapIndexed { i, label -> WidgetChip(label, widgetMark(
+                    root.getJSONObject("tasks").getJSONArray("items").getJSONObject(i))) },
+                shopping.mapIndexed { i, label -> WidgetChip(label, widgetMark(
+                    root.getJSONObject("shopping").getJSONArray("items").getJSONObject(i))) })
         }
     }
 }

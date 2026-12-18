@@ -24,6 +24,10 @@ import androidx.glance.appwidget.action.actionStartActivity as startBrowserActiv
 import androidx.glance.background
 import androidx.glance.unit.ColorProvider
 import androidx.glance.appwidget.SizeMode
+import androidx.glance.layout.Alignment
+import androidx.glance.appwidget.cornerRadius
+import androidx.glance.layout.Box
+import androidx.glance.layout.size
 import androidx.glance.layout.Column
 import androidx.glance.layout.Row
 import androidx.glance.layout.fillMaxSize
@@ -66,67 +70,107 @@ class FamilyWidget : GlanceAppWidget() {
             Content(display)
         }
     }
+    private val canvas = Color(0xFF10141B)
+    private val panel = Color(0xFF1B222D)
+    private val tile = Color(0xFF242E3B)
+    private val todayTile = Color(0xFF263D3C)
+    private val ink = Color(0xFFF3F5F7)
+    private val muted = Color(0xFFC1CBD5)
+    private val accent = Color(0xFF9CE4C1)
+
+    private fun GlanceModifier.open(url: String?): GlanceModifier =
+        if (url == null) this else clickable(startBrowserActivity(
+            Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)))
+
+    @Composable private fun Caption(value: String, color: Color = ink, bold: Boolean = false,
+                                      size: Int = 11, modifier: GlanceModifier = GlanceModifier) {
+        Text(value, modifier = modifier, maxLines = 1, style = TextStyle(fontSize = size.sp,
+            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, color = ColorProvider(color)))
+    }
+
+    @Composable private fun Chip(value: WidgetChip) {
+        Row(GlanceModifier.fillMaxWidth().padding(top = 2.dp).cornerRadius(7.dp)
+            .background(tile).padding(horizontal = 5.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            val tint = value.mark.rgb?.let { Color(0xFF000000L or it) } ?: accent
+            Box(GlanceModifier.size(9.dp).cornerRadius(5.dp).background(Color(0xFFCCD5DD)).padding(1.dp),
+                contentAlignment = Alignment.Center) {
+                Box(GlanceModifier.fillMaxSize().cornerRadius(5.dp).background(tint)) {}
+            }
+            Caption(if (value.mark.important) "★ " + value.title else value.title,
+                size = 10, modifier = GlanceModifier.padding(start = 4.dp))
+        }
+    }
+
     @Composable private fun Content(display: WidgetStore.Display) {
-        val snapshot = display.snapshot
         val size = LocalSize.current
-        val tall = size.height >= 220.dp
+        val large = size.height >= 220.dp
+        val wide = size.width >= 245.dp
         val today = LocalDate.now(ZoneId.of("Europe/Berlin"))
-        val dayCount = if (!tall) 1 else if (size.width >= 300.dp) 4 else 3
-        Column(GlanceModifier.fillMaxSize().background(Color(0xFFF0F4EA))
-            .padding(12.dp)) {
-            Row {
-                Text("Familiengewebe", modifier = GlanceModifier.clickable(actionStartActivity<MainActivity>()),
-                    style = TextStyle(fontSize = 16.sp, fontWeight = FontWeight.Bold, color = ColorProvider(Color(0xFF20352A))))
-                display.shoppingUrl?.let { url ->
-                    Text("Einkauf öffnen", modifier = GlanceModifier.padding(start = 8.dp)
-                        .clickable(startBrowserActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE))),
-                        style = TextStyle(fontSize = 11.sp, color = ColorProvider(Color(0xFF20352A))))
+        val snapshot = display.snapshot
+        Column(GlanceModifier.fillMaxSize().background(canvas).padding(10.dp)) {
+            Row(GlanceModifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Caption("Familiengewebe", bold = true, size = 15,
+                    modifier = GlanceModifier.defaultWeight().clickable(actionStartActivity<MainActivity>()))
+                if (snapshot != null) {
+                    val time = DateTimeFormatter.ofPattern("HH:mm")
+                        .withZone(ZoneId.of("Europe/Berlin")).format(Instant.ofEpochMilli(display.fetchedAt))
+                    Caption(time + if (snapshot.incomplete) " · unvollst." else "", muted, size = 9)
                 }
             }
             if (snapshot == null) {
-                Text(display.status, style = TextStyle(fontSize = 12.sp, color = ColorProvider(Color(0xFF20352A))))
+                Text(display.status, maxLines = 2, style = TextStyle(fontSize = 11.sp, color = ColorProvider(muted)))
             } else {
-                val time = DateTimeFormatter.ofPattern("dd.MM. HH:mm")
-                    .withZone(ZoneId.of("Europe/Berlin")).format(Instant.ofEpochMilli(display.fetchedAt))
-                Text("Stand: " + time + if (snapshot.incomplete) " · unvollständig" else "",
-                    style = TextStyle(fontSize = 10.sp, color = ColorProvider(Color(0xFF42564A))))
-                val days = snapshot.calendar(today, dayCount)
-                if (days.isEmpty()) {
-                    Section("Termine", snapshot.events.take(if (tall) 2 else 1))
-                } else {
-                    val firstDate = days.first().date.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.GERMAN))
-                    Text(firstDate, modifier = GlanceModifier.padding(top = 5.dp),
-                        style = TextStyle(fontWeight = FontWeight.Bold, fontSize = 13.sp, color = ColorProvider(Color(0xFF20352A))))
-                    days.chunked(if (size.width >= 245.dp) 2 else 1).forEach { group ->
+                val days = snapshot.calendar(today, if (large && wide) 4 else if (large) 2 else 1)
+                val calUrl = display.sectionUrls[WidgetSection.CALENDAR]
+                Column(GlanceModifier.fillMaxWidth().padding(top = 4.dp).cornerRadius(10.dp)
+                    .background(panel).open(calUrl).padding(6.dp)) {
+                    val month = today.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.GERMAN))
+                    Caption(if (wide) "Kalender · " + month + "  ›" else "Kalender  ›", accent, true, 11)
+                    days.chunked(if (large && wide) 2 else 1).forEach { group ->
                         Row(GlanceModifier.fillMaxWidth()) {
                             group.forEach { day ->
-                                Column(GlanceModifier.defaultWeight().padding(end = 4.dp, top = 4.dp)
-                                    .background(if (day.date == today) Color(0xFFD8EADB) else Color(0xFFE5EDE1))
-                                    .padding(horizontal = 6.dp, vertical = 4.dp)) {
+                                Column(GlanceModifier.defaultWeight().padding(end = 3.dp, top = 3.dp)
+                                    .cornerRadius(7.dp).background(if (day.date == today) todayTile else tile)
+                                    .open(calUrl).padding(horizontal = 5.dp, vertical = 3.dp)) {
                                     val label = day.date.format(DateTimeFormatter.ofPattern("EEE dd.MM.", Locale.GERMAN))
-                                    Text(if (day.date == today) "Heute · " + label else label,
-                                        maxLines = 1, style = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Bold))
-                                    day.entries.take(if (size.width < 245.dp) 1 else 2).forEach {
-                                        Text(it, maxLines = 1, style = TextStyle(fontSize = 10.sp))
-                                    }
-                                    if (day.entries.isEmpty()) Text("–", style = TextStyle(fontSize = 10.sp))
-                                    val hidden = day.entries.size - if (size.width < 245.dp) 1 else 2
-                                    if (hidden > 0) Text("+$hidden weitere", maxLines = 1, style = TextStyle(fontSize = 9.sp))
+                                    Caption(if (day.date == today) "Heute · " + label else label,
+                                        if (day.date == today) accent else ink, true, 10)
+                                    val entries = if (size.height >= 285.dp) 2 else 1
+                                    day.chips.take(entries).forEach { Chip(it) }
+                                    if (day.chips.isEmpty()) Caption("Keine Einträge", muted, size = 9)
+                                    if (day.chips.size > entries) Caption("+${day.chips.size - entries} weitere", muted, size = 9)
                                 }
                             }
                         }
                     }
+                    if (days.isEmpty()) Caption("Keine Tagesansicht verfügbar", muted, size = 9)
                 }
-                if (tall && size.height >= 250.dp) {
-                    Section("Aufgaben", snapshot.tasks.take(if (size.height >= 295.dp) 2 else 1))
-                    Section("Einkauf", snapshot.shopping.take(if (size.height >= 295.dp) 2 else 1))
+                val rows = when {
+                    size.height >= 305.dp -> 4
+                    size.height >= 265.dp -> 3
+                    large -> 1
+                    else -> 0
+                }
+                Row(GlanceModifier.fillMaxWidth().padding(top = 4.dp)) {
+                    ListCard("Aufgaben", snapshot.taskChips, display.sectionUrls[WidgetSection.TASKS],
+                        GlanceModifier.defaultWeight().padding(end = 3.dp), rows)
+                    ListCard("Einkauf", snapshot.shoppingChips, display.sectionUrls[WidgetSection.SHOPPING],
+                        GlanceModifier.defaultWeight().padding(start = 3.dp), rows)
                 }
             }
         }
     }
-    @Composable private fun Section(label: String, values: List<String>) {
-        Text(label, style = TextStyle(fontWeight = FontWeight.Bold, fontSize = 11.sp, color = ColorProvider(Color(0xFF20352A))))
-        Text(if (values.isEmpty()) "–" else values.joinToString("\n"), maxLines = 2,
-            style = TextStyle(fontSize = 11.sp))
+
+    @Composable private fun ListCard(label: String, values: List<WidgetChip>, url: String?,
+                                     modifier: GlanceModifier, limit: Int) {
+        Column(modifier.cornerRadius(10.dp).background(panel).open(url).padding(6.dp)) {
+            Caption("$label  ${values.size}  ›", accent, true, 10)
+            values.take(limit).forEach { Chip(it) }
+            if (limit > 0) {
+                if (values.isEmpty()) Caption("Keine offenen", muted, size = 9)
+                else if (values.size > limit) Caption("+${values.size - limit} weitere", muted, size = 9)
+            }
+        }
     }
 }
