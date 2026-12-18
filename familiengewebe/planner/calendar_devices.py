@@ -42,9 +42,32 @@ def issue_device(actor, membership_id, label, *, scope=CalendarDevice.Scope.CALD
     return "device-" + row.pk.hex, secret
 
 
-def active_device(login, *, scope=CalendarDevice.Scope.CALDAV, lock=False):
-    pk = _id(login)
-    if pk is None or scope not in CalendarDevice.Scope.values:
+Scope = CalendarDevice.Scope
+
+# What each immutable enrollment scope may do. Endpoints check capabilities,
+# never chains of scope names; a new scope only needs a row here.
+CAPABILITIES = {
+    Scope.CALDAV: frozenset({"caldav"}),
+    Scope.WIDGET: frozenset({"snapshot"}),
+    Scope.PERSONAL_WIDGET: frozenset({"snapshot", "own_private_tasks", "private_events_opt_in"}),
+    Scope.ASSISTANT: frozenset({"assistant"}),
+    Scope.PERSONAL_ASSISTANT: frozenset({"assistant", "own_private_events"}),
+    Scope.CALENDAR_ASSISTANT: frozenset({"calendar"}),
+    Scope.FULL_ASSISTANT: frozenset({"calendar", "lists", "day_plan", "task_deadlines",
+                                     "appearance_write", "list_operations"}),
+}
+assert set(CAPABILITIES) == set(Scope.values)
+
+
+def _scopes(scope):
+    scopes = (scope,) if isinstance(scope, str) else tuple(scope)
+    return scopes if scopes and all(s in Scope.values for s in scopes) else None
+
+
+def active_device(login, *, scope=Scope.CALDAV, lock=False):
+    """The active device row for one scope or any of a tuple of scopes."""
+    pk, scopes = _id(login), _scopes(scope)
+    if pk is None or scopes is None:
         return None
     rows = CalendarDevice.objects.select_related("member")
     if lock:
@@ -52,26 +75,35 @@ def active_device(login, *, scope=CalendarDevice.Scope.CALDAV, lock=False):
         # but allow FK key-share checks when another member creates a successor.
         rows = rows.select_for_update(no_key=True)
     return rows.filter(
-        pk=pk, scope=scope, revoked_at__isnull=True, member__active=True, member__user__is_active=True
+        pk=pk, scope__in=scopes, revoked_at__isnull=True, member__active=True, member__user__is_active=True
     ).first()
 
 
-def authenticate_device(login, secret, *, scope=CalendarDevice.Scope.CALDAV, lock=False):
-    if scope not in CalendarDevice.Scope.values or not isinstance(secret, str) or not SECRET.fullmatch(secret):
+def authenticate_device(login, secret, *, scope=Scope.CALDAV, lock=False):
+    """Return the membership of a valid device credential, or None.
+
+    ``scope`` is one scope or a tuple of accepted scopes; the device is looked
+    up once. The returned membership carries ``device_scope`` and
+    ``capabilities`` of the matched credential.
+    """
+    if _scopes(scope) is None or not isinstance(secret, str) or not SECRET.fullmatch(secret):
         return None
     # Invalid credentials must never acquire row locks. A valid writer
     # rechecks the credential and active membership under the transaction's
     # lock, so revocation/deactivation cannot race the committed mutation.
-    digest = _digest(secret, scope)
     row = active_device(login, scope=scope)
     expected = row.secret_digest if row is not None else "0" * 64
+    digest = _digest(secret, row.scope if row is not None else Scope.CALDAV)
     if not hmac.compare_digest(expected, digest) or row is None:
         return None
     if lock:
-        row = active_device(login, scope=scope, lock=True)
+        row = active_device(login, scope=row.scope, lock=True)
         if row is None or not hmac.compare_digest(row.secret_digest, digest):
             return None
-    return row.member
+    member = row.member
+    member.device_scope = row.scope
+    member.capabilities = CAPABILITIES[row.scope]
+    return member
 
 
 def device_membership(login):
