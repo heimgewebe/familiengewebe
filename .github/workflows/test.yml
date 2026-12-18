@@ -21,8 +21,6 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: python -m pip install -r requirements-test.txt
       - run: python -W error::ResourceWarning -m unittest discover -s tests -v
-      - run: node --check familiengewebe/static/app.js
-      - run: node --test tests/prototype_refresh.test.mjs
       - run: node --test tests/scriptable_widget.test.mjs
       - name: Own planner migrations and tests
         run: |

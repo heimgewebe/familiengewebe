@@ -5,9 +5,9 @@
 Die nachfolgende Entscheidung ersetzt die frühere Reuse-first-Pilotentscheidung:
 Familiengewebe besitzt die eigene Datenautorität, Fachlogik, UI und API. Yuvomi
 bleibt geprüfte Referenz und optionales Interoperabilitätsexperiment, keine
-obligatorische Laufzeitabhängigkeit. Frühere Prototypen und Yuvomi-Proben bleiben
-als eingefrorene Vergleichsbasis erhalten. Nicht mehr den alten HTTP-Prototyp
-als Produktionskandidaten ausbauen.
+obligatorische Laufzeitabhängigkeit. Frühere Prototypen und Yuvomi-Proben sind aus
+dem Baum entfernt und im [Archiv](archiv/README.md) über den Git-Stand `4fb1622`
+erreichbar.
 
 Django 5.2 LTS (vorhandener Nixpkgs-Pin) für etablierte Authentifizierung,
 Sitzungen, CSRF, ORM und Migrationen; eigener modularer Fachkern. SQLite für

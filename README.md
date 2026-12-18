@@ -76,12 +76,7 @@ python -m tests.planner_http_probe
 ```
 
 [Masterplan / Architekturentscheidung](docs/sovereign-plan.md) ·
-[Historische Architektur](docs/architecture.md) ·
-[Yuvomi-Vergleich](docs/yuvomi-acceptance.md).
-
-Der frühere lokale HTTP-Prototyp (`python -m familiengewebe`) und die
-Yuvomi-Adapterproben sind eingefrorene Vergleichsreferenzen. Sie sind keine
-Laufzeitabhängigkeit des eigenen Fachkerns.
+[Archiv: Prototyp- und Yuvomi-Phase](docs/archiv/README.md).
 
 ### Privater ChatGPT-MCP-Adapter
 
