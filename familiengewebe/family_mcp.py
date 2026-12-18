@@ -530,6 +530,68 @@ class FamilyClient:
                 raise FamilyError("Zuständigkeit nicht bestätigt.")
         return result
 
+    def _list_prepare(self, kind, *, event_id, revision, lead_days, fields, visibility, operation_id):
+        if (kind != "task" or not isinstance(event_id, str)
+                or type(revision) is not int or not 1 <= revision < 2147483647
+                or type(lead_days) is not int or not 0 <= lead_days <= 365
+                or set(fields or {}) != {"title"} or visibility not in ("shared", "private")):
+            raise FamilyError("Eigener Einzeltermin, Revision, Sichtbarkeit, Titel und 0–365 Tage Vorlauf nötig.")
+        operation = operation_identity(operation_id)
+        payload = dict(kind=kind, action="prepare", event_id=str(UUID(event_id)), revision=revision,
+                       fields=dict(fields, lead_days=lead_days), visibility=visibility, operation_id=operation)
+
+        def check_preparation(result):
+            self._list_readback(result, kind, operation=operation, visibility=visibility, owned=True)
+            if result["item"].get("preparation") is not True:
+                raise UncertainWrite("Terminbindung unklar. Zustand prüfen.")
+            return result
+        return self._checked_personal_write(payload, check_preparation)
+
+    def _list_target(self, kind, *, item_id, q, scope, status, revision):
+        """Exact target from an ID or a unique, untruncated search result."""
+        if item_id is not None and q is not None:
+            raise FamilyError("Eintrags-ID oder Suche angeben, nicht beides.")
+        if item_id is None:
+            if not isinstance(q, str) or not q.strip():
+                raise FamilyError("Eintrags-ID oder Suchbegriff erforderlich.")
+            result = self.list_search(kind, q=q, scope=scope, status=status)
+            if result["truncated"] or len(result["items"]) != 1:
+                return {"schema_version": 1, "kind": kind, "status": "selection_required",
+                        "truncated": result["truncated"], "candidates": result["items"]}
+            candidate = result["items"][0]
+            item_id = candidate["id"]
+            if revision is None:
+                revision = candidate["revision"]
+        return {"item_id": str(UUID(item_id)), "revision": revision}
+
+    @staticmethod
+    def _list_payload(kind, action, operation, *, item_id, fields, visibility, done, revision):
+        payload = {"kind": kind, "action": action, "operation_id": operation}
+        if action == "create":
+            payload.update(fields=fields, visibility=visibility)
+            return payload
+        payload["item_id"] = item_id
+        if revision is not None:
+            if type(revision) is not int or not 1 <= revision < 2147483647:
+                raise FamilyError("Ungültige Revision.")
+            payload["revision"] = revision
+        if action == "update":
+            fields = dict(fields or {})
+            if visibility is not None:
+                fields["visibility"] = visibility
+            if not fields or done is not None:
+                raise FamilyError("Teiländerungen angeben; Erledigung separat behandeln.")
+            payload["fields"] = fields
+        elif fields or visibility is not None:
+            raise FamilyError("Diese Operation erlaubt keine Definitionsänderungen.")
+        if action == "completion":
+            if type(done) is not bool:
+                raise FamilyError("Erledigungsstatus erforderlich.")
+            payload["done"] = done
+        elif done is not None:
+            raise FamilyError("Erledigungsstatus nur für completion.")
+        return payload
+
     def list_action(self, kind, action, *, item_id=None, q=None, scope="visible",
                     status="all", fields=None, visibility=None, done=None, revision=None, operation_id=None,
                     responsibility=None, event_id=None, lead_days=None):
@@ -539,8 +601,8 @@ class FamilyClient:
         if action != "prepare" and (event_id is not None or lead_days is not None):
             raise FamilyError("Termin und Vorlauf nur bei prepare angeben.")
         if action == "operation":
-            if (item_id is not None or q is not None or fields or visibility is not None or done is not None
-                    or revision is not None or scope != "visible" or status != "all"):
+            if (any(v is not None for v in (item_id, q, visibility, done, revision)) or fields
+                    or scope != "visible" or status != "all"):
                 raise FamilyError("Operationsstatus benötigt nur Art und Operations-ID.")
             return self.operation_status(kind, operation_id)
         if operation_id is not None and (action in ("search", "get") or q is not None):
@@ -548,25 +610,15 @@ class FamilyClient:
         if status not in ("all", "open", "done"):
             raise FamilyError("Ungültiger Listenstatus.")
         if action == "search":
-            if item_id is not None or fields or visibility is not None or done is not None or revision is not None:
+            if any(v is not None for v in (item_id, visibility, done, revision)) or fields:
                 raise FamilyError("Suche akzeptiert keine Änderungsfelder.")
             return self.list_search(kind, q=q, scope=scope, status=status, responsibility=responsibility)
         if action == "prepare":
-            if (kind != "task" or not isinstance(event_id, str) or item_id is not None or q is not None
-                    or type(revision) is not int or not 1 <= revision < 2147483647
-                    or type(lead_days) is not int or not 0 <= lead_days <= 365
-                    or set(fields or {}) != {"title"} or done is not None or status != "all"
-                    or visibility not in ("shared", "private") or (scope == "shared" and visibility != "shared")):
+            if (item_id is not None or q is not None or done is not None or status != "all"
+                    or (scope == "shared" and visibility != "shared")):
                 raise FamilyError("Eigener Einzeltermin, Revision, Sichtbarkeit, Titel und 0–365 Tage Vorlauf nötig.")
-            operation = operation_identity(operation_id)
-            payload = dict(kind=kind, action=action, event_id=str(UUID(event_id)), revision=revision,
-                           fields=dict(fields, lead_days=lead_days), visibility=visibility, operation_id=operation)
-            def check_preparation(result):
-                self._list_readback(result, kind, operation=operation, visibility=visibility, owned=True)
-                if result["item"].get("preparation") is not True:
-                    raise UncertainWrite("Terminbindung unklar. Zustand prüfen.")
-                return result
-            return self._checked_personal_write(payload, check_preparation)
+            return self._list_prepare(kind, event_id=event_id, revision=revision, lead_days=lead_days,
+                                      fields=fields, visibility=visibility, operation_id=operation_id)
         if action not in ("get", "create", "update", "remove", "completion", "claim", "release"):
             raise FamilyError("Ungültige Listenoperation.")
         if action in ("claim", "release"):
@@ -578,51 +630,25 @@ class FamilyClient:
                     or not fields or visibility not in ("shared", "private")):
                 raise FamilyError("Anlage benötigt Titel und Sichtbarkeit, kein Zielobjekt.")
         else:
-            if item_id is not None and q is not None:
-                raise FamilyError("Eintrags-ID oder Suche angeben, nicht beides.")
-            if item_id is None:
-                if not isinstance(q, str) or not q.strip():
-                    raise FamilyError("Eintrags-ID oder Suchbegriff erforderlich.")
-                result = self.list_search(kind, q=q, scope=scope, status=status)
-                if result["truncated"] or len(result["items"]) != 1:
-                    return {"schema_version": 1, "kind": kind, "status": "selection_required",
-                            "truncated": result["truncated"], "candidates": result["items"]}
-                candidate = result["items"][0]
-                item_id = candidate["id"]
-                if revision is None:
-                    revision = candidate["revision"]
-            item_id = str(UUID(item_id))
+            searched = q is not None
+            target = self._list_target(kind, item_id=item_id, q=q, scope=scope, status=status, revision=revision)
+            if "status" in target:
+                return target
+            item_id, revision = target["item_id"], target["revision"]
             if action == "get":
-                if fields or visibility is not None or done is not None or revision is not None and q is None:
+                if fields or visibility is not None or done is not None or revision is not None and not searched:
                     raise FamilyError("Lesen akzeptiert keine Änderungsfelder.")
                 result = self._request("?" + urlencode({"kind": kind, "item_id": item_id, "scope": scope}))
                 return self._list_readback(result, kind, item_id=item_id,
                                            visibility="shared" if scope == "shared" else None)
+        return self._list_write(kind, action, item_id=item_id, fields=fields, visibility=visibility,
+                                done=done, revision=revision, operation_id=operation_id)
+
+    def _list_write(self, kind, action, *, item_id, fields, visibility, done, revision, operation_id):
         operation = operation_identity(operation_id)
-        payload = {"kind": kind, "action": action, "operation_id": operation}
-        if action == "create":
-            payload.update(fields=fields, visibility=visibility)
-        else:
-            payload["item_id"] = item_id
-            if revision is not None:
-                if type(revision) is not int or not 1 <= revision < 2147483647:
-                    raise FamilyError("Ungültige Revision.")
-                payload["revision"] = revision
-            if action == "update":
-                fields = dict(fields or {})
-                if visibility is not None:
-                    fields["visibility"] = visibility
-                if not fields or done is not None:
-                    raise FamilyError("Teiländerungen angeben; Erledigung separat behandeln.")
-                payload["fields"] = fields
-            elif fields or visibility is not None:
-                raise FamilyError("Diese Operation erlaubt keine Definitionsänderungen.")
-            if action == "completion":
-                if type(done) is not bool:
-                    raise FamilyError("Erledigungsstatus erforderlich.")
-                payload["done"] = done
-            elif done is not None:
-                raise FamilyError("Erledigungsstatus nur für completion.")
+        payload = self._list_payload(kind, action, operation, item_id=item_id, fields=fields,
+                                     visibility=visibility, done=done, revision=revision)
+
         def check_item(result):
             role = {"claim": "mine", "release": "unassigned"}.get(action)
             self._list_readback(
@@ -633,7 +659,6 @@ class FamilyClient:
                 raise UncertainWrite("Zuständigkeit unklar. Zustand prüfen.")
             return result
         return self._checked_personal_write(payload, check_item)
-
 
 def make_server(client):
     from mcp.server.fastmcp import FastMCP

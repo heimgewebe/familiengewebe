@@ -401,10 +401,10 @@ class GoogleClient:
             # date/dateTime representation instead of creating an invalid
             # start/end with both values. Preserve unrelated remote fields.
             patch = dict(payload)
-            for field in ("start", "end"):
-                point_value = payload[field]
+            for point in ("start", "end"):
+                point_value = payload[point]
                 opposite = "dateTime" if "date" in point_value else "date"
-                patch[field] = {**point_value, opposite: None, "timeZone": None}
+                patch[point] = {**point_value, opposite: None, "timeZone": None}
             return self.request("PATCH", path, payload=patch, etag=etag)
         if action == "delete":
             return self.request("DELETE", path, etag=etag, expected=(204,))
@@ -441,11 +441,11 @@ def owned_payload(item, identity, connection):
             or not HEX.fullmatch(marker["fgDigest"])):
         raise Invalid("remote_event_marker")
     # Do not silently overwrite/delete events enhanced in Google by hand.
-    for field in ("description", "location", "attendees", "attachments", "conferenceData",
+    for name in ("description", "location", "attendees", "attachments", "conferenceData",
                   "recurrence", "recurringEventId", "originalStartTime", "colorId",
                   "workingLocationProperties", "outOfOfficeProperties", "focusTimeProperties",
                   "source"):
-        if item.get(field):
+        if item.get(name):
             raise Invalid("remote_event_edited")
     if item.get("eventType", "default") != "default":
         raise Invalid("remote_event_edited")

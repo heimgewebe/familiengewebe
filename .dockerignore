@@ -1,7 +1,6 @@
 **
 !Dockerfile
-!requirements-test.txt
-!requirements-production.txt
+!requirements-production.lock
 !manage.py
 !familiengewebe/
 !familiengewebe/**

@@ -10,7 +10,7 @@ from time import monotonic, sleep
 from unittest import skipUnless
 from unittest.mock import patch
 from django.urls import reverse
-from .models import Household, Membership, Event, Task, ShoppingItem, CreationReceipt
+from .models import Household, Membership, Event, Task, CreationReceipt
 
 
 class PlannerClient(Client):
@@ -224,6 +224,22 @@ class HouseholdTests(TestCase):
             {"end_time": "09:00"},
             {"start_time": "02:30", "end_time": "03:30", "frequency": "weekly", "repeat_count": 2},
             {"frequency": "weekly", "repeat_count": 101},
+        ]:
+            with self.subTest(changes=changes):
+                self.assertEqual(self.client.post(self.add("event"), self.event_data(**changes)).status_code, 400)
+        self.assertFalse(Event.objects.exists())
+
+    def test_series_end_date_sets_inclusive_occurrence_count(self):
+        result = self.client.post(self.add("event"), self.event_data(frequency="weekly", repeat_until="2027-04-11"))
+        self.assertEqual(result.status_code, 302)
+        self.assertEqual(Event.objects.get().repeat_count, 4)  # 21.3., 28.3., 4.4., 11.4.
+
+    def test_series_end_date_rejects_conflicts_and_overflow(self):
+        for changes in [
+            {"repeat_until": "2027-04-11"},  # no frequency
+            {"frequency": "weekly", "repeat_count": 3, "repeat_until": "2027-04-11"},
+            {"frequency": "weekly", "repeat_until": "2027-03-21"},
+            {"frequency": "daily", "repeat_until": "2027-12-31"},  # more than 100
         ]:
             with self.subTest(changes=changes):
                 self.assertEqual(self.client.post(self.add("event"), self.event_data(**changes)).status_code, 400)

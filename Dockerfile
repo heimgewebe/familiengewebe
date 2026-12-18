@@ -2,8 +2,8 @@
 FROM python:3.13-slim@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 DJANGO_SETTINGS_MODULE=familiengewebe.planner.settings
 WORKDIR /app
-COPY requirements-test.txt requirements-production.txt ./
-RUN pip install --no-cache-dir -r requirements-production.txt
+COPY requirements-production.lock ./
+RUN pip install --no-cache-dir --require-hashes --no-deps -r requirements-production.lock
 COPY --chmod=0644 manage.py ./
 COPY familiengewebe ./familiengewebe
 COPY --chmod=0644 deploy/gunicorn.conf.py /app/gunicorn.conf.py

@@ -23,8 +23,8 @@ Keine Datenbankports, kein Yuvomi, keine Änderung an Commonthing.
   `enroll_member`-Befehl angelegt. Keine Initialpasswörter im Git, Chat oder
   in Task-Argumenten. Login-Drosselung und TLS-Zugang vor Freigabe abnehmen. Die App begrenzt
   Login-POSTs pro normalisiertem Namen auf 6 und insgesamt auf 30 je Minute.
-  Ein einzelner Gunicorn-Worker teilt die Grenze über seine Threads; Neustart
-  setzt sie zurück. Die Anwendungsrolle bleibt auf die benötigten Datenzugriffe beschränkt.
+  Die Versuche liegen (nur als Digest des Namens) in der Datenbank; die Grenze
+  gilt daher über Neustarts und mehrere Gunicorn-Worker hinweg. Die Anwendungsrolle bleibt auf die benötigten Datenzugriffe beschränkt.
 
 ## Separater privater Tailscale-Eingang (Debian-Host)
 
