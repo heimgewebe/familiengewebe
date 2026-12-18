@@ -33,8 +33,12 @@ class LoginBudget:
     def admit(self, username):
         key = login_key(username)
         with transaction.atomic():
-            # The single throttle row serializes concurrent decisions.
-            LoginThrottle.objects.select_for_update().get_or_create(id=1)
+            # Writing the single throttle row first serializes concurrent
+            # decisions: a row lock on PostgreSQL, and on SQLite (which ignores
+            # SELECT FOR UPDATE) the write lock is taken before any read, so a
+            # competing request waits instead of failing on a lock upgrade.
+            if not LoginThrottle.objects.filter(id=1).update(id=1):
+                LoginThrottle.objects.get_or_create(id=1)
             now = self.clock()
             LoginAttempt.objects.filter(at__lte=now - timedelta(seconds=self.seconds)).delete()
             recent = LoginAttempt.objects.all()
