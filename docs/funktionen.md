@@ -54,8 +54,11 @@ CalDAV- und Google-Projektion jede Serie vollständig ausrollen.
   Uhrzeit werden nur vorgeschlagen, wenn der Text genau eines nennt; ein Datum
   nach „bis“ gilt als Rückmeldefrist. Bilder werden nicht automatisch gelesen.
 - Ein Termin hat optional Ort, Programm, Beschreibung, Teilnehmer (nur Notiz,
-  kein Versand), Rückmeldestatus und -frist sowie „Ende offen“. Diese Angaben
-  erscheinen nicht in CalDAV, Google-Spiegel, Widgets oder Push.
+  kein Versand), Rückmeldestatus und -frist. Diese Angaben erscheinen nicht in CalDAV,
+  Google-Spiegel, Widgets oder Push.
+- „Ende offen“ (Uhrzeittermine): intern eine technische Minute, nach außen
+  keine Endzeit. ICS/CalDAV ohne DTEND, Snapshot/Widgets mit Ende = Beginn,
+  Oberfläche „ab HH:MM“. Keine erfundene Endzeit in Kollisionen oder Tagesplan.
 - Duplikatschutz: dieselbe Mail (gleiche Bytes oder gleiche Message-ID je
   Konto) führt zum vorhandenen Termin und ergänzt nur fehlende Anhänge. Ein
   gleiches Bild allein gilt nicht als dieselbe Einladung. Folgemails
@@ -63,7 +66,8 @@ CalDAV- und Google-Projektion jede Serie vollständig ausrollen.
   setzt man selbst, weil auch Erinnerungen des Gastgebers so aussehen.
 - Unterlagen sind privat. Der Eigentümer kann einzelne Dateien eines
   gemeinsamen Termins mit dem Haushalt teilen und wieder zurückziehen,
-  typischerweise nur die Karte, nicht die Mail. Haushaltsmitglieder sehen
+  typischerweise nur die Karte, nicht die Mail. Beim Übernehmen sind Bilder
+  vorausgewählt; Originalmails lassen sich dort gar nicht freigeben. Haushaltsmitglieder sehen
   gemeinsame Termine lesend mit den geteilten Dateien.
 - Mails werden nur als Text angezeigt, ohne HTML, Skripte oder externes
   Nachladen. Dateien werden mit `sandbox`-CSP und `nosniff` ausgeliefert,

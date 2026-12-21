@@ -64,6 +64,9 @@ class Event(Owned):
     start_at = models.DateTimeField(null=True, blank=True)
     end_at = models.DateTimeField(null=True, blank=True)
     zone = models.CharField(max_length=80, blank=True, default="")
+    # Unknown end: stored with the minimal technical interval (start + 1 minute)
+    # because intervals must be non-empty; projections show no end at all.
+    open_end = models.BooleanField(default=False, db_default=False)
     frequency = models.CharField(max_length=7, choices=[
         ("none", "Keine"), ("daily", "Täglich"), ("weekly", "Wöchentlich"),
         ("monthly", "Monatlich"), ("yearly", "Jährlich")], default="none")
@@ -117,6 +120,8 @@ class Event(Owned):
             ), name="event_valid_interval"),
             models.CheckConstraint(condition=Q(series_end__gte=F("end")),
                                    name="event_series_end_bound"),
+            models.CheckConstraint(condition=Q(open_end=False) | Q(start_at__isnull=False),
+                                   name="event_open_end_timed"),
             models.CheckConstraint(condition=Q(series_start__isnull=True) | Q(series_start__lte=F("start")),
                                    name="event_series_start_bound"),
             models.CheckConstraint(condition=Q(repeat_count__gte=1, repeat_count__lte=100),
@@ -294,7 +299,6 @@ class EventInfo(models.Model):
     participants = models.CharField(max_length=500, blank=True, default="")
     reply = models.CharField(max_length=7, blank=True, default="", choices=Reply.choices)
     reply_due = models.DateField(null=True, blank=True)
-    open_end = models.BooleanField(default=False)
 
     class Meta:
         constraints = [models.CheckConstraint(

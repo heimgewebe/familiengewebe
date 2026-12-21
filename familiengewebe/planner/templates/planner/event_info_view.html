@@ -1,8 +1,7 @@
-{% if info %}<dl class="event-info">
+{% if info or event.open_end %}<dl class="event-info">{% if event.open_end %}<dt>Ende</dt><dd>offen</dd>{% endif %}
 {% if info.location %}<dt>Ort</dt><dd>{{ info.location }}</dd>{% endif %}
 {% if info.program %}<dt>Programm</dt><dd><pre class="mail-text">{{ info.program }}</pre></dd>{% endif %}
 {% if info.description %}<dt>Beschreibung</dt><dd><pre class="mail-text">{{ info.description }}</pre></dd>{% endif %}
 {% if info.participants %}<dt>Teilnehmer</dt><dd>{{ info.participants }}</dd>{% endif %}
 {% if info.reply %}<dt>Rückmeldung</dt><dd>{{ info.get_reply_display }}{% if info.reply_due %} · bis {{ info.reply_due|date:"j. F Y" }}{% endif %}</dd>{% endif %}
-{% if info.open_end %}<dt>Ende</dt><dd>offen</dd>{% endif %}
 </dl>{% endif %}

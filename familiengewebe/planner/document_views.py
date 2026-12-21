@@ -19,10 +19,10 @@ from .services import OperationConflict, create_entry, membership
 class EventInfoForm(forms.ModelForm):
     class Meta:
         model = EventInfo
-        fields = ["location", "program", "description", "participants", "reply", "reply_due", "open_end"]
+        fields = ["location", "program", "description", "participants", "reply", "reply_due"]
         labels = {"location": "Ort / Adresse", "program": "Programm", "description": "Beschreibung",
                   "participants": "Teilnehmer (nur Notiz, keine Benachrichtigung)",
-                  "reply": "Rückmeldung", "reply_due": "Rückmeldung bis", "open_end": "Ende offen"}
+                  "reply": "Rückmeldung", "reply_due": "Rückmeldung bis"}
         help_texts = {"location": "Leer lassen, wenn die Adresse noch unbekannt ist."}
         widgets = {"program": forms.Textarea(attrs={"rows": 4}),
                    "description": forms.Textarea(attrs={"rows": 4}),
@@ -164,10 +164,7 @@ def _confirm(request, member, context):
     if not stored or len(stored) != len(set(ids)):
         context["error"] = "Die Unterlagen fehlen. Bitte die Einladung erneut auswählen; nichts wurde angelegt."
         return render(request, "planner/invitation_import.html", context, status=400)
-    data = request.POST.copy()
-    if data.get("open_end") and data.get("start_time") and not data.get("end_time"):
-        # "Ende offen" with a known start: store until the end of that day, shown as open.
-        data["end_time"], data["end"] = "23:59", ""
+    data = request.POST
     form = EventForm(data, inclusive_dates=True, appearance_member=member)
     info_form = EventInfoForm(data)
     if not (form.is_valid() and info_form.is_valid()):
@@ -192,6 +189,12 @@ def _confirm(request, member, context):
                 info.save()
             for document in stored:
                 docs.link(document, event=event)
+            # Share only what was selected for the family; never the mail itself.
+            if event.visibility == "shared":
+                chosen = set(request.POST.getlist("share"))
+                for document in stored:
+                    if str(document.pk) in chosen and document.kind != "eml":
+                        docs.set_visibility(member, document.pk, "shared")
     except OperationConflict:
         context["error"] = "Diese Übernahme wurde bereits mit anderen Angaben ausgeführt. Nichts wurde geändert."
         return render(request, "planner/invitation_import.html", context, status=409)

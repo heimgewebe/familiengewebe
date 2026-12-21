@@ -183,6 +183,7 @@ class Occurrence:
     color: str = ""
     important: bool = False
     warning_minutes: int | None = None
+    open_end: bool = False
 
     @property
     def appearance(self):
@@ -247,4 +248,4 @@ def expand(event, window_start=None, window_end=None):
                          day.isoformat(), display_start, display_end, begin, finish,
                          event.zone if timed else "", not timed, event.frequency,
                          color, getattr(event, "important", False),
-                         getattr(event, "warning_minutes", None))
+                         getattr(event, "warning_minutes", None), bool(getattr(event, "open_end", False)))

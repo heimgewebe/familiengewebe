@@ -66,10 +66,11 @@ class InvitationTests(TestCase):
 
     def confirm(self, page, **changes):
         ids = re.findall(r'name="document" value="([0-9a-f-]{36})"', page.content.decode())
+        changes.setdefault("share", re.findall(r'name="share" value="([0-9a-f-]{36})" checked', page.content.decode()))
         operation = re.search(r'name="operation_id" value="([0-9a-f-]{36})"', page.content.decode()).group(1)
         data = {"action": "confirm", "document": ids, "operation_id": operation, "title": "Testfeier",
                 "visibility": "shared", "start": "2027-06-12", "end": "", "start_time": "14:30",
-                "end_time": "23:59", "zone": "Europe/Berlin", "frequency": "none", "repeat_count": 1,
+                "end_time": "", "zone": "Europe/Berlin", "frequency": "none", "repeat_count": 1,
                 "date_semantics": "inclusive", "location": "Testsaal", "program": "14:30 Empfang",
                 "reply": "open", "reply_due": "2027-05-01", "open_end": "on", **changes}
         return self.client.post(self.url, data)
@@ -91,7 +92,7 @@ class InvitationTests(TestCase):
         self.assertEqual(self.confirm(page).status_code, 302)
         event = Event.objects.get()
         self.assertEqual(event.info.location, "Testsaal")
-        self.assertTrue(event.info.open_end)
+        self.assertTrue(event.open_end)
         self.assertEqual(DocumentLink.objects.filter(event=event).count(), 2)
         detail = self.client.get(done["Location"])
         self.assertContains(detail, "Testsaal")
@@ -143,7 +144,7 @@ class InvitationTests(TestCase):
         self.assertContains(page, 'name="location" value="Testsaal"')
 
     def test_sharing_only_the_card_and_revoking(self):
-        self.confirm(self.upload(("einladung.eml", invitation())))
+        self.confirm(self.upload(("einladung.eml", invitation())), share=[])
         event = Event.objects.get()
         original = Document.objects.get(kind="eml")
         card = Document.objects.get(kind="image")
@@ -232,8 +233,17 @@ class InvitationTests(TestCase):
         done = self.confirm(self.upload(("einladung.eml", invitation())), end_time="")
         self.assertEqual(done.status_code, 302)
         event = Event.objects.get()
-        self.assertTrue(event.info.open_end)
+        self.assertTrue(event.open_end)
         self.assertEqual(event.end, event.start)
+        # No invented end anywhere: export has no DTEND, snapshot shows a point in time.
+        export = self.client.get(reverse("calendar_export", args=[self.h.pk]) + "?from=2027-06-01&days=31")
+        self.assertIn(b"DTSTART", export.content)
+        self.assertNotIn(b"DTEND", export.content)
+        snap = self.client.get(reverse("snapshot", args=[self.h.pk]) + "?from=2027-06-12").json()
+        item = snap["events"]["items"][0]
+        self.assertEqual(item["start_at"], item["end_at"])
+        page = self.client.get(reverse("dashboard", args=[self.h.pk]) + "?section=calendar&view=day&from=2027-06-12")
+        self.assertContains(page, "ab 14:30")
 
     def test_calendar_attachment_prefills_times(self):
         ics = (b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nBEGIN:VEVENT\r\nUID:x@example.invalid\r\n"
@@ -294,3 +304,14 @@ class InvitationTests(TestCase):
         view = self.client.get(reverse("event_detail", args=[self.h.pk, series.pk]))
         self.assertContains(view, "Termine der Serie")
         self.assertContains(view, "18. Januar 2027")
+
+    def test_card_shared_on_import_mail_stays_private(self):
+        self.confirm(self.upload(("einladung.eml", invitation())))
+        self.assertEqual(Document.objects.get(kind="image").visibility, "shared")
+        self.assertEqual(Document.objects.get(kind="eml").visibility, "private")
+        event = Event.objects.get()
+        self.client.force_login(self.b)
+        page = self.client.get(reverse("event_detail", args=[self.h.pk, event.pk]))
+        self.assertContains(page, "karte.png")
+        self.assertContains(page, "Testsaal")
+        self.assertNotContains(page, "einladung.eml")

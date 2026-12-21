@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date, time, timedelta
 from urllib.parse import urlencode
 from django.urls import reverse
@@ -464,6 +465,8 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
         events = calendar(member, start, end, shared_only=not own_private_events, invalid_events=invalid)
     except (ValueError, OverflowError):
         return JsonResponse({"error": "invalid_range"}, status=400)
+    # An open end is shown as a point in time; the technical minute is never projected.
+    events = [replace(e, end_at=e.start_at) if e.open_end else e for e in events]
     event_fields = ("id", "event_id", "title", "start", "end", "start_at", "end_at", "zone", "all_day", "occurrence_date", "revision")
     if own_private_events:
         event_fields += ("visibility",)
