@@ -58,8 +58,9 @@ CalDAV- und Google-Projektion jede Serie vollständig ausrollen.
   erscheinen nicht in CalDAV, Google-Spiegel, Widgets oder Push.
 - Duplikatschutz: dieselbe Mail (gleiche Bytes oder gleiche Message-ID je
   Konto) führt zum vorhandenen Termin und ergänzt nur fehlende Anhänge. Ein
-  gleiches Bild allein gilt nicht als dieselbe Einladung. Eine eigene
-  Antwortmail (In-Reply-To) markiert den Termin als „Antwort gesendet“.
+  gleiches Bild allein gilt nicht als dieselbe Einladung. Folgemails
+  (In-Reply-To/References) werden dem Termin zugeordnet; den Rückmeldestatus
+  setzt man selbst, weil auch Erinnerungen des Gastgebers so aussehen.
 - Unterlagen sind privat. Der Eigentümer kann einzelne Dateien eines
   gemeinsamen Termins mit dem Haushalt teilen und wieder zurückziehen,
   typischerweise nur die Karte, nicht die Mail. Haushaltsmitglieder sehen

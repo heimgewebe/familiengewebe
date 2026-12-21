@@ -116,13 +116,31 @@ class InvitationTests(TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertContains(page, "Termin prüfen")
 
-    def test_reply_mail_marks_invitation_answered(self):
+    def test_followup_mail_is_linked_without_changing_the_reply_status(self):
         self.confirm(self.upload(("einladung.eml", invitation())))
         event = Event.objects.get()
         answered = self.upload(("antwort.eml", reply()))
-        self.assertIn("import=reply", answered["Location"])
-        self.assertEqual(EventInfo.objects.get(event=event).reply, "replied")
+        self.assertIn("import=followup", answered["Location"])
+        self.assertEqual(EventInfo.objects.get(event=event).reply, "open")
+        self.assertTrue(DocumentLink.objects.filter(event=event, document__filename="antwort.eml").exists())
         self.assertEqual(Event.objects.count(), 1)
+
+    def test_two_previews_of_one_mail_create_one_event(self):
+        first = self.upload(("einladung.eml", invitation()))
+        second = self.upload(("einladung.eml", invitation()))
+        self.confirm(first)
+        again = self.confirm(second)
+        self.assertIn("import=known", again["Location"])
+        self.assertEqual(Event.objects.count(), 1)
+
+    def test_invitation_calendar_with_location_prefills_details(self):
+        ics = (b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n"
+               b"UID:y@example.invalid\r\nDTSTAMP:20270101T000000Z\r\nSUMMARY:Feier\r\n"
+               b"DTSTART:20270612T123000Z\r\nDTEND:20270612T160000Z\r\nLOCATION:Testsaal\r\n"
+               b"ORGANIZER:mailto:sender@example.invalid\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        page = self.upload(("invite.ics", ics))
+        self.assertContains(page, 'name="start_time" value="14:30"')
+        self.assertContains(page, 'name="location" value="Testsaal"')
 
     def test_sharing_only_the_card_and_revoking(self):
         self.confirm(self.upload(("einladung.eml", invitation())))

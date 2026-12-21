@@ -22,7 +22,7 @@
 {% else %}
 <section class="panel"><h2>Mail, Karte oder Datei auswählen</h2>
 <p>Originalmail als .eml (in Gmail: ⋮ → „Herunterladen“), Foto oder Screenshot der Karte, PDF, Kalenderdatei oder Text. Bis zu 5 Dateien, je höchstens 10 MB. Alles bleibt privat, bis du einzelne Dateien teilst.</p>
-<p>Eine bereits übernommene Mail führt zum vorhandenen Termin und ergänzt fehlende Anhänge. Eine eigene Antwortmail auf die Einladung wird dem Termin als „Antwort gesendet“ zugeordnet.</p>
+<p>Eine bereits übernommene Mail führt zum vorhandenen Termin und ergänzt fehlende Anhänge. Antworten und Erinnerungen zur selben Einladung werden dem Termin zugeordnet; den Rückmeldestatus setzt du selbst.</p>
 <form method="post" enctype="multipart/form-data">{% csrf_token %}
 <p><input type="file" name="files" multiple required accept=".eml,message/rfc822,image/*,application/pdf,.ics,text/calendar,text/plain"></p>
 <button class="primary">Hochladen und prüfen</button></form></section>

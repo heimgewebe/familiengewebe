@@ -1,5 +1,4 @@
 """Invitation import, event documents and safe document display."""
-from datetime import date, timedelta
 from urllib.parse import quote
 
 from django import forms
@@ -12,8 +11,7 @@ from django.views.decorators.http import require_http_methods, require_POST
 
 from . import documents as docs
 from .forms import EventForm
-from .ical_import import parse_calendar
-from .models import Document, Event, EventInfo
+from .models import Document, Event, EventInfo, Membership
 from .services import OperationConflict, create_entry, membership
 
 
@@ -49,16 +47,15 @@ def _read_uploads(request):
 def _prefill(texts, ics_items):
     """Initial form values from an attached calendar file or one unambiguous date."""
     initial, hints = {}, {}
+    info = {}
     if ics_items:
         first = ics_items[0]
-        start, end = date.fromisoformat(first["start"]), date.fromisoformat(first["end"])
-        if not first["start_time"]:
-            end -= timedelta(days=1)  # ICS all-day ends are exclusive; the form's are inclusive.
-        initial.update(title=first["title"], start=start, end=end, start_time=first["start_time"] or None,
-                       end_time=first["end_time"] or None, zone=first["zone"] or "Europe/Berlin")
+        info = {k: first.pop(k) for k in ("location", "description") if first.get(k)}
+        initial.update({k: v for k, v in first.items() if v not in (None, "")})
     joined = "\n".join(texts)
     found = docs.suggestions(joined)
     hints = {"dates": found["dates"], "times": found["times"], "reply_due": found["reply_due"]}
+    hints["info"] = info
     if "start" not in initial and found["start"]:
         initial["start"] = found["start"]
     if found["start_time"] and initial.get("start"):
@@ -90,23 +87,21 @@ def _store_uploads(member, uploads):
 
 
 def _calendar_items(data):
-    try:
-        return parse_calendar(data, "private")
-    except Exception:  # noqa: BLE001 - an unsupported calendar only means no prefill
-        return []
+    preview = docs.calendar_preview(data)
+    return [preview] if preview else []
 
 
 def _existing_import(request, member, mails):
     """Re-import or reply: attach to the known event instead of creating another one."""
     for original, parts, mail in mails:
-        event = docs.event_for_mail(member, original, mail)
+        event = docs.event_for_mail(member, original)
         if event is not None:
             docs.attach_mail(member, event, original, parts)
             return event, "known"
-        answered = docs.replied_event(member, mail)
-        if answered is not None:
-            docs.record_reply(member, answered, original)
-            return answered, "reply"
+        related = docs.thread_event(member, mail)
+        if related is not None:
+            docs.link_followup(member, related, original)
+            return related, "followup"
     return None, ""
 
 
@@ -144,8 +139,8 @@ def invitation_import(request, household_id):
     initial.setdefault("visibility", "shared")
     context.update(stored=stored, hints=hints, mails=[m for _, _, m in mails],
                    form=EventForm(initial=initial, inclusive_dates=True, appearance_member=member),
-                   info_form=EventInfoForm(initial={"reply": "open", "reply_due": hints["reply_due"]}
-                                           if mails or hints["reply_due"] else {}),
+                   info_form=EventInfoForm(initial={**hints["info"], **({"reply": "open", "reply_due": hints["reply_due"]}
+                                           if mails or hints["reply_due"] else {})}),
                    texts=texts)
     return render(request, "planner/invitation_import.html", context)
 
@@ -167,6 +162,15 @@ def _confirm(request, member, context):
         return render(request, "planner/invitation_import.html", context, status=400)
     try:
         with transaction.atomic():
+            # Serialize this member's confirmations; two previews of one mail yield one event.
+            Membership.objects.select_for_update(no_key=True).filter(pk=member.pk).first()
+            for document in stored:
+                if document.kind == "eml":
+                    known = docs.event_for_mail(member, document)
+                    if known is not None:
+                        for item in stored:
+                            docs.link(item, event=known)
+                        return redirect(_event_url(member.household_id, known.pk) + "?import=known")
             event_id = create_entry(member, form)
             event = Event.objects.get(pk=event_id, owner=member)
             info = info_form.save(commit=False)

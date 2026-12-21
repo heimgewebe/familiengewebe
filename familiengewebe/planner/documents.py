@@ -6,7 +6,7 @@ fetched or rendered as HTML. Mail bodies are reduced to plain text.
 import hashlib
 import hmac
 import re
-from datetime import date, time
+from datetime import date, time, timedelta
 from email import policy
 from email.parser import BytesParser
 from html.parser import HTMLParser
@@ -15,7 +15,7 @@ from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 
-from .models import Document, DocumentLink, Event, EventInfo, Task
+from .models import Document, DocumentLink, Event, Task
 
 MAX_DOCUMENT = 10 * 1024 * 1024
 MAX_UPLOAD_REQUEST = 26 * 1024 * 1024
@@ -172,6 +172,34 @@ def suggestions(text):
             "start_time": next(iter(times)) if len(times) == 1 else None}
 
 
+def calendar_preview(data):
+    """First VEVENT of an invitation (METHOD:REQUEST allowed) as preview values only."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from icalendar import Calendar
+    zone = ZoneInfo("Europe/Berlin")
+    try:
+        event = next(c for c in Calendar.from_ical(data).walk("VEVENT"))
+        start = event.decoded("DTSTART")
+        end = event.decoded("DTEND") if "DTEND" in event else None
+    except (StopIteration, ValueError, KeyError, TypeError):
+        return None
+    values = {"title": _plain(event.get("SUMMARY", ""))[:200],
+              "location": _plain(event.get("LOCATION", ""))[:300],
+              "description": _plain(event.get("DESCRIPTION", ""))[:5000]}
+    if isinstance(start, datetime):
+        start = start.astimezone(zone) if start.tzinfo else start
+        values.update(start=start.date(), start_time=start.time().replace(second=0, microsecond=0))
+        if isinstance(end, datetime):
+            end = end.astimezone(zone) if end.tzinfo else end
+            values.update(end=end.date(), end_time=end.time().replace(second=0, microsecond=0))
+    else:
+        values["start"] = start
+        if isinstance(end, date) and end > start:
+            values["end"] = end - timedelta(days=1)  # exclusive all-day end → inclusive form date
+    return values
+
+
 def visible_documents(member):
     """Own documents plus shared documents of active members of the same household."""
     return Document.objects.filter(
@@ -213,7 +241,7 @@ def store_mail(member, data, filename):
     return original, parts, mail
 
 
-def event_for_mail(member, original, mail):
+def event_for_mail(member, original):
     """An event already created from this message (same bytes or same Message-ID)."""
     keys = {original.message_key} - {""}
     docs = Document.objects.filter(owner=member).filter(Q(pk=original.pk) | Q(message_key__in=keys))
@@ -222,8 +250,8 @@ def event_for_mail(member, original, mail):
     return found.event if found else None
 
 
-def replied_event(member, mail):
-    """The event whose invitation this message answers, if it is one of the member's stored mails."""
+def thread_event(member, mail):
+    """The event whose stored invitation this message refers to (In-Reply-To/References)."""
     keys = [message_key(member, ref) for ref in mail["references"]]
     if not keys:
         return None
@@ -239,13 +267,10 @@ def attach_mail(member, event, original, parts):
         link(document, event=event)
 
 
-@transaction.atomic
-def record_reply(member, event, original):
+def link_followup(member, event, original):
+    """A message in the invitation's thread. Not proof of the member's own answer,
+    because organizers' reminders reference the invitation too; the status stays."""
     link(original, event=event)
-    info, _ = EventInfo.objects.get_or_create(event=event)
-    if info.reply in ("", "open"):
-        info.reply = "replied"
-        info.save(update_fields=["reply"])
 
 
 def event_documents(member, event):
