@@ -15,7 +15,9 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("--member-id", required=True, type=int)
-        parser.add_argument("--ack", action="append", type=UUID)
+        group = parser.add_mutually_exclusive_group()
+        group.add_argument("--ack", action="append", type=UUID)
+        group.add_argument("--claim-reminders", action="store_true")
 
     def handle(self, *args, **options):
         member_id = options["member_id"]
@@ -36,13 +38,25 @@ class Command(BaseCommand):
         rows = ChangeNotice.objects.filter(member=member, category__in=categories,
             queued_at__gte=timezone.now() - timedelta(hours=24)).order_by("category")
         generations = [str(generation) for generation in rows.values_list("generation", flat=True)]
-        if not generations:
+        if not generations and not options["claim_reminders"]:
             self.stdout.write('{"generations":[]}')
             return
         hosts = settings.ALLOWED_HOSTS
         if (len(hosts) != 1 or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", hosts[0])
                 or hosts[0].endswith(".")):
             raise CommandError("One explicit production hostname required.")
+        if options["claim_reminders"]:
+            from ...reminders import claim
+            if claim(member_id, timezone.now()):
+                from uuid import uuid4
+                self.stdout.write(json.dumps({"generations": [], "sequence_id": "fg-" + uuid4().hex,
+                    "title": "Familiengewebe", "body": "Erinnerung. Familiengewebe öffnen.",
+                    "click": f"https://{hosts[0]}/"}, ensure_ascii=False))
+                # Leave unrelated coalesced changes queued for the next tick.
+                return
+            if not generations:
+                self.stdout.write('{"generations":[]}')
+                return
         # Stable across retries of the same snapshot; no membership or entry ID.
         sequence = "fg-" + hashlib.sha256(":".join(generations).encode()).hexdigest()[:32]
         result = {"generations": generations, "sequence_id": sequence,

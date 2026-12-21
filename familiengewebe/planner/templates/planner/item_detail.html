@@ -6,10 +6,10 @@
 <form method="post">
 {% csrf_token %}<input type="hidden" name="revision" value="{{ item.revision }}"><input type="hidden" name="action" value="edit">
 {{ form.non_field_errors }}
-{% for field in form %}{% if field.name != "color" and field.name != "important" and field.name != "warning_minutes" and field.name != "theme" %}{% include "planner/field.html" %}{% endif %}{% endfor %}
+{% for field in form %}{% if field.name != "color" and field.name != "important" and field.name != "warning_minutes" and field.name != "theme" and field.name != "reminder" %}{% include "planner/field.html" %}{% endif %}{% endfor %}
 {% if form.color %}<input type="hidden" name="appearance_edit" value="1">
 <details class="advanced" {% if form.color.errors or form.important.errors or form.warning_minutes.errors or form.theme.errors or form.important.value or form.warning_minutes.value or form.color.value or form.theme.value %}open{% endif %}>
-<summary>Farbe und Wichtigkeit</summary>{% include "planner/appearance_fields.html" %}</details>{% endif %}
+<summary>Erinnerungen, Farbe und Wichtigkeit</summary>{% include "planner/appearance_fields.html" %}</details>{% endif %}
 <div class="actions"><button type="submit">Speichern</button><a class="button secondary" href="{{ back_url }}">Abbrechen</a></div>
 </form>
 </section>

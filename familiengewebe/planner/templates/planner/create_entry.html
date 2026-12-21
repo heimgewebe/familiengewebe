@@ -11,7 +11,8 @@
 </div>
 <details class="advanced" {% if form.errors or form.visibility.value == 'private' or form.due.value or form.quantity.value or form.color.value or form.important.value or form.warning_minutes.value or form.theme.value %}open{% endif %}><summary>{% if form.visibility.value == 'private' %}Privat{% else %}Gemeinsam{% endif %} · weitere Angaben</summary>
 {% include "planner/field.html" with field=form.visibility %}
-{% if kind == "task" %}{% include "planner/field.html" with field=form.due %}{% include "planner/field.html" with field=form.frequency %}{% else %}{% include "planner/field.html" with field=form.quantity %}{% endif %}
+{% include "planner/field.html" with field=form.due %}{% include "planner/field.html" with field=form.due_time %}
+{% if kind == "task" %}{% include "planner/field.html" with field=form.frequency %}{% else %}{% include "planner/field.html" with field=form.quantity %}{% endif %}
 {% include "planner/appearance_fields.html" %}
 </details>
 {% endif %}

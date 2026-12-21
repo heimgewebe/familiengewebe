@@ -43,7 +43,7 @@
   {% if section == "today" and start == today %}<details class="past" hidden><summary>Vergangene Termine</summary></details>{% endif %}
   {% for task in deadlines %}
   {% with a=task.appearance %}<div class="event task-deadline entry-appearance{% if task.visibility == 'private' %} private-event{% endif %}" data-entry-color="{{ a.color }}" data-important="{{ a.important|yesno:'true,false' }}" data-warning-minutes="{{ a.warning_minutes }}" data-attention-at="{{ a.attention_at }}" data-expires="{{ a.expires|yesno:'true,false' }}" data-done="{{ a.done|yesno:'true,false' }}">
-    <small class="event-time">Fällig{% if task.due < today %} · überfällig{% endif %}</small>
+    <small class="event-time">Fällig{% if task.due_time %} um {{ task.due_time|time:"H:i" }} Uhr{% endif %}{% if task.due < today %} · überfällig{% endif %}</small>
     {% if task.owner_id == member_id %}<a class="event-title" href="{% url 'item_detail' household.id 'task' task.id %}?{{ nav_query }}">{{ task.title }}</a>{% else %}<span class="event-title">{{ task.title }}</span>{% endif %}
     <small class="privacy-label">Aufgabe{% if task.visibility == "private" %} · Privat{% endif %}</small>
     {% if a.important %}<small class="importance-mark" aria-label="Wichtig">★ Wichtig</small>{% endif %}

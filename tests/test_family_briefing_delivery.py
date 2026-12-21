@@ -62,7 +62,7 @@ class BriefingDeliveryTests(unittest.TestCase):
         with patch.object(delivery, "change_command", return_value=message) as command, \
                 patch.object(delivery, "publish", side_effect=TimeoutError):
             self.assertEqual(delivery.deliver_changes(config), (0, 1))
-            command.assert_called_once_with("1")
+            command.assert_called_once_with("1", "--claim-reminders")
         with self.assertRaises(ValueError):
             delivery.deliver_changes({"1": self.destination, "2": self.destination})
         delivery.publish("a" * 32, message, opener=self.opener, destination=self.destination)
@@ -72,6 +72,25 @@ class BriefingDeliveryTests(unittest.TestCase):
         self.assertEqual(request.full_url, "http://127.0.0.1:18084/" + self.destination["topic"])
         self.assertEqual(request.get_header("Authorization"), "Bearer " + self.destination["token"])
         self.assertEqual(request.get_header("X-sequence-id"), message["sequence_id"])
+
+    def test_claimed_reminder_without_change_ack(self):
+        from unittest.mock import patch
+        message = {"title": "Familiengewebe", "body": "Erinnerung. Familiengewebe öffnen.",
+                   "sequence_id": "fg-" + "a" * 32, "generations": [],
+                   "click": "https://family.example.invalid/"}
+        with patch.object(delivery, "change_command", return_value=message) as command, \
+                patch.object(delivery, "publish") as publish:
+            self.assertEqual(delivery.deliver_changes({"1": self.destination}), (1, 0))
+            command.assert_called_once_with("1", "--claim-reminders")
+            publish.assert_called_once_with("a" * 32, message, destination=self.destination)
+            publish.reset_mock()
+            command.reset_mock()
+            self.assertEqual(delivery.deliver_changes({"1": self.destination}, dry_run=True), (0, 0))
+            command.assert_called_once_with("1")
+            publish.assert_not_called()
+            message["body"] = "Private"
+            self.assertEqual(delivery.deliver_changes({"1": self.destination}), (0, 1))
+            publish.assert_not_called()
 
     def test_invalid_change_never_reaches_network(self):
         message = {**self.message, "sequence_id": "fg-" + "c" * 32}

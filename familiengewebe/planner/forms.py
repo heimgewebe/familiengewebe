@@ -15,7 +15,7 @@ class EntryForm(forms.ModelForm):
                                       "pattern": "#[0-9a-fA-F]{6}"}))
     important = forms.BooleanField(required=False, label="Wichtig")
     warning_minutes = forms.IntegerField(required=False, min_value=1, max_value=MAX_WARNING_MINUTES,
-        label="Vorwarnzeit in Minuten", help_text="Leer lassen für die passende Standard-Vorwarnzeit.")
+        label="Vorwarnzeit in Minuten", help_text="Standard bei leerem Feld – 3 Tage, 1 Tag und 1 Stunde vorher. Eine eigene Minutenzahl ersetzt alle drei. Ohne Uhrzeit zählt 09:00 Uhr, ohne Datum entfällt der Hinweis.")
 
     def __init__(self, *args, appearance_member=None, edit_appearance=False, **kwargs):
         super().__init__(*args, **kwargs)
@@ -33,16 +33,32 @@ class EntryForm(forms.ModelForm):
                     self.fields["theme"] = forms.ChoiceField(required=False,
                         label="Gespeicherte Themenfarbe",
                         choices=[("", "Keine Vorlage")] + [(name, name) for name in sorted(self.theme_choices)])
-            if isinstance(self.instance, ShoppingItem):
-                # An undated shopping article can be important but has no deadline.
-                self.fields.pop("warning_minutes", None)
+            if self.is_bound and self.add_prefix("reminder") not in self.data:
+                self.fields.pop("reminder", None)
         else:
             # API, occurrence and older web clients keep their partial-edit contract.
-            for field in ("color", "important", "warning_minutes"):
+            for field in ("color", "important", "warning_minutes", "reminder"):
                 self.fields.pop(field, None)
+
+        if "due_time" in self.fields:
+            self.fields["due_time"].widget = forms.TimeInput(attrs={"type": "time"}, format="%H:%M")
+            if self.is_bound and not self.instance._state.adding:
+                for name in ("due_time", "due") if isinstance(self.instance, ShoppingItem) else ("due_time",):
+                    if self.add_prefix(name) not in self.data:
+                        self.fields.pop(name, None)
 
     def clean(self):
         data = super().clean()
+        if "due_time" in self.fields and data.get("due_time") is not None:
+            from .calendar_core import HOUSEHOLD_ZONE
+            due = data.get("due", self.instance.due)
+            if not due:
+                self.add_error("due_time", "Bitte auch ein Datum wählen.")
+            else:
+                try:
+                    local_instant(due, data["due_time"], HOUSEHOLD_ZONE)
+                except (ValueError, OverflowError):
+                    self.add_error("due_time", "Bitte eine eindeutige Ortszeit wählen.")
         if "color" in data:
             color = self.theme_choices.get(data.get("theme"), data["color"])
             try:
@@ -73,7 +89,7 @@ class EventForm(EntryForm):
     class Meta:
         model = Event
         fields = ["title", "visibility", "start", "start_time", "end", "end_time", "open_end", "zone", "frequency",
-                  "repeat_count", "color", "important", "warning_minutes"]
+                  "repeat_count", "color", "important", "warning_minutes", "reminder"]
         labels = {"title": "Termin", "visibility": "Sichtbarkeit", "start": "Beginn",
                   "end": "Enddatum (bei Ganztag exklusiv)"}
         widgets = {k: forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d") for k in ("start", "end")}
@@ -190,7 +206,7 @@ class TaskForm(EntryForm):
 
     class Meta:
         model = Task
-        fields = ["title", "visibility", "due", "frequency", "color", "important", "warning_minutes"]
+        fields = ["title", "visibility", "due", "due_time", "frequency", "color", "important", "warning_minutes", "reminder"]
         labels = {"title": "Aufgabe", "visibility": "Sichtbarkeit", "due": "Frist"}
         widgets = {"due": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
                    "title": forms.TextInput(attrs={"placeholder": "Aufgabe hinzufügen …"})}
@@ -199,9 +215,10 @@ class TaskForm(EntryForm):
 class ShoppingForm(EntryForm):
     class Meta:
         model = ShoppingItem
-        fields = ["title", "visibility", "quantity", "color", "important"]
+        fields = ["title", "visibility", "quantity", "due", "due_time", "color", "important", "warning_minutes", "reminder"]
         labels = {"title": "Artikel", "visibility": "Sichtbarkeit", "quantity": "Menge"}
-        widgets = {"title": forms.TextInput(attrs={"placeholder": "Artikel hinzufügen …"})}
+        widgets = {"due": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
+                   "title": forms.TextInput(attrs={"placeholder": "Artikel hinzufügen …"})}
 
 
 class PreparationForm(forms.Form):

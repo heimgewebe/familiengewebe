@@ -207,6 +207,9 @@ def dashboard(request, household_id):
                            create=request.GET.get("create", ""), query=_list_query(request, section))
     except (ValueError, OverflowError):
         return HttpResponse("Ungültiger Zeitraum", status=400)
+    if section == "today" and start == timezone.localdate():
+        from .reminders import recent
+        context["reminders"] = recent(member, timezone.now())
     return render(request, "planner/dashboard.html", context)
 
 
@@ -382,7 +385,8 @@ def item_detail(request, household_id, kind, item_id):
         return render(request, "planner/item_detail.html", context, status=400)
     fields = (("title", "visibility", "due", "frequency") if kind == "task"
               else ("title", "visibility", "quantity"))
-    fields += tuple(name for name in ("color", "important", "warning_minutes") if name in form.cleaned_data)
+    fields += tuple(name for name in ("color", "important", "warning_minutes", "reminder", "due", "due_time")
+                    if name in form.cleaned_data and name not in fields)
     if not update_item(member, model, item_id, revision,
                        {field: getattr(form.instance, field) for field in fields}):
         return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
