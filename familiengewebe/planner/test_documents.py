@@ -143,6 +143,45 @@ class InvitationTests(TestCase):
         self.assertContains(page, 'name="start_time" value="14:30"')
         self.assertContains(page, 'name="location" value="Testsaal"')
 
+    def test_original_mail_cannot_be_shared_even_by_direct_post(self):
+        self.confirm(self.upload(("einladung.eml", invitation())))
+        event = Event.objects.get()
+        mail = Document.objects.get(kind="eml")
+        detail = reverse("event_detail", args=[self.h.pk, event.pk])
+        action = reverse("document_action", args=[self.h.pk, mail.pk])
+        self.assertContains(self.client.get(detail), "Originalmail bleibt privat")
+        self.assertEqual(self.client.post(action, {"action": "share", "event": event.pk}).status_code, 404)
+        mail.refresh_from_db()
+        self.assertEqual(mail.visibility, "private")
+        Document.objects.filter(pk=mail.pk).update(visibility="shared")  # legacy data
+        self.client.force_login(self.b)
+        self.assertEqual(self.client.get(reverse("document_file", args=[self.h.pk, mail.pk])).status_code, 404)
+        self.assertNotContains(self.client.get(detail), "einladung.eml")
+        self.client.force_login(self.a)
+        self.assertEqual(self.client.post(action, {"action": "unshare", "event": event.pk}).status_code, 302)
+
+    def test_open_reply_in_existing_briefings_only_as_count(self):
+        from datetime import date
+        from .briefing import build_briefing
+        from .services import reply_deadlines
+        self.confirm(self.upload(("einladung.eml", invitation())), visibility="private")
+        day = date(2027, 5, 1)
+        def morning(member):
+            return build_briefing(member, "morning", today=day)["body"]
+        self.assertIn("Offene Rückmeldungen bis 01.05.: 1", morning(self.ma))
+        self.assertNotIn("Testfeier", morning(self.ma))
+        self.assertIn("Rückmeldungen", build_briefing(self.ma, "evening", today=date(2027, 4, 30))["body"])
+        self.assertNotIn("Rückmeldungen", morning(self.mb))
+        self.assertNotIn("Rückmeldungen", morning(self.mc))
+        self.assertEqual(len(list(reply_deadlines(self.ma, date(2027, 5, 2), overdue=True))), 1)
+        self.assertEqual(list(reply_deadlines(self.ma, date(2027, 6, 13), overdue=True)), [])
+        for status in ("yes", "no", "replied", "maybe", ""):
+            EventInfo.objects.update(reply=status)
+            self.assertNotIn("Rückmeldungen", morning(self.ma))
+        EventInfo.objects.update(reply="open")
+        Event.objects.update(cancelled_dates=["2027-06-12"])
+        self.assertNotIn("Rückmeldungen", morning(self.ma))
+
     def test_sharing_only_the_card_and_revoking(self):
         self.confirm(self.upload(("einladung.eml", invitation())), share=[])
         event = Event.objects.get()

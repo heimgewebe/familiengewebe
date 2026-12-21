@@ -209,7 +209,8 @@ def calendar_preview(data):
 def visible_documents(member):
     """Own documents plus shared documents of active members of the same household."""
     return Document.objects.filter(
-        Q(owner=member) | Q(visibility="shared", owner__household_id=member.household_id, owner__active=True))
+        Q(owner=member) | (Q(visibility="shared", owner__household_id=member.household_id,
+                            owner__active=True) & ~Q(kind="eml")))
 
 
 def store(member, data, filename, *, source=None, key=""):
@@ -286,7 +287,10 @@ def can_view_event(member, event):
 def set_visibility(member, document_id, visibility):
     if visibility not in ("shared", "private"):
         raise ValueError("Invalid visibility")
-    return Document.objects.filter(pk=document_id, owner=member).update(visibility=visibility) == 1
+    own = Document.objects.filter(pk=document_id, owner=member)
+    if visibility == "shared":
+        own = own.exclude(kind="eml")
+    return own.update(visibility=visibility) == 1
 
 
 @transaction.atomic

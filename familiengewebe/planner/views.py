@@ -11,7 +11,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 from .models import Membership, Event, Task, ShoppingItem, ChangeNotice
 from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm, PreparationForm
-from .services import create_preparation, task_context, by_responsibility
+from .services import create_preparation, task_context, by_responsibility, reply_deadlines
 from .services import (set_responsibility, membership, visible, ordered_tasks, calendar, task_deadlines,
                        create_entry, completion, update_event, update_item, remove_item, OperationConflict,
                        occurrence_form, occurrence_form_changes, occurrence_changes, event_form_changes)
@@ -426,6 +426,14 @@ def _daily_plan(member, start, end, events, projection, *, shared_only):
                                      "before_day" if row.due < start else
                                      "on_day" if row.due == start else "later")
         result[key] = section
+    from itertools import islice
+    due = list(islice(reply_deadlines(member, start, shared_only=shared_only, overdue=True), 51))
+    result["reply_deadlines"] = {
+        "items": [{"event_id": str(row.pk), "title": row.title, "visibility": row.visibility,
+                   "due": row.info.reply_due, "due_state": "before_day" if row.info.reply_due < start else "on_day"}
+                  for row in due[:50]],
+        "truncated": len(due) > 50,
+    }
     # A missing or truncated calendar cannot prove even a gap in its visible
     # timed entries. All-day entries and other people's private events do not
     # imply personal availability. Compare UTC instants across DST boundaries.
