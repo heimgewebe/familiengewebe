@@ -120,14 +120,17 @@ def parse_mail(data):
             continue
         name = _plain(part.get_filename() or "anhang")[:200]
         attachments.append({"filename": name, "data": payload})
-    # Inline images (e.g. an invitation card pasted into the body) are attachments too.
+    # Inline images (e.g. a card pasted into the body) and calendar parts nested in
+    # multipart/alternative are not yielded by iter_attachments(); keep them too.
     for part in message.walk():
         if len(attachments) >= MAX_PARTS:
             break
-        if part.get_content_maintype() == "image" and part.get_content_disposition() != "attachment":
+        inline = part.get_content_maintype() == "image" or part.get_content_type() == "text/calendar"
+        if inline and part.get_content_disposition() != "attachment":
             payload = part.get_payload(decode=True)
             if payload and all(payload != a["data"] for a in attachments):
-                attachments.append({"filename": _plain(part.get_filename() or "bild")[:200], "data": payload})
+                default = "einladung.ics" if part.get_content_type() == "text/calendar" else "bild"
+                attachments.append({"filename": _plain(part.get_filename() or default)[:200], "data": payload})
     references = " ".join(str(message.get(h, "")) for h in ("In-Reply-To", "References"))
     return {
         "subject": _plain(message.get("Subject", ""))[:200],
@@ -265,12 +268,6 @@ def attach_mail(member, event, original, parts):
     """Link the original and all its parts; re-importing fills in missing parts only."""
     for document in (original, *parts):
         link(document, event=event)
-
-
-def link_followup(member, event, original):
-    """A message in the invitation's thread. Not proof of the member's own answer,
-    because organizers' reminders reference the invitation too; the status stays."""
-    link(original, event=event)
 
 
 def event_documents(member, event):

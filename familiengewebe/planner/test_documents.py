@@ -252,3 +252,23 @@ class InvitationTests(TestCase):
         self.client.post(action, {"action": "delete", "confirm": "yes"})
         self.assertTrue(DocumentLink.objects.filter(event=second_event, document__filename="karte.png").exists())
         self.assertFalse(Document.objects.filter(pk=first.pk).exists())
+
+    def test_known_mail_with_extra_file_links_everything(self):
+        self.confirm(self.upload(("einladung.eml", invitation(card=None))))
+        event = Event.objects.get()
+        again = self.upload(("einladung.eml", invitation(card=None)), ("programm.pdf", b"%PDF-1.4 x"))
+        self.assertIn("import=known", again["Location"])
+        self.assertTrue(DocumentLink.objects.filter(event=event, document__kind="pdf").exists())
+
+    def test_nested_calendar_wins_over_text_time(self):
+        from email.message import EmailMessage
+        mail = EmailMessage()
+        mail["From"], mail["To"], mail["Subject"] = "a@example.invalid", "b@example.invalid", "Feier"
+        mail["Message-ID"] = "<cal-1@example.invalid>"
+        mail.set_content("Einlass ab 13 Uhr")
+        ics = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n"
+               "UID:z@example.invalid\r\nDTSTAMP:20270101T000000Z\r\nSUMMARY:Feier\r\n"
+               "DTSTART:20270612T123000Z\r\nDTEND:20270612T160000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        mail.add_alternative(ics, subtype="calendar")
+        page = self.upload(("feier.eml", mail.as_bytes()))
+        self.assertContains(page, 'name="start_time" value="14:30"')

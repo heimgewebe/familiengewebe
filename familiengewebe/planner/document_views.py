@@ -58,7 +58,7 @@ def _prefill(texts, ics_items):
     hints["info"] = info
     if "start" not in initial and found["start"]:
         initial["start"] = found["start"]
-    if found["start_time"] and initial.get("start"):
+    if found["start_time"] and initial.get("start") and not initial.get("start_time"):
         initial["start_time"] = found["start_time"]
     return initial, hints
 
@@ -91,17 +91,16 @@ def _calendar_items(data):
     return [preview] if preview else []
 
 
-def _existing_import(request, member, mails):
-    """Re-import or reply: attach to the known event instead of creating another one."""
-    for original, parts, mail in mails:
+def _existing_import(request, member, mails, stored):
+    """Re-import or follow-up: attach every file of this upload to the known event."""
+    for original, _, mail in mails:
         event = docs.event_for_mail(member, original)
+        status = "known"
+        if event is None:
+            event, status = docs.thread_event(member, mail), "followup"
         if event is not None:
-            docs.attach_mail(member, event, original, parts)
-            return event, "known"
-        related = docs.thread_event(member, mail)
-        if related is not None:
-            docs.link_followup(member, related, original)
-            return related, "followup"
+            docs.attach_mail(member, event, stored[0], stored[1:])
+            return event, status
     return None, ""
 
 
@@ -128,7 +127,7 @@ def invitation_import(request, household_id):
         uploads = _read_uploads(request)
         with transaction.atomic():
             stored, texts, ics_items, mails = _store_uploads(member, uploads)
-            event, status = _existing_import(request, member, mails)
+            event, status = _existing_import(request, member, mails, stored)
     except ValueError as error:
         context["error"] = str(error)
         return render(request, "planner/invitation_import.html", context, status=400)
