@@ -104,6 +104,31 @@ class InvitationAssistantTests(TestCase):
         self.assertEqual(EventInfo.objects.get().reply, "open")
         self.assertEqual(DocumentLink.objects.filter(document__kind="eml").count(), 2)
 
+    def test_conflicting_references_never_pick_a_first_event(self):
+        self.create()
+        self.create(invitation("<second@example.invalid>"))
+        message = reply("<inv-1@example.invalid> <second@example.invalid>")
+        before = (Document.objects.count(), DocumentLink.objects.count())
+        for result in (self.post({"action": "preview"}, message), self.create(message)):
+            self.assertEqual(result.status_code, 400)
+            self.assertIn("references", result.json()["fields"])
+        self.assertEqual(Event.objects.count(), 2)
+        self.assertEqual((Document.objects.count(), DocumentLink.objects.count()), before)
+
+    def test_two_references_to_one_event_and_foreign_reference(self):
+        self.create()
+        other = self.credentials(self.b, self.mb, Scope.FULL_ASSISTANT)
+        response = self.post({"action": "create", "operation_id": str(uuid4()), "visibility": "private",
+                              "fields": {"title": "Foreign", "start": "2027-06-11"}},
+                             invitation("<other@example.invalid>"), auth=other)
+        self.assertEqual(response.status_code, 200)
+        self.post({"action": "preview"}, reply())
+        message = reply("<inv-1@example.invalid> <reply-1@example.invalid> <other@example.invalid>")
+        message = message.replace(b"Message-ID: <reply-1", b"Message-ID: <reply-2")
+        result = self.post({"action": "preview"}, message).json()
+        self.assertEqual(result["status"], "followup")
+        self.assertEqual(result["event_id"], str(Event.objects.get(owner=self.ma).pk))
+
     def test_invalid_fields_create_nothing(self):
         result = self.create(fields={"title": "", "start": "2027-06-12"})
         self.assertEqual(result.status_code, 400)

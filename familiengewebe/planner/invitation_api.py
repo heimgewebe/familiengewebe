@@ -66,9 +66,7 @@ def _event_summary(event):
 
 def _known(member, original, mail, parts):
     """An already imported invitation (or a reply to it) joins its event, never a second one."""
-    event, status = docs.event_for_mail(member, original), "known"
-    if event is None:
-        event, status = docs.thread_event(member, mail), "followup"
+    event, status = docs.resolve_mail(member, original, mail)
     if event is None:
         return None, ""
     docs.attach_mail(member, event, original, parts)
@@ -196,6 +194,8 @@ def invitation_assistant(request):
         return _error("conflict", 409)
     except InvalidOperation:
         return _error("invalid_operation")
+    except docs.AmbiguousInvitation as error:
+        return JsonResponse({"error": "invalid_fields", "fields": {"references": [str(error)]}}, status=400)
     except ValueError as error:
         if str(error) == "too_large":
             return _error("too_large", 413)

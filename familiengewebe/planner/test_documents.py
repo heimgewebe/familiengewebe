@@ -126,6 +126,17 @@ class InvitationTests(TestCase):
         self.assertTrue(DocumentLink.objects.filter(event=event, document__filename="antwort.eml").exists())
         self.assertEqual(Event.objects.count(), 1)
 
+    def test_conflicting_threads_at_upload_and_confirmation(self):
+        message = reply("<inv-1@example.invalid> <second@example.invalid>")
+        page = self.upload(("antwort.eml", message))
+        self.confirm(self.upload(("a.eml", invitation())))
+        self.confirm(self.upload(("b.eml", invitation("<second@example.invalid>"))))
+        before = DocumentLink.objects.count()
+        self.assertContains(self.confirm(page), "mehrere Termine", status_code=409)
+        self.assertContains(self.upload(("antwort.eml", message)), "mehrere Termine", status_code=400)
+        self.assertEqual(Event.objects.count(), 2)
+        self.assertEqual(DocumentLink.objects.count(), before)
+
     def test_two_previews_of_one_mail_create_one_event(self):
         first = self.upload(("einladung.eml", invitation()))
         second = self.upload(("einladung.eml", invitation()))

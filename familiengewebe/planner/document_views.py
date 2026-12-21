@@ -104,9 +104,7 @@ def _existing_import(request, member, mails, stored):
     """
     targets = {}
     for original, parts, mail in mails:
-        event, status = docs.event_for_mail(member, original), "known"
-        if event is None:
-            event, status = docs.thread_event(member, mail), "followup"
+        event, status = docs.resolve_mail(member, original, mail)
         targets[original.pk] = (event, status, [original, *parts])
     found = {t[0].pk for t in targets.values() if t[0] is not None}
     if mails and len(found) == 1 and all(t[0] is not None for t in targets.values()):
@@ -196,7 +194,8 @@ def _confirm(request, member, context):
             # Another tab may have imported a mail meanwhile. Only a batch that
             # belongs entirely to one known event joins it; a mixed batch is
             # never merged into the first mail's event.
-            targets = [docs.event_for_mail(member, d) for d in stored if d.kind == "eml"]
+            targets = [docs.resolve_mail(member, d)[0]
+                       for d in stored if d.kind == "eml"]
             known = {t.pk: t for t in targets if t is not None}
             if known:
                 if len(known) != 1 or None in targets:
@@ -221,6 +220,9 @@ def _confirm(request, member, context):
                         docs.set_visibility(member, document.pk, "shared")
     except OperationConflict:
         context["error"] = "Diese Übernahme wurde bereits mit anderen Angaben ausgeführt. Nichts wurde geändert."
+        return render(request, "planner/invitation_import.html", context, status=409)
+    except docs.AmbiguousInvitation as error:
+        context["error"] = str(error)
         return render(request, "planner/invitation_import.html", context, status=409)
     except MixedImport:
         context["error"] = ("Ein Teil dieser Mails wurde inzwischen übernommen. Bitte die Einladung erneut "

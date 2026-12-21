@@ -100,6 +100,11 @@ def _plain(value):
     return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", str(value or ""))
 
 
+def _references(message):
+    references = " ".join(str(message.get(h, "")) for h in ("In-Reply-To", "References"))
+    return re.findall(r"<[^<>\s]+>", references)
+
+
 def parse_mail(data):
     """Return headers, plain body and attachments of one RFC 5322 message."""
     message = BytesParser(policy=policy.default).parsebytes(data)
@@ -131,13 +136,12 @@ def parse_mail(data):
             if payload and all(payload != a["data"] for a in attachments):
                 default = "einladung.ics" if part.get_content_type() == "text/calendar" else "bild"
                 attachments.append({"filename": _plain(part.get_filename() or default)[:200], "data": payload})
-    references = " ".join(str(message.get(h, "")) for h in ("In-Reply-To", "References"))
     return {
         "subject": _plain(message.get("Subject", ""))[:200],
         "sender": _plain(message.get("From", ""))[:300],
         "date": _plain(message.get("Date", ""))[:100],
         "message_id": str(message.get("Message-ID", "")).strip()[:998],
-        "references": re.findall(r"<[^<>\s]+>", references),
+        "references": _references(message),
         "text": _plain(text)[:MAX_TEXT],
         "attachments": attachments,
     }
@@ -248,23 +252,34 @@ def store_mail(member, data, filename):
     return original, parts, mail
 
 
-def event_for_mail(member, original):
-    """An event already created from this message (same bytes or same Message-ID)."""
-    keys = {original.message_key} - {""}
-    docs = Document.objects.filter(owner=member).filter(Q(pk=original.pk) | Q(message_key__in=keys))
-    found = DocumentLink.objects.filter(document__in=docs, event__owner=member, event__removed=False) \
-        .select_related("event").first()
-    return found.event if found else None
+class AmbiguousInvitation(ValueError):
+    def __init__(self, reason="Die Mail verweist auf mehrere Termine."):
+        super().__init__(reason + " Bitte den richtigen Termin öffnen und die Mail dort gezielt hinzufügen.")
 
 
-def thread_event(member, mail):
-    """The event whose stored invitation this message refers to (In-Reply-To/References)."""
-    keys = [message_key(member, ref) for ref in mail["references"]]
-    if not keys:
-        return None
-    found = DocumentLink.objects.filter(document__owner=member, document__message_key__in=keys,
-                                        event__owner=member, event__removed=False).select_related("event").first()
-    return found.event if found else None
+def resolve_mail(member, original, mail=None):
+    """Match only this member's active events, considering every referenced original."""
+    direct = Q(pk=original.pk)
+    if original.message_key:
+        direct |= Q(message_key=original.message_key)
+    # Confirmation may follow a concurrent import. Read headers again without
+    # decoding the body or attachments while the membership row is locked.
+    refs = mail["references"] if mail is not None else _references(
+        BytesParser(policy=policy.default).parsebytes(bytes(original.data), headersonly=True))
+    if len(refs) > 512:
+        raise AmbiguousInvitation("Zu viele Mailverweise für die automatische Zuordnung.")
+    references = {message_key(member, ref) for ref in refs} - {""}
+    candidates = Document.objects.filter(owner=member).filter(direct | Q(message_key__in=references))
+    # Duplicate links to the same event are harmless. Never select by link order.
+    matches = list(Event.objects.filter(owner=member, removed=False,
+                                       document_links__document__in=candidates).order_by().distinct()[:2])
+    if len(matches) > 1:
+        raise AmbiguousInvitation
+    if not matches:
+        return None, ""
+    event = matches[0]
+    known = candidates.filter(direct, links__event=event).exists()
+    return event, "known" if known else "followup"
 
 
 @transaction.atomic
