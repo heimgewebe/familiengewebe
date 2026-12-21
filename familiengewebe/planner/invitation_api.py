@@ -2,8 +2,8 @@
 
 The adapter sends one original RFC 5322 message as a multipart file plus a
 small JSON request. The original and its attachments are stored privately
-first; an event is only created on an explicit ``create``. Only image
-attachments (the card) are shared with the household, and only on request.
+first; an event is only created on an explicit ``create``. Attachments are
+shared with the household only by explicit selection.
 """
 import json
 from datetime import date, time
@@ -107,7 +107,9 @@ def _forms(member, raw, operation):
     visibility = raw.get("visibility")
     if (not isinstance(fields, dict) or not isinstance(info, dict) or set(fields) - EVENT_FIELDS
             or set(info) - INFO_FIELDS or visibility not in ("shared", "private")
-            or any(not isinstance(v, (str, bool)) for v in (*fields.values(), *info.values()))):
+            or type(fields.get("open_end", False)) is not bool
+            or any(not isinstance(v, str) for k, v in fields.items() if k != "open_end")
+            or any(not isinstance(v, str) for v in info.values())):
         raise InvalidOperation
     data = {"title": "", "start": "", "end": "", "start_time": "", "end_time": "", "zone": "Europe/Berlin",
             **{k: v for k, v in fields.items() if k != "open_end"},
@@ -121,13 +123,27 @@ def _forms(member, raw, operation):
     return form, info_form
 
 
+def _selected_parts(raw, parts):
+    share = raw.get("share", "none")
+    ids = raw.get("share_ids", [])
+    if share not in ("card", "none") or not isinstance(ids, list):
+        raise InvalidOperation
+    if share == "card":
+        images = [p for p in parts if p.kind == "image"]
+        if ids or len(images) != 1:
+            raise InvalidOperation
+        return images
+    allowed = {p.pk: p for p in parts if p.kind != "eml"}
+    selected = {parse_uuid(value) for value in ids}
+    if len(selected) != len(ids) or not selected <= allowed.keys():
+        raise InvalidOperation
+    return [allowed[key] for key in sorted(selected)]
+
+
 def _create(member, raw, data):
-    if set(raw) - {"action", "operation_id", "fields", "visibility", "info", "share"}:
+    if set(raw) - {"action", "operation_id", "fields", "visibility", "info", "share", "share_ids"}:
         raise InvalidOperation
     operation = parse_uuid(raw.get("operation_id"))
-    share = raw.get("share", "card")
-    if share not in ("card", "none"):
-        raise InvalidOperation
     form, info_form = _forms(member, raw, operation)
     if not (form.is_valid() and info_form.is_valid()):
         errors = {**form.errors.get_json_data(), **info_form.errors.get_json_data()}
@@ -143,6 +159,9 @@ def _create(member, raw, data):
             # different mail: never attach it to that earlier event.
             if CreationReceipt.objects.filter(member=member, operation_id=operation).exists():
                 raise OperationConflict
+            selected = _selected_parts(raw, parts)
+            if selected and raw["visibility"] != "shared":
+                raise InvalidOperation
             event = Event.objects.get(pk=create_entry(member, form), owner=member)
             status = "created"
             if not EventInfo.objects.filter(event=event).exists():
@@ -150,10 +169,9 @@ def _create(member, raw, data):
                 info.event = event
                 info.save()
             docs.attach_mail(member, event, original, parts)
-            if event.visibility == "shared" and share == "card":
-                for part in parts:
-                    if part.kind == "image":
-                        docs.set_visibility(member, part.pk, "shared")
+            for part in selected:
+                if not docs.set_visibility(member, part.pk, "shared"):
+                    raise OperationConflict
     # Report what is stored now, never a stale in-memory visibility.
     visible = dict(Document.objects.filter(pk__in=[d.pk for d in [original, *parts]])
                    .values_list("pk", "visibility"))

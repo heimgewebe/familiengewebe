@@ -482,6 +482,9 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
     if calendar_only:
         events = [event for event in events if query.casefold() in event.title.casefold()]
     projected = _project(events, event_fields)
+    for item, occurrence in zip(projected["items"], events, strict=False):
+        if occurrence.open_end:
+            item["open_end"] = True
     projected["invalid_count"] = len(invalid)
     projected["truncated"] = projected["truncated"] or bool(invalid)
     if calendar_only:

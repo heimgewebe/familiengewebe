@@ -272,11 +272,14 @@ def event_update_data(row, fields):
         zone = event_zone(row.zone)
         form_data.update(start_time=row.start_at.astimezone(zone).strftime("%H:%M"),
                          end_time=row.end_at.astimezone(zone).strftime("%H:%M"))
-        if getattr(row, "open_end", False) and not {"end_time", "end"} & set(fields):
+        if (getattr(row, "open_end", False) or fields.get("open_end")) and "end_time" not in fields:
             # Keep an unknown end unknown on partial edits.
             form_data.update(open_end="on", end_time="")
     if "start" in fields and "end" not in fields:
         form_data["end"] = date.fromisoformat(fields["start"]) + (row.end-row.start)
+    if (fields.get("open_end", form_data.get("open_end")) and "end" in fields
+            and str(fields["end"]) != str(fields.get("start", row.start))):
+        raise ValueError("Ein offener Termin hat kein separates Enddatum.")
     previous_end_time = form_data.get("end_time")
     form_data.update(fields)
     if "end" not in fields:

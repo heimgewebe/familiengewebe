@@ -183,6 +183,7 @@ def _definition(row, member, *, appearance=False):
             "start": row.start, "end": row.end, "start_at": row.start_at,
             "end_at": row.start_at if getattr(row, "open_end", False) else row.end_at, "zone": row.zone,
             "all_day": row.start_at is None,
+            **({"open_end": True} if row.open_end else {}),
             "frequency": row.frequency, "repeat_count": row.repeat_count,
             "cancelled_dates": row.cancelled_dates, "occurrence_overrides": row.occurrence_overrides,
             "removed": row.removed,

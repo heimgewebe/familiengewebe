@@ -173,6 +173,16 @@ test('sparse calendar yields space to lists only within the existing height budg
   assert.equal(api.adaptiveMetrics(sparse,'extraLarge',screen).height,api.widgetMetrics('extraLarge',screen).height);
 });
 
+test('open end shows ab and never expires early',()=>{
+  const start_at='2026-03-29T08:00:00Z';
+  for (const extra of [{open_end:true},{}]) {
+    const event={title:'Fest',start:'2026-03-29',end:'2026-03-30',start_at,end_at:start_at,all_day:false,...extra};
+    const row=api.project(snapshot([event]),now).days[0].events[0];
+    assert.match(row.time,/^ab /);
+    assert.equal(row.past,false);
+  }
+});
+
 test('finished events remain available but the next timed event takes precedence only on complete data',()=>{
   const events=[
     {title:'Vorbei',start:'2026-03-29',end:'2026-03-30',start_at:'2026-03-29T08:00:00Z',end_at:'2026-03-29T09:00:00Z',all_day:false},

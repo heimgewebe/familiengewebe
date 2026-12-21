@@ -116,6 +116,7 @@ class SourceTests(unittest.TestCase):
         self.assertNotIn(b"DTEND", raw)
         (value,) = g.parse_snapshot(raw, config(), DAY).values()
         self.assertEqual(value["start"], value["end"])
+        self.assertTrue(value["summary"].endswith(" (Ende offen)"))
 
     def test_private_or_partial_source_aborts_entire_snapshot(self):
         for raw in (snapshot(occurrence(), occurrence(UID + ":2026-12-14", visibility="private")),

@@ -98,7 +98,8 @@ function project(raw, now = new Date()) {
       instant = new Date(e.start_at);
       if (typeof e.start_at !== 'string' || !Number.isFinite(+instant) || berlinDate(instant) !== e.start) fail('Ungültige Terminuhrzeit');
       time = CLOCK.format(instant);
-      if (typeof e.end_at === 'string') {
+      if (e.open_end === true || e.end_at === e.start_at) time = 'ab ' + time;
+      else if (typeof e.end_at === 'string') {
         const endAt = new Date(e.end_at);
         if (Number.isFinite(+endAt) && +endAt > +instant) finish = +endAt;
       }
