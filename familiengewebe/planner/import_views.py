@@ -23,7 +23,8 @@ def bound_import_body(get_response):
             except Resolver404:
                 match = None
             limit = {"calendar_import": MAX_REQUEST, "invitation_import": MAX_UPLOAD_REQUEST,
-                     "event_documents_upload": MAX_UPLOAD_REQUEST}.get(match.url_name if match else "")
+                     "event_documents_upload": MAX_UPLOAD_REQUEST,
+                     "invitation_assistant": MAX_UPLOAD_REQUEST}.get(match.url_name if match else "")
             if limit is not None:
                 try:
                     size = int(request.META.get("CONTENT_LENGTH", ""))

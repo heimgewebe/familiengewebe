@@ -284,3 +284,19 @@ fremde private Termine und externe Verpflichtungen können Zeit belegen.
 Keine Mutation, neue Berechtigung, neue Datenbank oder zusätzliche Datenautorität.
 Der Assistent kann daraus einen begründeten Plan vorschlagen; tatsächliche
 Kalender- und Aufgabenänderungen bleiben ausdrückliche eigene Operationen.
+
+### Einladungsübernahme (personal_full)
+
+POST `/api/v1/invitation-assistant/`, HTTP Basic wie Kalenderassistenz,
+`multipart/form-data` mit genau den Feldern `request` (JSON, ≤ 8 KB) und
+`message` (eine RFC-5322-Originalmail, ≤ 10 MB). Keine Cookies, Origin oder
+Query. `{"action":"preview"}` speichert Original und Anhänge privat
+(Duplikate je Mitglied über SHA-256) und liefert `status` new/known/followup,
+Mailtext (gekürzt), Anhänge und Vorschläge. `create` mit `operation_id`,
+`visibility`, `fields` (title, start, end inklusiv, start_time, end_time,
+open_end, zone) und optional `info` (location, program, description,
+participants, reply, reply_due) sowie `share` (`card` = nur Bilder teilen,
+Standard; `none`). Eine bekannte Mail liefert `known` mit derselben
+event_id statt eines zweiten Termins. 400 `invalid_fields` nennt die
+Feldfehler, 409 Konflikt bei gleicher Operations-ID mit anderen Angaben,
+413 zu groß.

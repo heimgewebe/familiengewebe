@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views, import_views, device_views, widget_views, pwa_views, offline_sync, appearance_views, document_views
+from . import views, import_views, device_views, widget_views, pwa_views, offline_sync, appearance_views, document_views, invitation_api
 from .login import PrivateLoginView
 
 urlpatterns = [
@@ -33,6 +33,7 @@ urlpatterns = [
     path("api/v1/assistant/", widget_views.assistant_access, name="assistant_access"),
     path("api/v1/personal-assistant/", widget_views.assistant_access, {"personal": True}, name="personal_assistant_access"),
     path("api/v1/calendar-assistant/", widget_views.calendar_assistant, name="calendar_assistant"),
+    path("api/v1/invitation-assistant/", invitation_api.invitation_assistant, name="invitation_assistant"),
     path("api/v1/widget/snapshot/", widget_views.widget_snapshot, name="widget_snapshot"),
     path("api/v1/h/<uuid:household_id>/snapshot/", views.snapshot, name="snapshot"),
     path("api/v1/h/<uuid:household_id>/offline-sync/", offline_sync.offline_sync, name="offline_sync"),

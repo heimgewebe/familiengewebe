@@ -172,7 +172,7 @@ def invitation_import(request, household_id):
 
 def _confirm(request, member, context):
     ids = request.POST.getlist("document")
-    stored = list(Document.objects.filter(owner=member, pk__in=ids[:docs.MAX_PARTS * docs.MAX_FILES]))
+    stored = list(Document.objects.filter(owner=member, pk__in=ids[:(docs.MAX_PARTS + 1) * docs.MAX_FILES]))
     if not stored or len(stored) != len(set(ids)):
         context["error"] = "Die Unterlagen fehlen. Bitte die Einladung erneut auswählen; nichts wurde angelegt."
         return render(request, "planner/invitation_import.html", context, status=400)

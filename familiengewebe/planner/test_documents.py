@@ -363,3 +363,23 @@ class InvitationTests(TestCase):
         moved = [o for o in expand(series) if o.occurrence_date == "2027-01-11"][0]
         self.assertTrue(moved.open_end)
         self.assertEqual(occurrence_form(series, "2027-01-18").initial.get("end_time"), None)
+
+    def test_confirm_accepts_every_original_of_a_full_batch(self):
+        from unittest.mock import patch
+        from . import documents
+        with patch.object(documents, "MAX_PARTS", 1), patch.object(documents, "MAX_FILES", 2):
+            page = self.upload(("a.eml", invitation("<a@example.invalid>", card=PNG + b"a")),
+                               ("b.eml", invitation("<b@example.invalid>", card=PNG + b"b")))
+            self.assertEqual(self.confirm(page).status_code, 302)
+        self.assertEqual(DocumentLink.objects.filter(event=Event.objects.get()).count(), 4)
+
+    def test_open_end_today_never_moves_to_past(self):
+        from django.utils import timezone
+        today = timezone.localdate().isoformat()
+        self.client.post(reverse("add", args=[self.h.pk, "event"]), {
+            "title": "Offen heute", "visibility": "shared", "start": today, "end": today,
+            "start_time": "00:01", "open_end": "on", "zone": "Europe/Berlin", "date_semantics": "inclusive",
+            "frequency": "none", "repeat_count": 1, "operation_id": str(uuid4())})
+        self.assertTrue(Event.objects.get(title="Offen heute").open_end)
+        page = self.client.get(reverse("dashboard", args=[self.h.pk]) + "?section=today")
+        self.assertContains(page, 'data-ends=""')
