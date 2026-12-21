@@ -256,6 +256,9 @@ def event_info(request, household_id, item_id):
         if not update_event(member, event.pk, event.revision, {}):
             return HttpResponse("Die Angaben haben sich geändert. Bitte den Termin neu öffnen.", status=409)
         form.save()
+        if {"reply", "reply_due"}.intersection(form.changed_data):
+            from django.utils import timezone
+            Event.objects.filter(pk=event.pk).update(reminder_since=timezone.now())
     return redirect(_event_url(household_id, item_id))
 
 

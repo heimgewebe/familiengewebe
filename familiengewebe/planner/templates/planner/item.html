@@ -6,6 +6,7 @@
 <div class="item-content">{% if a.important and not a.done %}<span class="importance-mark" aria-label="Wichtig">★ </span>{% endif %}<span {% if item.done %}class="done"{% endif %}>{{ item.title }}</span>
 <div class="item-meta">{% if item.visibility == "private" %}<small class="privacy-label">Privat</small>{% endif %}
 {% if item.due %}<small {% if not item.done and item.due < today %}class="overdue"{% elif not item.done and item.due == today %}class="due-today"{% endif %}>{% if not item.done and item.due == today %}Heute fällig{% else %}{{ item.due|date:"j. M" }}{% if not item.done and item.due < today %} · überfällig{% endif %}{% endif %}</small>{% endif %}
+{% if item.due and item.due_time %}<small>{{ item.due_time|time:"H:i" }} Uhr</small>{% endif %}
 {% if kind == "task" and item.frequency != "none" %}<small>{{ item.get_frequency_display }} · {% if item.done %}Vorkommen erledigt{% else %}Wiederholung{% endif %}</small>{% endif %}
 {% if item.preparation_for_id %}<small>Vorbereitung</small>{% endif %}
 {% if item.visibility == "shared" and not item.done %}

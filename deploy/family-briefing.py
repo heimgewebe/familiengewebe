@@ -162,16 +162,18 @@ def deliver_changes(config, *, dry_run=False):
     delivered = 0
     for member_id, destination in config.items():
         try:
-            message = change_command(member_id)
+            message = change_command(member_id) if dry_run else change_command(member_id, "--claim-reminders")
             if message == {"generations": []}:
                 continue
+            reminder = (message.get("body") == "Erinnerung. Familiengewebe öffnen."
+                        and message.get("generations") == [])
             if (set(message) != {"generations", "sequence_id", "title", "body", "click"}
                     or not isinstance(message["generations"], list)
-                    or not 1 <= len(message["generations"]) <= 3
+                    or (not reminder and not 1 <= len(message["generations"]) <= 3)
                     or any(str(UUID(g)) != g for g in message["generations"])
                     or len(set(message["generations"])) != len(message["generations"])
                     or message["title"] != "Familiengewebe"
-                    or message["body"] != "Es gibt neue Änderungen. Familiengewebe öffnen."
+                    or (not reminder and message["body"] != "Es gibt neue Änderungen. Familiengewebe öffnen.")
                     or not re.fullmatch(r"https://[A-Za-z0-9][A-Za-z0-9.-]*/", message["click"])
                     or not re.fullmatch(r"fg-[a-f0-9]{32}", message["sequence_id"])):
                 raise ValueError("Invalid change payload.")
@@ -180,7 +182,7 @@ def deliver_changes(config, *, dry_run=False):
             publish(destination["topic"], message, destination=destination)
             # Exact generations only: concurrent newer changes remain queued.
             args = [arg for generation in message["generations"] for arg in ("--ack", generation)]
-            if change_command(member_id, *args) != {"acknowledged": True}:
+            if args and change_command(member_id, *args) != {"acknowledged": True}:
                 raise RuntimeError("Change acknowledgement failed.")
             delivered += 1
         except Exception:

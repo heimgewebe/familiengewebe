@@ -5,5 +5,6 @@
 </div>
 {% if form.theme %}{% include "planner/field.html" with field=form.theme %}{% endif %}
 <div class="field"><label>{{ form.important }} {{ form.important.label }}</label>{{ form.important.errors }}</div>
+{% if form.reminder %}{% include "planner/field.html" with field=form.reminder %}{% endif %}
 {% if form.warning_minutes %}{% include "planner/field.html" with field=form.warning_minutes %}{% endif %}
 {% endif %}

@@ -61,8 +61,9 @@ await wait("!document.querySelector('.claim-form button[value=release]')");
 console.log("PASS taking and releasing a shared task");
 await nav(home+"?section=shopping");
 await wait("document.querySelector('h1').innerText==='Einkauf'");
-await ev("(()=>{const f=document.querySelector('form[action*=\"/add/shopping/\"]');f.querySelector('[name=title]').value='Browser quick shopping';f.requestSubmit()})()");
+await ev("(()=>{const f=document.querySelector('form[action*=\"/add/shopping/\"]');f.querySelector('[name=title]').value='Browser quick shopping';f.elements.due.value='2031-02-13';f.elements.due_time.value='15:45';f.elements.reminder.value='off';f.requestSubmit()})()");
 await wait("!!document.querySelector('[aria-label=\"Erledigen: Browser quick shopping\"]')");
+assert(await ev("document.querySelector('.entry-list').innerText.includes('15:45 Uhr')"));
 await cdp("Page.navigate",{url:base+"/?section=shopping"});
 await wait("location.pathname==="+JSON.stringify(home)+" && document.querySelector('h1')?.innerText==='Einkauf' && !!document.querySelector('.list-search')");
 for (const [width,height,mobile] of [[320,740,true],[390,844,true],[820,1180,true]]) {

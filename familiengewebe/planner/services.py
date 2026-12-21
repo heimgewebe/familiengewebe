@@ -146,6 +146,12 @@ def create_entry(member, form, *, preparation=None):
     # The ordinary-task digest stays exactly compatible with old receipts.
     if isinstance(row, Task) and row.frequency != "none":
         payload["frequency"] = row.frequency
+    if isinstance(row, ShoppingItem) and row.due is not None:
+        payload["due"] = row.due
+    if getattr(row, "due_time", None) is not None:
+        payload["due_time"] = row.due_time
+    if row.reminder != "auto":
+        payload["reminder"] = row.reminder
     # Preserve pre-0014 operation digests when style fields are absent/default.
     for field, default in (("color", ""), ("important", False), ("warning_minutes", None), ("open_end", False)):
         value = getattr(row, field, default)
@@ -199,6 +205,7 @@ def completion(member, model, item_id, revision, done, *, shared_only=False):
                 successor = Task(owner=row.owner, title=row.title, visibility=row.visibility,
                                  due=next_task_due(row.due, row.frequency, timezone.localdate()),
                                  frequency=row.frequency, color=row.color,
+                                 due_time=row.due_time, reminder=row.reminder,
                                  important=row.important, warning_minutes=row.warning_minutes)
                 changes["next_task_id"] = successor.pk
         elif not done and row.done:
@@ -212,7 +219,7 @@ def completion(member, model, item_id, revision, done, *, shared_only=False):
                 if undo is None:
                     return False
                 changes["next_task_id"] = None
-        if not target.update(done=done, revision=F("revision") + 1, **changes):
+        if not target.update(done=done, reminder_since=timezone.now(), revision=F("revision") + 1, **changes):
             return False
         if successor is not None:
             successor.save(force_insert=True)
@@ -224,7 +231,7 @@ def completion(member, model, item_id, revision, done, *, shared_only=False):
     row = rows.select_for_update(of=("self",)).first()
     if row is None:
         raise Http404
-    if row.revision != revision or not target.update(done=done, revision=F("revision") + 1):
+    if row.revision != revision or not target.update(done=done, reminder_since=timezone.now(), revision=F("revision") + 1):
         return False
     if row.done != done:
         enqueue_change(member, model, is_shared=row.visibility == "shared")
@@ -310,7 +317,7 @@ def event_update_data(row, fields):
     return form_data
 
 
-PRESENTATION_FIELDS = {"color", "important", "warning_minutes"}
+PRESENTATION_FIELDS = {"color", "important", "warning_minutes", "reminder"}
 
 
 def validated_presentation_changes(changes):
@@ -320,6 +327,8 @@ def validated_presentation_changes(changes):
         changes["color"] = normalize_color(changes["color"])
     if "important" in changes and type(changes["important"]) is not bool:
         raise ValueError("Invalid importance")
+    if changes.get("reminder", "auto") not in ("auto", "off"):
+        raise ValueError("Invalid reminder setting")
     if "warning_minutes" in changes:
         n = changes["warning_minutes"]
         if n is not None and (type(n) is not int or not 1 <= n <= MAX_WARNING_MINUTES):
@@ -366,6 +375,8 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
             raise Http404
         return False
     meaningful = any(getattr(previous, k) != v for k, v in changes.items())
+    if any(getattr(previous, k) != v for k, v in changes.items() if k not in {"title", "color", "important"}):
+        changes["reminder_since"] = timezone.now()
     date_fields = {"start", "end", "frequency", "repeat_count", "occurrence_overrides"}
     if date_fields & set(changes):
         current = rows.filter(revision=revision).values(*sorted(date_fields)).first()
@@ -391,7 +402,7 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
                         delta.update(visibility="private", assignee=None)
                     # Keep the note, but the removed event no longer sets a deadline.
                     if event.removed:
-                        delta.update(due=None, important=False, warning_minutes=None)
+                        delta.update(due=None, due_time=None, important=False, warning_minutes=None)
                 else:
                     try:
                         due = event.start - timedelta(days=task.lead_days)
@@ -401,7 +412,7 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
                     if due != task.due:
                         delta["due"] = due
                 if delta:
-                    Task.objects.filter(pk=task.pk).update(**delta, revision=F("revision") + 1)
+                    Task.objects.filter(pk=task.pk).update(**delta, reminder_since=timezone.now(), revision=F("revision") + 1)
                     enqueue_change(member, Task, was_shared=task.visibility == "shared",
                                    is_shared=delta.get("visibility", task.visibility) == "shared")
         if meaningful:
@@ -422,7 +433,9 @@ def update_item(member, model, item_id, revision, changes):
     fields = set(changes)
     # Ordinary edits still require their complete existing field set.
     # Presentation-only updates are an explicit bounded variant of the same CAS.
-    if not fields or fields - PRESENTATION_FIELDS not in (set(), allowed[model]):
+    time_fields = {"due_time"} if model is Task else {"due_time", "due"}
+    if not fields or (fields - PRESENTATION_FIELDS and
+                      fields - PRESENTATION_FIELDS - time_fields != allowed[model]):
         raise ValueError("Invalid item fields")
     changes = validated_presentation_changes(changes)
     if changes.get("visibility") == "private":
@@ -437,6 +450,11 @@ def update_item(member, model, item_id, revision, changes):
             raise Http404
         return False
     meaningful = any(getattr(previous, k) != v for k, v in changes.items())
+    if changes.get("due", previous.due) is None:
+        changes["due_time"] = None
+    if any(getattr(previous, k) != v for k, v in changes.items()
+           if k in {"due", "due_time", "visibility", "warning_minutes", "reminder"}):
+        changes["reminder_since"] = timezone.now()
     if rows.filter(revision=revision).update(**changes, revision=F("revision") + 1):
         if meaningful:
             enqueue_change(member, model, was_shared=previous.visibility == "shared",

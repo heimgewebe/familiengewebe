@@ -8,6 +8,9 @@
   {% if section == "today" or section == "calendar" or not section %}<a class="button primary" href="?{{ nav_query }}&amp;create=event#new-event">+ Termin</a>{% endif %}
 </div>
 {% if section == "today" or section == "calendar" or not section %}
+  {% if reminders %}<section class="panel"><h2>Aktuelle Erinnerungen</h2>
+  {% for label, title, target in reminders %}<p>{{ label }} · {{ target|date:"j. M, H:i" }} Uhr · {{ title }}</p>{% endfor %}
+  </section>{% endif %}
   {% include "planner/calendar.html" %}
   {% if not section or create == "event" or forms.event.errors %}<details class="panel entry-panel" id="new-event" {% if forms.event.errors or create == "event" %}open{% endif %}>
     <summary>Termin hinzufügen</summary>

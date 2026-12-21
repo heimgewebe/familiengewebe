@@ -82,3 +82,27 @@ CalDAV- und Google-Projektion jede Serie vollständig ausrollen.
   nur für den Eigentümer sichtbar.
 - Dateien liegen in der Datenbank. Die bestehende verschlüsselte
   Datenbanksicherung umfasst damit Dateien, Verknüpfungen und Rechte.
+
+## Erinnerungen
+
+Für Termine, offene Rückmeldefristen, Aufgaben und Einkäufe mit Datum gelten
+drei Tage, ein Tag und eine Stunde Vorlauf. Tagesabstände folgen der Ortszeit
+des Haushalts, Stunden und eigene Minuten sind echte Zeitabstände. Ohne
+Uhrzeit zählt 09:00 Uhr. Beim Anlegen und Bearbeiten kann der Eigentümer
+die Hinweise für den Eintrag ausschalten oder mit einer Vorwarnzeit in Minuten
+ersetzen. Eine eigene Vorwarnzeit hat Vorrang. Die optische Markierung in der
+Liste bleibt unabhängig. Die Vorgabe gilt auch für spätere Wiederholungen.
+
+Die Empfänger brauchen einen bestehenden persönlichen Push-Zugang für
+Änderungen und die jeweilige aktivierte Kategorie. Eine Sammelmeldung
+enthält keine Eintragsdaten. Nach der Anmeldung zeigt Heute bis zu 20 noch
+aktuelle Hinweise der letzten vier Stunden anhand der jetzigen Sichtrechte.
+
+Der Änderungstimer bewertet die aktuellen Einträge im Abstand von etwa
+45 Sekunden. Zeitfenster von zwei Minuten fangen kurze Verzögerungen ab.
+Vergangene Hinweise werden bei Anlage oder Verschiebung nicht nachgeliefert.
+Ein Datenbankeintrag am Mitglied reserviert den Zeitraum vor dem Versand.
+Das verhindert Doppelversand bei Neustart oder parallelen Läufen. Bei einem
+Abbruch nach der Reservierung oder längeren Ausfällen kann ein Hinweis
+ausfallen. Der Versandfehler ist am bestehenden Dienst sichtbar. Die reine
+Abfrage und der Trockenlauf reservieren keine Hinweise.

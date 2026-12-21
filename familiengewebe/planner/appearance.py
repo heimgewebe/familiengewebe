@@ -70,7 +70,11 @@ def presentation(entry):
         if is_event:
             target = getattr(entry, "start_at", None) or _instant(entry.end)
         elif getattr(entry, "due", None) is not None:
-            target = _instant(entry.due + timedelta(days=1))
+            if getattr(entry, "due_time", None) is not None:
+                from .calendar_core import HOUSEHOLD_ZONE, local_instant
+                target = local_instant(entry.due, entry.due_time, HOUSEHOLD_ZONE)
+            else:
+                target = _instant(entry.due + timedelta(days=1))
     except (ValueError, OverflowError, TypeError):
         # A malformed date cannot fabricate an urgent moment.
         target = None

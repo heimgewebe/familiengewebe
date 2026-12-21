@@ -21,6 +21,7 @@ class Membership(models.Model):
     active = models.BooleanField(default=True)
     display_color = models.CharField(max_length=7, blank=True, default="", validators=[validate_color])
     theme_colors = models.JSONField(default=dict, blank=True, validators=[validate_themes])
+    reminded_through = models.DateTimeField(null=True, editable=False)
     notify_events = models.BooleanField(default=True, db_default=True)
     notify_tasks = models.BooleanField(default=True, db_default=True)
     notify_shopping = models.BooleanField(default=True, db_default=True)
@@ -42,6 +43,9 @@ class Owned(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     color = models.CharField(max_length=7, blank=True, default="", validators=[validate_color])
     important = models.BooleanField(default=False)
+    reminder = models.CharField("Erinnerungen", max_length=4, default="auto", db_default="auto",
+        choices=[("auto", "Standard oder eigene Vorwarnzeit"), ("off", "Aus")])
+    reminder_since = models.DateTimeField(null=True, editable=False)
     warning_minutes = models.PositiveSmallIntegerField(null=True, blank=True, default=None,
         validators=[MinValueValidator(1), MaxValueValidator(MAX_WARNING_MINUTES)])
 
@@ -142,6 +146,7 @@ class Task(Owned):
                                         on_delete=models.PROTECT, related_name="preparations")
     lead_days = models.PositiveSmallIntegerField(null=True, blank=True, editable=False)
     due = models.DateField(null=True, blank=True)
+    due_time = models.TimeField("Uhrzeit", null=True, blank=True)
     done = models.BooleanField(default=False)
     frequency = models.CharField(max_length=7, choices=[
         ("none", "Keine"), ("daily", "Täglich"), ("weekly", "Wöchentlich"),
@@ -186,6 +191,8 @@ class Task(Owned):
 
 
 class ShoppingItem(Owned):
+    due = models.DateField("Einkaufsdatum", null=True, blank=True)
+    due_time = models.TimeField("Uhrzeit", null=True, blank=True)
     assignee = models.ForeignKey(Membership, null=True, blank=True, editable=False,
                                  on_delete=models.SET_NULL, related_name="accepted_shopping")
     quantity = models.CharField(max_length=100, blank=True)
