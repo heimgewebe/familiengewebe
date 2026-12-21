@@ -1,0 +1,15 @@
+{% extends "planner/base.html" %}
+{% block content %}
+<section class="panel login">
+  <h1>Dem Haushalt beitreten</h1>
+  <p>Verwende den persönlich erhaltenen Code innerhalb von 30 Minuten. Lege deinen eigenen Benutzernamen und dein Passwort fest.</p>
+  <p>Gemeinsame Einträge sind für alle im Haushalt sichtbar. Private Einträge bleiben beim jeweiligen Konto.</p>
+  {% if problem %}<p role="alert">{{ problem }}</p>{% endif %}
+  <form method="post" action="{% url 'join_household' %}">
+    {% csrf_token %}
+    {{ form.as_p }}
+    <button>Konto erstellen und beitreten</button>
+  </form>
+  <p><a href="{% url 'login' %}">Mit bestehendem Konto anmelden</a></p>
+</section>
+{% endblock %}

@@ -9,6 +9,8 @@ from django.db.models import Q, F
 
 
 class Household(models.Model):
+    join_digest = models.CharField(max_length=64, unique=True, null=True, editable=False)
+    join_until = models.DateTimeField(null=True, editable=False)
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=100)
 
