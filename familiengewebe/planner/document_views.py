@@ -1,4 +1,5 @@
 """Invitation import, event documents and safe document display."""
+from datetime import date, timedelta
 from urllib.parse import quote
 
 from django import forms
@@ -35,7 +36,7 @@ def _event_url(household_id, event_id):
 
 def _read_uploads(request):
     files = request.FILES.getlist("files")
-    if not files or len(files) > docs.MAX_FILES or len(request.FILES.getlist("files")) != len(request.FILES):
+    if not files or len(files) > docs.MAX_FILES or set(request.FILES.keys()) != {"files"}:
         raise ValueError(f"Eine bis {docs.MAX_FILES} Dateien auswählen.")
     result = []
     for upload in files:
@@ -50,7 +51,11 @@ def _prefill(texts, ics_items):
     initial, hints = {}, {}
     if ics_items:
         first = ics_items[0]
-        initial.update(title=first.get("title", ""), start=first.get("start"))
+        start, end = date.fromisoformat(first["start"]), date.fromisoformat(first["end"])
+        if not first["start_time"]:
+            end -= timedelta(days=1)  # ICS all-day ends are exclusive; the form's are inclusive.
+        initial.update(title=first["title"], start=start, end=end, start_time=first["start_time"] or None,
+                       end_time=first["end_time"] or None, zone=first["zone"] or "Europe/Berlin")
     joined = "\n".join(texts)
     found = docs.suggestions(joined)
     hints = {"dates": found["dates"], "times": found["times"], "reply_due": found["reply_due"]}
@@ -151,8 +156,12 @@ def _confirm(request, member, context):
     if not stored or len(stored) != len(set(ids)):
         context["error"] = "Die Unterlagen fehlen. Bitte die Einladung erneut auswählen; nichts wurde angelegt."
         return render(request, "planner/invitation_import.html", context, status=400)
-    form = EventForm(request.POST, inclusive_dates=True, appearance_member=member)
-    info_form = EventInfoForm(request.POST)
+    data = request.POST.copy()
+    if data.get("open_end") and data.get("start_time") and not data.get("end_time"):
+        # "Ende offen" with a known start: store until the end of that day, shown as open.
+        data["end_time"], data["end"] = "23:59", ""
+    form = EventForm(data, inclusive_dates=True, appearance_member=member)
+    info_form = EventInfoForm(data)
     if not (form.is_valid() and info_form.is_valid()):
         context.update(stored=stored, form=form, info_form=info_form, hints={})
         return render(request, "planner/invitation_import.html", context, status=400)

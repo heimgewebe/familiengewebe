@@ -266,9 +266,23 @@ def set_visibility(member, document_id, visibility):
 
 @transaction.atomic
 def delete_document(member, document_id):
-    """Delete an own document and the parts extracted from it."""
-    deleted, _ = Document.objects.filter(pk=document_id, owner=member).delete()
-    return deleted > 0
+    """Delete an own document and its extracted parts, unless a part is used elsewhere.
+
+    A part (e.g. the same card image in two mails) is shared by content; it stays
+    while it is linked to an event or task that this document is not linked to.
+    """
+    document = Document.objects.select_for_update().filter(pk=document_id, owner=member).first()
+    if document is None:
+        return False
+    events = set(document.links.exclude(event=None).values_list("event_id", flat=True))
+    tasks = set(document.links.exclude(task=None).values_list("task_id", flat=True))
+    for part in document.parts.all():
+        elsewhere = part.links.exclude(event_id__in=events, task=None).exclude(
+            task_id__in=tasks, event=None).exists()
+        if not elsewhere:
+            part.delete()
+    document.delete()
+    return True
 
 
 def unlink(member, document_id, *, event=None, task=None):

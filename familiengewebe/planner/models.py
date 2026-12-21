@@ -321,7 +321,7 @@ class Document(models.Model):
     data = models.BinaryField()
     # Keyed digest of the RFC 5322 Message-ID per owner; never the header itself.
     message_key = models.CharField(max_length=64, blank=True, default="")
-    source = models.ForeignKey("self", null=True, blank=True, on_delete=models.CASCADE,
+    source = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL,
                                related_name="parts")
     created_at = models.DateTimeField(auto_now_add=True)
 

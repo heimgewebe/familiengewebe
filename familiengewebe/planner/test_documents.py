@@ -204,3 +204,33 @@ class InvitationTests(TestCase):
         self.client.post(reverse("event_info", args=[self.h.pk, event.pk]),
                          {"location": "Praxis", "reply": ""})
         self.assertEqual(EventInfo.objects.get(event=event).location, "Praxis")
+
+    def test_multiple_files_in_one_selection(self):
+        page = self.upload(("einladung.eml", invitation(card=None)), ("karte.png", PNG))
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(Document.objects.count(), 2)
+
+    def test_open_end_without_end_time(self):
+        done = self.confirm(self.upload(("einladung.eml", invitation())), end_time="")
+        self.assertEqual(done.status_code, 302)
+        event = Event.objects.get()
+        self.assertTrue(event.info.open_end)
+        self.assertEqual(event.end, event.start)
+
+    def test_calendar_attachment_prefills_times(self):
+        ics = (b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nBEGIN:VEVENT\r\nUID:x@example.invalid\r\n"
+               b"DTSTAMP:20270101T000000Z\r\nSUMMARY:Feier\r\nDTSTART;TZID=Europe/Berlin:20270612T143000\r\n"
+               b"DTEND;TZID=Europe/Berlin:20270612T180000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+        page = self.upload(("termin.ics", ics))
+        self.assertContains(page, 'name="start_time" value="14:30"')
+        self.assertContains(page, 'name="end_time" value="18:00"')
+
+    def test_deleting_one_mail_keeps_a_card_reused_by_another_event(self):
+        self.confirm(self.upload(("eins.eml", invitation())))
+        self.confirm(self.upload(("zwei.eml", invitation("<inv-2@example.invalid>"))), title="Zweite Feier")
+        first = Document.objects.get(filename="eins.eml")
+        second_event = Event.objects.get(title="Zweite Feier")
+        action = reverse("document_action", args=[self.h.pk, first.pk])
+        self.client.post(action, {"action": "delete", "confirm": "yes"})
+        self.assertTrue(DocumentLink.objects.filter(event=second_event, document__filename="karte.png").exists())
+        self.assertFalse(Document.objects.filter(pk=first.pk).exists())
