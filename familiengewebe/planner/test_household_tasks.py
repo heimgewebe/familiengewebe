@@ -93,6 +93,20 @@ class DailyPlanTests(TestCase):
         self.assertIsNone(row.preparation_for_id)
         self.assertEqual(row.title, "Custom")
 
+        self.assertEqual(row.due, self.day)
+
+    def test_removed_event_retires_only_its_generated_deadline(self):
+        self.client.post(self.url, self.fields)
+        row = Task.objects.get()
+        self.assertTrue(set_responsibility(self.other, row.pk, 1, True))
+        self.assertTrue(update_event(self.author, self.event.pk, 1, {"removed": True}))
+        row.refresh_from_db()
+        self.assertEqual((row.visibility, row.assignee_id, row.preparation_for_id, row.due,
+                          row.lead_days, row.done, row.revision), ("private", None, None, None, None, False, 3))
+        body = build_briefing(self.author, "morning", today=self.day)["body"]
+        self.assertIn("Überfällig: 0", body)
+        self.assertIn("ohne Frist: 1", body)
+
     def test_private_preparation_never_published_implicitly(self):
         self.assertTrue(update_event(self.author, self.event.pk, 1, {"visibility":"private"}))
         self.assertEqual(self.client.post(self.url, dict(self.fields, revision=2, visibility="shared")).status_code, 302)

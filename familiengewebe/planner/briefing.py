@@ -76,9 +76,15 @@ def build_briefing(member, period, *, today=None, now=None):
             f"Morgen ({target:%d.%m.}): {len(events)} Termine, {due} offene Fristen.",
             f"Überfällig: {overdue}; offene Einkaufsartikel: {shopping}.",
         ]
-    replies = sum(1 for _ in reply_deadlines(member, target))
+    replies = late = 0
+    for event in reply_deadlines(member, target, overdue=True):
+        replies += 1
+        if event.info.reply_due < today:
+            late += 1
     if replies:
         lines.append(f"Offene Rückmeldungen bis {target:%d.%m.}: {replies}.")
+        if late:
+            lines.append(f"Davon bereits überfällig: {late}.")
     unclaimed = open_tasks.filter(visibility="shared", assignee__isnull=True, due__lte=target).count()
     if unclaimed:
         lines.append(f"Gemeinsame Aufgaben bis {target:%d.%m.} ohne Zusage: {unclaimed}.")

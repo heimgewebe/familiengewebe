@@ -149,7 +149,7 @@
                 if (!same(value, fresh) || value.path !== fresh.path) throw Error("context changed");
                 const queue = queueFor(fresh);
                 if (!queue) throw Error("queue unavailable");
-                change(queue);
+                change(queue, fresh);
                 storeQueue(fresh, queue);
             });
             await refreshView(navigator.onLine);
@@ -230,7 +230,45 @@
         });
         return form;
     }
-    function renderQueue(value, queue) {
+    // Only offer the exact update reviewed against a fresh shared snapshot.
+    // Never infer success or overwrite a missing, private or truncated target.
+    function conflictTarget(value, op) {
+        const key = op.action === "rename" && op.kind === "event" ? "events" :
+            op.action === "completion" && op.done === true ?
+                {task:"tasks", shopping:"shopping"}[op.kind] : null;
+        if (!key || !Number.isInteger(op.revision)) return null;
+        const targets = value.projection.editables?.[key];
+        const index = targets?.findIndex(t => t && t.item_id === op.item_id && t.revision > op.revision);
+        if (index === undefined || index < 0) return null;
+        return {target:targets[index], label:value.projection[key][index]};
+    }
+    function offerRetry(row, value, item) {
+        const op = item.operation;
+        const match = conflictTarget(value, op);
+        if (!match) {
+            row.append(element("p", "Kein neuer bearbeitbarer Stand verfügbar. Bitte online prüfen."));
+            return;
+        }
+        const {target, label} = match;
+        row.append(element("p", "Aktueller Stand: " + label));
+        if (op.action === "rename" && op.title === target.title) {
+            row.append(element("p", "Der gewünschte Titel ist bereits gespeichert."));
+            return;
+        }
+        const action = op.action === "rename" ? "Meinen Titel übernehmen" : "Jetzt als erledigt markieren";
+        row.append(button(action, () => queueChange(value, (queue, fresh) => {
+            const entry = queue.items.find(i => i.operation.operation_id === op.operation_id);
+            const currentMatch = conflictTarget(fresh, op);
+            if (entry?.status !== "conflict" || JSON.stringify(entry.operation) !== JSON.stringify(op) ||
+                currentMatch?.target.revision !== target.revision || currentMatch.label !== label)
+                throw Error("conflict changed");
+            // New consent against a different revision needs its own receipt.
+            entry.operation = {...op, operation_id:crypto.randomUUID(), revision:target.revision};
+            entry.targetTitle = target.title;
+            entry.status = "pending";
+        })));
+    }
+    function renderQueue(value, queue, verified) {
         const panel = element("section");
         panel.className = "panel";
         panel.append(element("h2", "Offline-Änderungen"));
@@ -270,6 +308,7 @@
                 const action = {create:"anlegen", completion:op.done ? "erledigen" : "öffnen", rename:"umbenennen"}[op.action] || "ändern";
                 const label = {pending:"Ausstehend", conflict:"Konflikt – aktuellen Stand prüfen", invalid:"Ungültig"}[item.status];
                 const row = element("li", label + " · " + category + " " + action + " · " + description + " ");
+                if (verified && item.status === "conflict") offerRetry(row, value, item);
                 row.append(button("Verwerfen", () => queueChange(value, q => {
                     q.items = q.items.filter(entry => entry.operation.operation_id !== op.operation_id);
                 })));
@@ -335,7 +374,7 @@
         }
         return {kind:"ok"};
     }
-    function render(value, detail) {
+    function render(value, detail, verified = false) {
         if (!content) return;
         clearTimeout(timer);
         content.replaceChildren();
@@ -354,7 +393,7 @@
         message("Stand: " + stamp + " · Zeitraum " + projection.from + " bis " + (shiftDate(projection.to, -1) || projection.to) +
             ". " + (projection.incomplete ? "Unvollständige Daten. " : "") +
             (detail || "Lokale Lesekopie, keine Live-Daten."));
-        renderQueue(value, queue);
+        renderQueue(value, queue, verified);
         for (const [key,label] of [["events","Termine"],["tasks","Aufgaben"],["shopping","Einkauf"]]) {
             const section = document.createElement("section");
             section.className = "panel";
@@ -438,7 +477,12 @@
                 if (replayed.kind !== "ok") return replayed;
                 return save(fresh.path, {binding:fresh.binding, epoch:fresh.epoch});
             });
-            if (result.kind === "ok") render(current(), "Verbindung geprüft.");
+            if (result.kind === "ok") {
+                const latest = current();
+                if (same(latest, result.value) && latest.path === result.value.path &&
+                    latest.savedAt === result.value.savedAt) render(latest, "Verbindung geprüft.", true);
+                else render(latest);
+            }
             else if (result.kind === "denied" || result.kind === "changed")
                 render(null, "Geräte-Datenstand entfernt: Sitzung oder Berechtigung geändert.");
             else if (result.kind === "network") render(current(), "Keine Verbindung; lokale Lesekopie.");

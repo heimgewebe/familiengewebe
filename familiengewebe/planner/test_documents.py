@@ -126,6 +126,25 @@ class InvitationTests(TestCase):
         self.assertTrue(DocumentLink.objects.filter(event=event, document__filename="antwort.eml").exists())
         self.assertEqual(Event.objects.count(), 1)
 
+    def test_private_followup_review_preserves_shared_event(self):
+        self.confirm(self.upload(("original.eml", invitation())))
+        event = Event.objects.get()
+        raw = reply().replace(b"Wir kommen gern.", b"Absage? Neuer Vorschlag 13.06.2027, 16 Uhr. Bitte bis 02.05.2027.")
+        self.upload(("update.eml", raw))
+        doc = Document.objects.get(filename="update.eml")
+        url = reverse("document_detail", args=[self.h.pk, doc.pk])
+        page = self.client.get(url)
+        self.assertContains(page, "Mögliche Absage")
+        self.assertContains(page, "Im Termin: 14:30")
+        self.assertContains(page, "In der Mail: 16:00")
+        self.assertContains(page, "In der Mail: 2027-05-02")
+        self.assertContains(page, "In der Mail: 2027-06-13")
+        event.refresh_from_db()
+        self.assertEqual((event.removed, event.revision, event.info.reply), (False, 1, "open"))
+        self.client.force_login(self.b)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertNotContains(self.client.get(reverse("event_detail", args=[self.h.pk, event.pk])), "Mögliche Absage")
+
     def test_conflicting_threads_at_upload_and_confirmation(self):
         message = reply("<inv-1@example.invalid> <second@example.invalid>")
         page = self.upload(("antwort.eml", message))
@@ -181,6 +200,16 @@ class InvitationTests(TestCase):
             return build_briefing(member, "morning", today=day)["body"]
         self.assertIn("Offene Rückmeldungen bis 01.05.: 1", morning(self.ma))
         self.assertNotIn("Testfeier", morning(self.ma))
+        self.assertNotIn("Davon bereits überfällig", morning(self.ma))
+        self.assertNotIn("Davon bereits überfällig",
+                         build_briefing(self.ma, "evening", today=day)["body"])
+        day = date(2027, 5, 2)
+        for period in ("morning", "evening"):
+            body = build_briefing(self.ma, period, today=day)["body"]
+            self.assertIn("Davon bereits überfällig: 1.", body)
+            self.assertNotIn("Testfeier", body)
+        self.assertNotIn("Rückmeldungen", build_briefing(
+            self.ma, "morning", today=date(2027, 6, 13))["body"])
         self.assertIn("Rückmeldungen", build_briefing(self.ma, "evening", today=date(2027, 4, 30))["body"])
         self.assertNotIn("Rückmeldungen", morning(self.mb))
         self.assertNotIn("Rückmeldungen", morning(self.mc))
@@ -270,8 +299,10 @@ class InvitationTests(TestCase):
         self.upload(("befund.pdf", b"%PDF-1.4 synthetic"),
                     url=reverse("event_documents_upload", args=[self.h.pk, event.pk]))
         self.assertTrue(DocumentLink.objects.filter(event=event, document__kind="pdf").exists())
-        self.client.post(reverse("event_info", args=[self.h.pk, event.pk]),
-                         {"location": "Praxis", "reply": ""})
+        url = reverse("event_info", args=[self.h.pk, event.pk])
+        self.assertEqual(self.client.post(url, {"location": "Praxis", "revision": event.revision}).status_code, 302)
+        for data in ({"location": "Veraltet", "revision": event.revision}, {"location": "Ohne Version"}):
+            self.assertEqual(self.client.post(url, data).status_code, 409)
         self.assertEqual(EventInfo.objects.get(event=event).location, "Praxis")
 
     def test_multiple_files_in_one_selection(self):

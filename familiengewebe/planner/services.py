@@ -389,6 +389,9 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
                     delta.update(preparation_for=None, lead_days=None)
                     if event.visibility == "private" or event.removed:
                         delta.update(visibility="private", assignee=None)
+                    # Keep the note, but the removed event no longer sets a deadline.
+                    if event.removed:
+                        delta.update(due=None, important=False, warning_minutes=None)
                 else:
                     try:
                         due = event.start - timedelta(days=task.lead_days)

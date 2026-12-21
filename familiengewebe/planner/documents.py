@@ -179,6 +179,41 @@ def suggestions(text):
             "start_time": next(iter(times)) if len(times) == 1 else None}
 
 
+def mail_comparison(event, mail):
+    """Private review hints, never instructions to change an event."""
+    text = mail["subject"] + "\n" + mail["text"]
+    hints = suggestions(text)
+    flags = []
+    changes = []
+    if re.search(r"\b(?:abgesagt|absage|entfällt|fällt\s+aus|cancelled|canceled)\b", text, re.I):
+        flags.append("Mögliche Absage im Text. Bitte den Zusammenhang prüfen.")
+    if event.frequency != "none":
+        flags.append("Terminserie. Bitte das betroffene Vorkommen prüfen.")
+    if len(hints["dates"]) > 1 or len(hints["times"]) > 1:
+        flags.append("Mehrere Daten oder Uhrzeiten im Text. Bitte einzeln prüfen.")
+
+    def compare(field, label, old, new):
+        if new and new != old:
+            changes.append({"field": field, "label": label, "current": old, "mentioned": new})
+
+    if event.frequency == "none":
+        if hints["start"]:
+            compare("start", "Datum", event.start.isoformat(), hints["start"].isoformat())
+        if hints["start_time"]:
+            # Unzoned text cannot reliably change a foreign-zone appointment.
+            if event.start_at and event.zone not in ("", "Europe/Berlin"):
+                flags.append("Abweichende Zeitzone. Uhrzeit im Original prüfen.")
+            else:
+                from .calendar_core import HOUSEHOLD_ZONE
+                local = event.start_at.astimezone(HOUSEHOLD_ZONE) if event.start_at else None
+                compare("start_time", "Beginn", local.strftime("%H:%M") if local else None,
+                        hints["start_time"].strftime("%H:%M"))
+    if hints["reply_due"]:
+        due = getattr(getattr(event, "info", None), "reply_due", None)
+        compare("reply_due", "Rückmeldefrist", due.isoformat() if due else None, hints["reply_due"].isoformat())
+    return {"changes": changes, "warnings": flags, "event_revision": event.revision}
+
+
 def calendar_preview(data):
     """First VEVENT of an invitation (METHOD:REQUEST allowed) as preview values only."""
     from datetime import datetime

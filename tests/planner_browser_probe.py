@@ -79,7 +79,7 @@ def main():
                 while runner.poll() is None:
                     if time.monotonic() > deadline:
                         raise RuntimeError("Browser probe timed out")
-                    for action in ("stop","start","bump","revoke","reactivate"):
+                    for action in ("stop","start","bump","race","revoke","reactivate"):
                         marker=root/(action+".request")
                         if marker.exists():
                             marker.unlink()
@@ -91,8 +91,12 @@ def main():
                                 assert app is None
                                 app,actual=start_server(port)
                                 assert actual==port
-                            elif action == "bump":
-                                count=Task.objects.filter(owner__household=h, title="Offline shared task").update(revision=2)
+                            elif action in ("bump", "race"):
+                                from django.db.models import F
+                                changes = {"revision": F("revision") + 1}
+                                if action == "race":
+                                    changes["title"] = "Changed elsewhere"
+                                count=Task.objects.filter(owner__household=h, title="Offline shared task").update(**changes)
                                 assert count==1
                                 connections.close_all()
                             else:

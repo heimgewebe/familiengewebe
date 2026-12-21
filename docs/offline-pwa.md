@@ -66,9 +66,12 @@ atomar mit der Änderung; erneute Übermittlung nach verlorener Antwort ist
 idempotent. Veraltete Revisionen, nicht mehr freigegebene Ziele und ungültige
 Operationen erscheinen als zu klärende Einträge, niemals als automatische
 Überschreibung. Die Queue zeigt Aktion, Titel und ihre tatsächliche feste
-Ablaufzeit (Berlin), auch nach Aktualisierung des Snapshots. Konflikte nach
-aktuellem Abruf bewusst verwerfen und bei
-Bedarf mit aktueller Revision erneut anlegen. Ein temporärer Netz-/Serverfehler
+Ablaufzeit (Berlin), auch nach Aktualisierung des Snapshots. Bei Konflikten zeigt ein
+erfolgreicher Abruf den aktuellen gemeinsamen Stand. Erledigen oder
+Umbenennen kann man gezielt erneut bestätigen. Die neue Operation prüft die
+angezeigte Revision und behält die ursprüngliche Ablauffrist. Eine weitere
+Änderung führt wieder zum Konflikt. Ohne aktuellen bearbeitbaren Eintrag
+bleibt nur Verwerfen oder die Prüfung in der Online-Ansicht. Ein temporärer Netz-/Serverfehler
 behält ausstehende Einträge bis zur Frist. Die erneute Verbindung oder
 „Verbindung prüfen“ startet die Wiedergabe mit frischem CSRF-Token aus der
 bestehenden Sitzung; kein Token wird in der Queue gespeichert.
