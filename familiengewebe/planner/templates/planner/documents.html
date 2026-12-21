@@ -1,0 +1,9 @@
+{% extends "planner/base.html" %}{% block content %}
+<p class="eyebrow">{{ household.name }}</p><h1>Eigene Unterlagen</h1>
+<p><a href="{% url 'dashboard' household.id %}">Zur Familienübersicht</a> · <a href="{% url 'invitation_import' household.id %}">Einladung übernehmen</a></p>
+{% for row in rows %}<div class="item"><span><a href="{% url 'document_detail' household.id row.id %}">{{ row.filename }}</a> <small class="muted">{{ row.get_visibility_display }} · {{ row.created_at|date:"j.n.Y" }}{% if row.part_count %} · {{ row.part_count }} Anhänge{% endif %}</small>
+{% for link in row.links.all %}{% if link.event %} · <a href="{% url 'event_detail' household.id link.event.id %}">{{ link.event.title }}</a>{% endif %}{% empty %} · <em>keinem Termin zugeordnet</em>{% endfor %}</span>
+<form method="post" action="{% url 'document_action' household.id row.id %}">{% csrf_token %}<label><input type="checkbox" name="confirm" value="yes" required> samt Anhängen löschen</label><button class="quiet" name="action" value="delete">Löschen</button></form></div>
+{% empty %}<p class="muted">Noch keine Unterlagen.</p>{% endfor %}
+{% if rows|length == 200 %}<p class="muted">Die neuesten 200 Unterlagen werden angezeigt.</p>{% endif %}
+{% endblock %}

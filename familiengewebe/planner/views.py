@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import date, time, timedelta
 from urllib.parse import urlencode
 from django.urls import reverse
@@ -18,16 +19,19 @@ from .calendar_core import expand, local_instant, HOUSEHOLD_ZONE
 from .ical_export import serialize_calendar
 from .pwa_views import offline_binding
 from .appearance import appearance_requested, attach_plan_list_appearance
+from .document_views import event_context
+from .documents import can_view_event
 
 
 def private_responses(get_response):
     def middleware(request):
         response = get_response(request)
         response["Cache-Control"] = "no-store"
-        response["Content-Security-Policy"] = (
+        # A stricter policy set by a view (e.g. sandboxed document files) wins.
+        response.setdefault("Content-Security-Policy", (
             "default-src 'none'; style-src 'self'; img-src 'self'; "
             "script-src 'self'; worker-src 'self'; manifest-src 'self'; "
-            "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'")
+            "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'"))
         return response
     return middleware
 
@@ -429,23 +433,28 @@ def _daily_plan(member, start, end, events, projection, *, shared_only):
     if not projection["truncated"]:
         first = local_instant(start, time.min, HOUSEHOLD_ZONE)
         last = local_instant(end, time.min, HOUSEHOLD_ZONE)
-        intervals = sorted((max(first, event.start_at), min(last, event.end_at))
+        # An open end ("Ende offen") occupies the rest of the window for gaps,
+        # but is never reported as a collision with what follows.
+        intervals = sorted((max(first, event.start_at),
+                            last if getattr(event, "open_end", False) else min(last, event.end_at),
+                            min(last, event.end_at))
                            for event in events if not event.all_day
-                           and event.start_at < last and event.end_at > first)
+                           and event.start_at < last and (event.end_at > first or getattr(event, "open_end", False)))
         gaps = []
         overlaps = []
-        cursor = first
-        for begin, finish in intervals:
+        cursor = known = first
+        for begin, finish, known_finish in intervals:
             if begin > cursor:
                 gaps.append({"start_at": cursor, "end_at": begin})
-            elif begin < cursor:
+            elif begin < known:
                 # Union of actual collisions, including nested and triple bookings.
-                until = min(finish, cursor)
+                until = min(known_finish, known)
                 if overlaps and overlaps[-1]["end_at"] >= begin:
                     overlaps[-1]["end_at"] = max(overlaps[-1]["end_at"], until)
                 else:
                     overlaps.append({"start_at": begin, "end_at": until})
             cursor = max(cursor, finish)
+            known = max(known, known_finish)
         if cursor < last:
             gaps.append({"start_at": cursor, "end_at": last})
     result["unoccupied_timed_intervals"] = gaps
@@ -461,6 +470,8 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
         events = calendar(member, start, end, shared_only=not own_private_events, invalid_events=invalid)
     except (ValueError, OverflowError):
         return JsonResponse({"error": "invalid_range"}, status=400)
+    # An open end is shown as a point in time; the technical minute is never projected.
+    events = [replace(e, end_at=e.start_at) if e.open_end else e for e in events]
     event_fields = ("id", "event_id", "title", "start", "end", "start_at", "end_at", "zone", "all_day", "occurrence_date", "revision")
     if own_private_events:
         event_fields += ("visibility",)
@@ -505,6 +516,23 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
     return response
 
 
+def schedule_text(item):
+    """Full, honest duration of an event or occurrence: multi-day ends shown, open ends never invented."""
+    from django.utils.formats import date_format
+    if item.start_at is None:
+        last = item.end - timedelta(days=1)
+        text = date_format(item.start, "D, j. F Y")
+        if last > item.start:
+            text += " – " + date_format(last, "D, j. F Y")
+        return text + " (ganztägig)"
+    begin = item.start_at.astimezone(HOUSEHOLD_ZONE)
+    text = date_format(begin, "D, j. F Y, H:i")
+    if getattr(item, "open_end", False):
+        return date_format(begin, "D, j. F Y") + ", ab " + date_format(begin, "H:i") + " (Ende offen)"
+    finish = item.end_at.astimezone(HOUSEHOLD_ZONE)
+    return text + " – " + date_format(finish, "H:i" if finish.date() == begin.date() else "D, j. F Y, H:i")
+
+
 @login_required
 def event_detail(request, household_id, item_id):
     member = membership(request.user, household_id)
@@ -517,7 +545,15 @@ def event_detail(request, household_id, item_id):
     except ValueError:
         return HttpResponse("Ungültige Ansicht", status=400)
     nav = _navigation(start, mode, section)
-    row = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
+    row = get_object_or_404(Event.objects.select_related("owner"), pk=item_id, removed=False)
+    if row.owner_id != member.pk:
+        # Household members read a shared event with its shared documents; nothing else.
+        if request.method != "GET" or not can_view_event(member, row) or _expanded(row)[1]:
+            raise Http404
+        occurrences = [(schedule_text(o), o.title) for o in _expanded(row)[0]] if row.frequency != "none" else []
+        return render(request, "planner/event_view.html", {"household": member.household, "event": row,
+                      "nav_query": nav, "occurrences": occurrences, "schedule": schedule_text(row),
+                      **event_context(member, row)})
     if request.method == "GET":
         return _event_detail_page(request, member, row, nav)
     if request.method != "POST":
@@ -568,7 +604,8 @@ def _event_detail_page(request, member, row, nav):
                   "form": form, "occurrences": occurrences, "invalid_event": invalid or invalid_series,
                   "preparation": PreparationForm(auto_id="prep_%s", initial={"revision": row.revision}),
                   "linked": row.preparations.filter(owner=member, done=False),
-                  "selected_occurrence": selected, "occurrence_form": selected_form})
+                  "selected_occurrence": selected, "occurrence_form": selected_form,
+                  "import_status": request.GET.get("import", ""), **event_context(member, row)})
 
 
 def _event_detail_changes(request, member, row, nav, action):

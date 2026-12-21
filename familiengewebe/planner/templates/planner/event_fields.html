@@ -3,6 +3,7 @@
 {% include "planner/field.html" with field=form.title %}
 <div class="form-grid">{% include "planner/field.html" with field=form.start %}{% include "planner/field.html" with field=form.end %}</div>
 <div class="form-grid">{% include "planner/field.html" with field=form.start_time %}{% include "planner/field.html" with field=form.end_time %}</div>
+{% if form.open_end %}{% include "planner/field.html" with field=form.open_end %}{% endif %}
 <p class="muted form-note">Ohne Uhrzeiten ist der Termin ganztägig.</p>
 {% include "planner/field.html" with field=form.visibility %}
 {% if form.color %}<input type="hidden" name="appearance_edit" value="1"><details class="advanced" {% if form.color.errors or form.important.value or form.warning_minutes.value or form.color.value or form.theme.value %}open{% endif %}>

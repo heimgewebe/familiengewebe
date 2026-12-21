@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views, import_views, device_views, widget_views, pwa_views, offline_sync, appearance_views
+from . import views, import_views, device_views, widget_views, pwa_views, offline_sync, appearance_views, document_views, invitation_api
 from .login import PrivateLoginView
 
 urlpatterns = [
@@ -16,6 +16,15 @@ urlpatterns = [
     path("h/<uuid:household_id>/mark/<str:kind>/<uuid:item_id>/", views.mark, name="mark"),
     path("h/<uuid:household_id>/item/<str:kind>/<uuid:item_id>/", views.item_detail, name="item_detail"),
     path("h/<uuid:household_id>/event/<uuid:item_id>/", views.event_detail, name="event_detail"),
+    path("h/<uuid:household_id>/event/<uuid:item_id>/info/", document_views.event_info, name="event_info"),
+    path("h/<uuid:household_id>/event/<uuid:item_id>/documents/", document_views.event_documents_upload,
+         name="event_documents_upload"),
+    path("h/<uuid:household_id>/invitation/", document_views.invitation_import, name="invitation_import"),
+    path("h/<uuid:household_id>/documents/", document_views.document_list, name="documents"),
+    path("h/<uuid:household_id>/doc/<uuid:document_id>/", document_views.document_detail, name="document_detail"),
+    path("h/<uuid:household_id>/doc/<uuid:document_id>/file/", document_views.document_file, name="document_file"),
+    path("h/<uuid:household_id>/doc/<uuid:document_id>/action/", document_views.document_action,
+         name="document_action"),
     path("h/<uuid:household_id>/calendar.ics", views.calendar_export, name="calendar_export"),
     path("h/<uuid:household_id>/calendar/import/", import_views.calendar_import, name="calendar_import"),
     path("h/<uuid:household_id>/calendar/devices/", device_views.calendar_devices, name="calendar_devices"),
@@ -24,6 +33,7 @@ urlpatterns = [
     path("api/v1/assistant/", widget_views.assistant_access, name="assistant_access"),
     path("api/v1/personal-assistant/", widget_views.assistant_access, {"personal": True}, name="personal_assistant_access"),
     path("api/v1/calendar-assistant/", widget_views.calendar_assistant, name="calendar_assistant"),
+    path("api/v1/invitation-assistant/", invitation_api.invitation_assistant, name="invitation_assistant"),
     path("api/v1/widget/snapshot/", widget_views.widget_snapshot, name="widget_snapshot"),
     path("api/v1/h/<uuid:household_id>/snapshot/", views.snapshot, name="snapshot"),
     path("api/v1/h/<uuid:household_id>/offline-sync/", offline_sync.offline_sync, name="offline_sync"),

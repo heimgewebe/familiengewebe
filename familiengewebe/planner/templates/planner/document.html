@@ -1,0 +1,10 @@
+{% extends "planner/base.html" %}{% block content %}
+<p class="eyebrow">{{ household.name }}</p><h1>{{ document.filename }}</h1>
+<p>{% for event in events %}<a href="{% url 'event_detail' household.id event.id %}">Zum Termin „{{ event.title }}“</a> · {% endfor %}<a href="{% url 'document_file' household.id document.id %}">Datei herunterladen</a>{% if gmail %} · <a href="{{ gmail }}" rel="noopener noreferrer" target="_blank">In Gmail öffnen</a>{% endif %}</p>
+<p class="muted">{% if document.visibility == "shared" %}Mit dem Haushalt geteilt{% else %}Privat{% endif %}{% if not own %} · geteilt von einem Haushaltsmitglied{% endif %}</p>
+{% if mail %}<section class="panel"><h2>{{ mail.subject }}</h2><p class="muted">Von {{ mail.sender }} · {{ mail.date }}</p><pre class="mail-text">{{ mail.text }}</pre>
+<p class="muted">Nur Text; Formatierung, Skripte und externe Bilder werden nicht geladen.</p>
+{% if parts %}<h3>Anhänge</h3><ul>{% for part in parts %}<li><a href="{% url 'document_detail' household.id part.id %}">{{ part.filename }}</a></li>{% endfor %}</ul>{% for part in parts %}{% if part.kind == "image" %}<p><img class="document-preview" src="{% url 'document_file' household.id part.id %}" alt="{{ part.filename }}"></p>{% endif %}{% endfor %}{% endif %}</section>{% endif %}
+{% if inline_image %}<p><img class="document-preview" src="{% url 'document_file' household.id document.id %}" alt="{{ document.filename }}"></p>{% endif %}
+{% if text %}<pre class="mail-text">{{ text }}</pre>{% endif %}
+{% endblock %}

@@ -211,8 +211,8 @@ def parse_event(raw, href, config, first, last):
             raise Invalid("invalid_source_calendar")
         event = calendar.subcomponents[0]
         if (event.name != "VEVENT" or event.errors or event.subcomponents
-                or set(event.keys()) != FIELDS
-                or any(isinstance(event[key], list) for key in FIELDS)
+                or set(event.keys()) not in (FIELDS, FIELDS - {"DTEND"})
+                or any(isinstance(event[key], list) for key in event.keys())
                 or str(event["CLASS"]).upper() != "CONFIDENTIAL"):
             raise Invalid("not_canonical_shared_event")
         uid = str(event["UID"])
@@ -223,8 +223,10 @@ def parse_event(raw, href, config, first, last):
         if (not title or len(title) > 200 or
                 any(ord(c) < 32 or ord(c) == 127 for c in title)):
             raise Invalid("source_title")
-        start, end = event.decoded("DTSTART"), event.decoded("DTEND")
-        if type(start) is not type(end) or end <= start:
+        start = event.decoded("DTSTART")
+        # An open end (no DTEND) is projected as a point in time, never an invented end.
+        end = event.decoded("DTEND") if "DTEND" in event else start
+        if type(start) is not type(end) or end < start or (end == start and not isinstance(start, datetime)):
             raise Invalid("source_interval")
         start_point, end_point = point(start), point(end)
         if isinstance(start, datetime):

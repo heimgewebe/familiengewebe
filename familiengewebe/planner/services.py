@@ -130,8 +130,8 @@ def create_entry(member, form, *, preparation=None):
     if isinstance(row, Task) and row.frequency != "none":
         payload["frequency"] = row.frequency
     # Preserve pre-0014 operation digests when style fields are absent/default.
-    for field, default in (("color", ""), ("important", False), ("warning_minutes", None)):
-        value = getattr(row, field)
+    for field, default in (("color", ""), ("important", False), ("warning_minutes", None), ("open_end", False)):
+        value = getattr(row, field, default)
         if value != default:
             payload[field] = value
     canonical = json.dumps(payload, cls=DjangoJSONEncoder, sort_keys=True,
@@ -217,7 +217,7 @@ def completion(member, model, item_id, revision, done, *, shared_only=False):
 def event_form_changes(form):
     return {key: getattr(form.instance, key) for key in
             ("title", "visibility", "start", "end", "start_at", "end_at",
-             "zone", "frequency", "repeat_count", "cancelled_dates",
+             "zone", "open_end", "frequency", "repeat_count", "cancelled_dates",
              *(name for name in sorted(PRESENTATION_FIELDS) if name in form.cleaned_data))}
 
 
@@ -241,7 +241,7 @@ def occurrence_form(row, day, data=None, *, inclusive_dates=False):
     instance = Event(pk=row.pk, owner_id=row.owner_id, title=concrete.title,
         visibility=row.visibility, start=concrete.start, end=concrete.end,
         start_at=concrete.start_at, end_at=concrete.end_at, zone=concrete.zone,
-        frequency="none", repeat_count=1)
+        open_end=concrete.open_end, frequency="none", repeat_count=1)
     # This is an edit form, not a new domain identity or creation operation.
     instance._state.adding = False
     form = EventForm(data, instance=instance, inclusive_dates=inclusive_dates,
@@ -258,6 +258,8 @@ def occurrence_form_changes(row, day, form):
              "end": concrete.end.isoformat(), "zone": concrete.zone,
              "start_at": concrete.start_at.isoformat() if concrete.start_at else None,
              "end_at": concrete.end_at.isoformat() if concrete.end_at else None}
+    if concrete.open_end:
+        value["open_end"] = True
     return {"occurrence_overrides": {**row.occurrence_overrides, day: value}}
 
 
@@ -270,6 +272,9 @@ def event_update_data(row, fields):
         zone = event_zone(row.zone)
         form_data.update(start_time=row.start_at.astimezone(zone).strftime("%H:%M"),
                          end_time=row.end_at.astimezone(zone).strftime("%H:%M"))
+        if getattr(row, "open_end", False) and not {"end_time", "end"} & set(fields):
+            # Keep an unknown end unknown on partial edits.
+            form_data.update(open_end="on", end_time="")
     if "start" in fields and "end" not in fields:
         form_data["end"] = date.fromisoformat(fields["start"]) + (row.end-row.start)
     previous_end_time = form_data.get("end_time")
@@ -329,7 +334,7 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
     if not 1 <= revision < 2147483647:
         raise ValueError("Invalid revision")
     if set(changes) - {"title", "visibility", "start", "end", "start_at", "end_at",
-                       "zone", "frequency", "repeat_count", "cancelled_dates", "occurrence_overrides", "removed"} - PRESENTATION_FIELDS:
+                       "zone", "open_end", "frequency", "repeat_count", "cancelled_dates", "occurrence_overrides", "removed"} - PRESENTATION_FIELDS:
         raise ValueError("Invalid event change")
     changes = validated_presentation_changes(changes)
     rows = Event.objects.filter(pk=item_id, owner=member, removed=False)

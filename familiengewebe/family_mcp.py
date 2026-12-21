@@ -22,6 +22,7 @@ MAX_RESPONSE = 1024 * 1024
 API_PATH = "/api/v1/assistant/"
 PERSONAL_API_PATH = "/api/v1/personal-assistant/"
 CALENDAR_API_PATH = "/api/v1/calendar-assistant/"
+INVITATION_API_PATH = "/api/v1/invitation-assistant/"
 APPEARANCE_FIELDS = frozenset(("color", "important", "warning_minutes"))
 LOGIN = re.compile(r"device-[0-9a-f]{32}", re.ASCII)
 SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
@@ -98,6 +99,7 @@ class FamilyClient:
         path = {"assistant": API_PATH, "personal_assist": PERSONAL_API_PATH,
                 "calendar_assist": CALENDAR_API_PATH, "personal_full": CALENDAR_API_PATH}[self.scope]
         self.url = origin.rstrip("/") + path
+        self.invitation_url = origin.rstrip("/") + INVITATION_API_PATH
         self.auth = "Basic " + base64.b64encode(f"{login}:{password}".encode()).decode()
         self.opener = opener or build_opener(ProxyHandler({}), NoRedirect())
 
@@ -660,7 +662,200 @@ class FamilyClient:
             return result
         return self._checked_personal_write(payload, check_item)
 
-def make_server(client):
+def _multipart(request, message):
+    boundary = "familiengewebe-" + uuid4().hex
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"request\"\r\n"
+            "Content-Type: application/json; charset=utf-8\r\n\r\n")
+    file_head = (f"\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"message\"; "
+                 "filename=\"einladung.eml\"\r\nContent-Type: message/rfc822\r\n\r\n")
+    body = (head.encode() + json.dumps(request, ensure_ascii=False).encode() + file_head.encode()
+            + message + f"\r\n--{boundary}--\r\n".encode())
+    return body, "multipart/form-data; boundary=" + boundary
+
+
+def invitation_request(client, request, message):
+    """POST one original message to the invitation intake; field errors come back readable."""
+    if not client.full_access:
+        raise FamilyError("Einladungen nur mit persönlicher Vollassistenz.")
+    body, content_type = _multipart(request, message)
+    http = Request(client.invitation_url, data=body, headers={
+        "Authorization": client.auth, "Accept": "application/json", "Content-Type": content_type})
+    try:
+        with client.opener.open(http, timeout=60) as response:
+            if response.status != 200 or response.headers.get_content_type() != "application/json":
+                raise ValueError("unexpected response")
+            raw = response.read(MAX_RESPONSE + 1)
+        if len(raw) > MAX_RESPONSE:
+            raise ValueError("oversized response")
+        result = json.loads(raw)
+        if not isinstance(result, dict) or result.get("schema_version") != 1:
+            raise ValueError("incompatible response")
+        return result
+    except HTTPError as exc:
+        with exc:
+            status, raw = exc.code, exc.read(16384)
+        if status == 400:
+            try:
+                detail = json.loads(raw)
+            except ValueError:
+                detail = {}
+            if isinstance(detail, dict) and detail.get("error") == "invalid_fields":
+                return {"schema_version": 1, "status": "invalid_fields", "fields": detail.get("fields", {})}
+        message_text = {400: "Ungültige Anfrage.", 401: "Gerätezugang ungültig oder ohne Einladungsrecht.",
+                        409: "Konflikt: diese Operations-ID wurde mit anderen Angaben verwendet.",
+                        413: "Mail größer als 10 MB."}.get(status)
+        if message_text is None and request.get("action") == "create":
+            raise UncertainWrite("Schreibergebnis unklar. Mit action=preview prüfen; nicht blind erneut anlegen.",
+                                 {"kind": "invitation", "action": "create",
+                                  "operation_id": request.get("operation_id")}) from None
+        raise FamilyError(message_text or "Familiengewebe nicht erreichbar.") from None
+    except (URLError, OSError, HTTPException, ValueError):
+        if request.get("action") == "create":
+            raise UncertainWrite("Schreibergebnis unklar. Mit action=preview prüfen; nicht blind erneut anlegen.",
+                                 {"kind": "invitation", "action": "create",
+                                  "operation_id": request.get("operation_id")}) from None
+        raise FamilyError("Familiengewebe nicht erreichbar oder Antwort ungültig.") from None
+
+
+def invitation_action(client, gmail, action, gmail_id, *, fields=None, info=None,
+                      visibility="shared", share_card=True, operation_id=None, ocr=None):
+    """Fetch exactly one Gmail message locally and hand the original to Familiengewebe."""
+    from .gmail_source import GmailError
+    if gmail is None:
+        raise FamilyError("Gmail-Lesezugang ist auf diesem Rechner nicht eingerichtet.")
+    try:
+        message = gmail.raw(gmail_id)
+    except GmailError as exc:
+        raise FamilyError(str(exc)) from None
+    if action == "preview":
+        result = invitation_request(client, {"action": "preview"}, message)
+        if ocr is not None and result.get("status") == "new":
+            result["card_text"] = ocr(message)
+        return result
+    if action != "create":
+        raise FamilyError("action muss preview oder create sein.")
+    request = {"action": "create", "operation_id": operation_identity(operation_id),
+               "visibility": visibility, "fields": fields or {}, "info": info or {},
+               "share": "card" if share_card else "none"}
+    return invitation_request(client, request, message)
+
+
+OCR_TYPES = {"image/png": ".png", "image/jpeg": ".jpg", "image/tiff": ".tif"}
+MAX_OCR_IMAGES = 3
+MAX_OCR_TEXT = 4000
+
+
+def card_ocr(command, workdir):
+    """Local OCR of image attachments (the card) via an existing host engine.
+
+    The image is written to a private directory only for the engine run and
+    removed afterwards; the text is returned to the caller, never stored.
+    """
+    import email
+    from email import policy
+    import subprocess
+    import tempfile
+
+    def run(message):
+        results = []
+        mail = email.message_from_bytes(message, policy=policy.default)
+        for part in mail.walk():
+            suffix = OCR_TYPES.get(part.get_content_type())
+            if suffix is None or len(results) >= MAX_OCR_IMAGES:
+                continue
+            data = part.get_payload(decode=True) or b""
+            if not data or len(data) > 10 * 1024 * 1024:
+                continue
+            workdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=workdir) as folder:
+                path = Path(folder) / ("karte" + suffix)
+                path.write_bytes(data)
+                try:
+                    done = subprocess.run([*command, str(path), "--language", "deu"], capture_output=True,
+                                          timeout=120, check=False)
+                except (OSError, subprocess.TimeoutExpired):
+                    continue
+            text = done.stdout.decode("utf-8", "replace")
+            try:
+                value = json.loads(text)
+                text = value.get("text", "") if isinstance(value, dict) else ""
+            except ValueError:
+                pass
+            if done.returncode == 0 and isinstance(text, str) and text.strip():
+                results.append({"filename": part.get_filename() or "bild", "text": text.strip()[:MAX_OCR_TEXT]})
+        return results
+    return run
+
+
+def card_ocr_from_environment():
+    """Optional: ~/.config/familiengewebe/ocr.json {"command": [...]} owned by the user, not writable by others."""
+    path = Path(os.environ.get("FAMILIENGEWEBE_OCR_CONFIG") or Path.home() / ".config/familiengewebe/ocr.json")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+        raise SystemExit("Familiengewebe-MCP: OCR-Konfiguration muss eigene, nicht fremd beschreibbare Datei sein.")
+    value = json.loads(path.read_text(encoding="utf-8"))
+    command = value.get("command") if isinstance(value, dict) else None
+    if not isinstance(command, list) or not command or not all(isinstance(c, str) and c for c in command):
+        raise SystemExit("Familiengewebe-MCP: OCR-Konfiguration ungültig.")
+    return card_ocr(command, Path.home() / ".local/state/familiengewebe/ocr")
+
+
+def _invitation_tools(server, client, gmail, ocr):
+    from mcp.types import ToolAnnotations
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=True, destructiveHint=False, openWorldHint=True))
+    def einladung_suchen(q: str) -> dict:
+        """Eigene Gmail-Mails für eine Einladung suchen (Gmail-Suchsyntax, z. B.
+        "goldene Hochzeit" oder "from:tante has:attachment"). Liefert höchstens fünf
+        Treffer mit gmail_id, Betreff, Absender und Datum, keinen Inhalt.
+        Danach mit einladung_uebernehmen(action="preview") ansehen."""
+        from .gmail_source import GmailError
+        if gmail is None:
+            raise FamilyError("Gmail-Lesezugang ist auf diesem Rechner nicht eingerichtet.")
+        try:
+            return {"schema_version": 1, "messages": gmail.search(q)}
+        except GmailError as exc:
+            raise FamilyError(str(exc)) from None
+
+    @server.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False,
+                                              idempotentHint=True, openWorldHint=True))
+    def einladung_uebernehmen(gmail_id: str, action: Literal["preview", "create"] = "preview",
+                              title: str | None = None, start: str | None = None,
+                              end: str | None = None, start_time: str | None = None,
+                              end_time: str | None = None, open_end: bool = False,
+                              location: str | None = None, program: str | None = None,
+                              description: str | None = None, participants: str | None = None,
+                              reply_due: str | None = None,
+                              visibility: Literal["shared", "private"] = "shared",
+                              share_card: bool = True, operation_id: str | None = None) -> dict:
+        """Einladung aus Gmail mit Originalmail und Anhängen ins Familiengewebe übernehmen.
+        preview: Original privat sichern, Text, Anhänge, Vorschläge und (falls lokal
+        verfügbar) den per OCR gelesenen Kartentext zeigen; legt keinen Termin an.
+        Bereits übernommene Mails und Antworten darauf melden known/followup mit event_id.
+        create: erst nach Bestätigung durch den Nutzer. Datum YYYY-MM-DD, end ist der
+        letzte Tag (inklusiv, Standard = start). Uhrzeit HH:MM Europe/Berlin.
+        open_end=true statt erfundener Endzeit, wenn die Einladung kein Ende nennt.
+        share_card teilt nur Bilder (die Karte) mit der Familie; Originalmail bleibt privat.
+        Keine Antwortmail, keine Benachrichtigung von Teilnehmern."""
+        event = {k: v for k, v in (("title", title), ("start", start), ("end", end),
+                                   ("start_time", start_time), ("end_time", end_time)) if v}
+        if open_end:
+            event["open_end"] = True
+        details = {k: v for k, v in (("location", location), ("program", program),
+                                     ("description", description), ("participants", participants),
+                                     ("reply_due", reply_due)) if v}
+        try:
+            return invitation_action(client, gmail, action, gmail_id, fields=event, info=details,
+                                     visibility=visibility, share_card=share_card,
+                                     operation_id=operation_id, ocr=ocr)
+        except UncertainWrite as exc:
+            return exc.result
+
+
+def make_server(client, gmail=None, ocr=None):
     from mcp.server.fastmcp import FastMCP
     from mcp.types import ToolAnnotations
     server = FastMCP("Familiengewebe", instructions=(
@@ -802,6 +997,7 @@ def make_server(client):
                                               done=done, revision=revision, operation_id=operation_id)
                 except UncertainWrite as exc:
                     return exc.result
+            _invitation_tools(server, client, gmail, ocr)
         return server
 
     @server.tool(annotations=read_only)
@@ -839,6 +1035,11 @@ def make_server(client):
 
 
 def main():
+    import sys
+    if sys.argv[1:2] == ["gmail-setup"]:
+        # One-time local consent; runs in the owner's terminal, not as an MCP tool.
+        from .gmail_source import main as gmail_main
+        return gmail_main(["setup", *sys.argv[2:]])
     path = os.environ.get("FAMILIENGEWEBE_MCP_CONFIG") or str(
         Path.home() / ".config/familiengewebe/mcp.json"
     )
@@ -846,7 +1047,16 @@ def main():
         client = FamilyClient(load_config(path))
     except (OSError, ValueError, FamilyError):
         raise SystemExit("Familiengewebe-MCP: private Konfiguration fehlt oder ist ungültig.") from None
-    make_server(client).run(transport="stdio")
+    gmail = ocr = None
+    if client.full_access:
+        from . import gmail_source
+        try:
+            config = gmail_source.load_config(gmail_source.default_path())
+        except (OSError, ValueError, gmail_source.GmailError):
+            raise SystemExit("Familiengewebe-MCP: Gmail-Konfiguration ungültig.") from None
+        gmail = gmail_source.GmailSource(config) if config else None
+        ocr = card_ocr_from_environment()
+    make_server(client, gmail, ocr).run(transport="stdio")
 
 
 if __name__ == "__main__":

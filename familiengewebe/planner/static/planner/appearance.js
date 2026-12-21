@@ -55,12 +55,14 @@
   }
   const past = document.querySelector("details.past");
   const calendar = [...document.querySelectorAll("[data-begins]")];
+  // An open end ("Ende offen") has no data-ends: never past, "Jetzt" once started.
+  const ends = (row) => row.dataset.ends ? Date.parse(row.dataset.ends) : Infinity;
   function updateAgenda(now) {
     if (!past) return;
     let next;
     for (const row of calendar) {
       const start = Date.parse(row.dataset.begins);
-      const end = Date.parse(row.dataset.ends);
+      const end = ends(row);
       if (end <= now && row.parentElement !== past) {
         past.hidden = false;
         past.append(row);
@@ -75,7 +77,7 @@
       row.prepend(el);
     }
     for (const row of calendar) {
-      if (Date.parse(row.dataset.begins) <= now && Date.parse(row.dataset.ends) > now)
+      if (Date.parse(row.dataset.begins) <= now && ends(row) > now)
         label(row, "Jetzt");
     }
     if (next && !document.querySelector("[data-incomplete-calendar]")) {

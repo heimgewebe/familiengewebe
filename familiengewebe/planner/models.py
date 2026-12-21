@@ -64,6 +64,9 @@ class Event(Owned):
     start_at = models.DateTimeField(null=True, blank=True)
     end_at = models.DateTimeField(null=True, blank=True)
     zone = models.CharField(max_length=80, blank=True, default="")
+    # Unknown end: stored with the minimal technical interval (start + 1 minute)
+    # because intervals must be non-empty; projections show no end at all.
+    open_end = models.BooleanField(default=False, db_default=False)
     frequency = models.CharField(max_length=7, choices=[
         ("none", "Keine"), ("daily", "Täglich"), ("weekly", "Wöchentlich"),
         ("monthly", "Monatlich"), ("yearly", "Jährlich")], default="none")
@@ -117,6 +120,8 @@ class Event(Owned):
             ), name="event_valid_interval"),
             models.CheckConstraint(condition=Q(series_end__gte=F("end")),
                                    name="event_series_end_bound"),
+            models.CheckConstraint(condition=Q(open_end=False) | Q(start_at__isnull=False),
+                                   name="event_open_end_timed"),
             models.CheckConstraint(condition=Q(series_start__isnull=True) | Q(series_start__lte=F("start")),
                                    name="event_series_start_bound"),
             models.CheckConstraint(condition=Q(repeat_count__gte=1, repeat_count__lte=100),
@@ -271,3 +276,79 @@ class LoginThrottle(models.Model):
 
     class Meta:
         constraints = [models.CheckConstraint(condition=Q(id=1), name="one_login_throttle")]
+
+
+class EventInfo(models.Model):
+    """Optional invitation details. Visibility and ownership follow the event.
+
+    Kept out of calendar projections (CalDAV, Google, widgets, push): those only
+    carry the established event fields, so no private detail leaks through them.
+    """
+    class Reply(models.TextChoices):
+        NONE = "", "Keine Rückmeldung nötig"
+        OPEN = "open", "Rückmeldung offen"
+        REPLIED = "replied", "Antwort gesendet"
+        YES = "yes", "Zugesagt"
+        MAYBE = "maybe", "Vielleicht"
+        NO = "no", "Abgesagt"
+
+    event = models.OneToOneField(Event, on_delete=models.CASCADE, primary_key=True, related_name="info")
+    location = models.CharField(max_length=300, blank=True, default="")
+    description = models.TextField(max_length=5000, blank=True, default="")
+    program = models.TextField(max_length=5000, blank=True, default="")
+    participants = models.CharField(max_length=500, blank=True, default="")
+    reply = models.CharField(max_length=7, blank=True, default="", choices=Reply.choices)
+    reply_due = models.DateField(null=True, blank=True)
+
+    class Meta:
+        constraints = [models.CheckConstraint(
+            condition=Q(reply__in=["", "open", "replied", "yes", "maybe", "no"]), name="eventinfo_valid_reply")]
+
+
+class Document(models.Model):
+    """One private-by-default file per owner and content (deduplicated by SHA-256).
+
+    Bytes live in the database so the existing encrypted database backup and
+    restore cover files, links and permissions together.
+    """
+    class Visibility(models.TextChoices):
+        SHARED = "shared", "Gemeinsam"
+        PRIVATE = "private", "Privat"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    owner = models.ForeignKey(Membership, on_delete=models.PROTECT)
+    visibility = models.CharField(max_length=7, choices=Visibility.choices, default=Visibility.PRIVATE)
+    kind = models.CharField(max_length=5)
+    filename = models.CharField(max_length=200)
+    sha256 = models.CharField(max_length=64)
+    size = models.PositiveIntegerField()
+    data = models.BinaryField()
+    # Keyed digest of the RFC 5322 Message-ID per owner; never the header itself.
+    message_key = models.CharField(max_length=64, blank=True, default="")
+    source = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL,
+                               related_name="parts")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["owner", "sha256"], name="one_document_per_owner_content"),
+            models.CheckConstraint(condition=Q(visibility__in=["shared", "private"]), name="document_visibility"),
+            models.CheckConstraint(condition=Q(kind__in=["eml", "image", "pdf", "ics", "text", "other"]),
+                                   name="document_valid_kind"),
+        ]
+        indexes = [models.Index(fields=["owner", "message_key"], name="document_owner_message")]
+        ordering = ["created_at", "id"]
+
+
+class DocumentLink(models.Model):
+    document = models.ForeignKey(Document, on_delete=models.CASCADE, related_name="links")
+    event = models.ForeignKey(Event, null=True, blank=True, on_delete=models.CASCADE, related_name="document_links")
+    task = models.ForeignKey(Task, null=True, blank=True, on_delete=models.CASCADE, related_name="document_links")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(event__isnull=False, task__isnull=True) |
+                                   Q(event__isnull=True, task__isnull=False), name="documentlink_one_target"),
+            models.UniqueConstraint(fields=["document", "event"], name="one_document_event_link"),
+            models.UniqueConstraint(fields=["document", "task"], name="one_document_task_link"),
+        ]

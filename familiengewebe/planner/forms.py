@@ -1,5 +1,5 @@
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from django import forms
 from .models import Event, Task, ShoppingItem
 from .appearance import normalize_color, MAX_WARNING_MINUTES, valid_color
@@ -64,14 +64,16 @@ class EventForm(EntryForm):
     zone = forms.CharField(required=False, max_length=80, initial="Europe/Berlin", label="Zeitzone (bei Uhrzeitterminen)")
     frequency = forms.ChoiceField(required=False, choices=Event._meta.get_field("frequency").choices, label="Wiederholung")
     repeat_count = forms.IntegerField(required=False, min_value=1, max_value=MAX_COUNT, initial=1, label="Anzahl Termine")
+    open_end = forms.BooleanField(required=False, label="Ende offen",
+                                  help_text="Für Uhrzeittermine ohne bekannte Endzeit; Ende-Uhrzeit leer lassen.")
     repeat_until = forms.DateField(required=False, label="Oder Serie bis einschließlich",
                                    help_text=f"Statt einer Anzahl; höchstens {MAX_COUNT} Termine.",
                                    widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
 
     class Meta:
         model = Event
-        fields = ["title", "visibility", "start", "start_time", "end", "end_time", "zone", "frequency", "repeat_count",
-                  "color", "important", "warning_minutes"]
+        fields = ["title", "visibility", "start", "start_time", "end", "end_time", "open_end", "zone", "frequency",
+                  "repeat_count", "color", "important", "warning_minutes"]
         labels = {"title": "Termin", "visibility": "Sichtbarkeit", "start": "Beginn",
                   "end": "Enddatum (bei Ganztag exklusiv)"}
         widgets = {k: forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d") for k in ("start", "end")}
@@ -89,7 +91,8 @@ class EventForm(EntryForm):
             if self.instance.start_at is not None:
                 zone = event_zone(self.instance.zone)
                 self.initial["start_time"] = self.instance.start_at.astimezone(zone).time()
-                self.initial["end_time"] = self.instance.end_at.astimezone(zone).time()
+                if not self.instance.open_end:
+                    self.initial["end_time"] = self.instance.end_at.astimezone(zone).time()
             else:
                 self.initial["zone"] = "Europe/Berlin"
 
@@ -121,6 +124,19 @@ class EventForm(EntryForm):
         self.instance.start_at = self.instance.end_at = None
         start, end = data.get("start"), data.get("end")
         first, last = data.get("start_time"), data.get("end_time")
+        if data.get("open_end"):
+            if first is None:
+                self.add_error("open_end", "„Ende offen“ braucht eine Beginn-Uhrzeit.")
+                return data
+            if last is not None:
+                self.add_error("end_time", "Bei „Ende offen“ keine Ende-Uhrzeit angeben.")
+                return data
+            data["end"] = end = start
+            # Minimal technical interval; every projection hides it as "no end".
+            last = (datetime.combine(start, first) + timedelta(minutes=1)).time() if start else None
+            if last is not None and last < first:
+                self.add_error("open_end", "„Ende offen“ ab 23:59 Uhr nicht möglich.")
+                return data
         if self.inclusive_dates and start is not None and not self.has_error("end"):
             end = end or start
             if first is None and last is None:

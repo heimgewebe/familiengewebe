@@ -45,3 +45,33 @@ Eine Serie hat höchstens 100 Vorkommen. Statt einer Anzahl kann im Formular
 „Oder Serie bis einschließlich“ ein Enddatum angegeben werden; daraus wird die
 Anzahl berechnet. Längere oder unbegrenzte Serien sind nicht möglich, weil
 CalDAV- und Google-Projektion jede Serie vollständig ausrollen.
+
+## Einladungen und Unterlagen (Schema 0019)
+
+- **+ Einladung** nimmt Originalmail (.eml), Foto/Screenshot der Karte, PDF,
+  Kalenderdatei oder Text an (bis 5 Dateien, je 10 MB). Alles wird zuerst
+  privat gespeichert, dann folgt eine editierbare Terminvorschau. Datum und
+  Uhrzeit werden nur vorgeschlagen, wenn der Text genau eines nennt; ein Datum
+  nach „bis“ gilt als Rückmeldefrist. Bilder werden nicht automatisch gelesen.
+- Ein Termin hat optional Ort, Programm, Beschreibung, Teilnehmer (nur Notiz,
+  kein Versand), Rückmeldestatus und -frist. Diese Angaben erscheinen nicht in CalDAV,
+  Google-Spiegel, Widgets oder Push.
+- „Ende offen“ (Uhrzeittermine): intern eine technische Minute, nach außen
+  keine Endzeit. ICS/CalDAV ohne DTEND, Snapshot/Widgets mit Ende = Beginn,
+  Oberfläche „ab HH:MM“. Keine erfundene Endzeit in Kollisionen oder Tagesplan.
+- Duplikatschutz: dieselbe Mail (gleiche Bytes oder gleiche Message-ID je
+  Konto) führt zum vorhandenen Termin und ergänzt nur fehlende Anhänge. Ein
+  gleiches Bild allein gilt nicht als dieselbe Einladung. Folgemails
+  (In-Reply-To/References) werden dem Termin zugeordnet; den Rückmeldestatus
+  setzt man selbst, weil auch Erinnerungen des Gastgebers so aussehen.
+- Unterlagen sind privat. Der Eigentümer kann einzelne Dateien eines
+  gemeinsamen Termins mit dem Haushalt teilen und wieder zurückziehen,
+  typischerweise nur die Karte, nicht die Mail. Beim Übernehmen sind Bilder
+  vorausgewählt; Originalmails lassen sich dort gar nicht freigeben. Haushaltsmitglieder sehen
+  gemeinsame Termine lesend mit den geteilten Dateien.
+- Mails werden nur als Text angezeigt, ohne HTML, Skripte oder externes
+  Nachladen. Dateien werden mit `sandbox`-CSP und `nosniff` ausgeliefert,
+  nur PNG/JPEG/GIF/WebP inline. Der Gmail-Link (Suche nach Message-ID) ist
+  nur für den Eigentümer sichtbar.
+- Dateien liegen in der Datenbank. Die bestehende verschlüsselte
+  Datenbanksicherung umfasst damit Dateien, Verknüpfungen und Rechte.

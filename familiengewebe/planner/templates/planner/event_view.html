@@ -1,0 +1,8 @@
+{% extends "planner/base.html" %}{% block content %}
+<p><a href="{% url 'dashboard' household.id %}?{{ nav_query }}">Zur Übersicht</a></p>
+<h1>{{ event.title }}</h1>
+{% if occurrences %}<section class="panel"><h2>Termine der Serie</h2><ul>{% for when, title in occurrences %}<li>{{ when }} – {{ title }}</li>{% endfor %}</ul></section>{% else %}
+<p>{{ schedule }}</p>{% endif %}
+{% include "planner/event_info_view.html" %}
+{% include "planner/event_documents.html" with viewer_id=None %}
+{% endblock %}

@@ -11,6 +11,7 @@
   {% include "planner/calendar.html" %}
   {% if not section or create == "event" or forms.event.errors %}<details class="panel entry-panel" id="new-event" {% if forms.event.errors or create == "event" %}open{% endif %}>
     <summary>Termin hinzufügen</summary>
+    <p><a href="{% url 'invitation_import' household.id %}">Aus Einladung übernehmen (Mail, Karte, PDF)</a></p>
     {% include "planner/create_entry.html" with form=forms.event kind="event" %}
   </details>{% endif %}
 {% endif %}

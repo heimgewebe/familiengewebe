@@ -117,7 +117,12 @@ def series_bounds(start, end, frequency, count, overrides):
 def override_event(event, value):
     """A concrete occurrence; identity, ownership and visibility are inherited."""
     try:
-        if not isinstance(value, dict) or set(value) != {"title", "start", "end", "start_at", "end_at", "zone"}:
+        keys = {"title", "start", "end", "start_at", "end_at", "zone"}
+        # "open_end" is optional so overrides stored before schema 0019 stay valid.
+        if not isinstance(value, dict) or set(value) not in (keys, keys | {"open_end"}):
+            raise ValueError
+        open_end = value.get("open_end", False)
+        if not isinstance(open_end, bool) or (open_end and value["start_at"] is None):
             raise ValueError
         if not isinstance(value["title"], str) or not value["title"].strip() or len(value["title"]) > 200 or any(ord(c) < 32 for c in value["title"]):
             raise ValueError
@@ -137,7 +142,7 @@ def override_event(event, value):
         start_at=begin, end_at=finish, zone=value["zone"], frequency="none",
         repeat_count=1, cancelled_dates=[], occurrence_overrides={},
         color=resolved_color(event), important=getattr(event, "important", False),
-        warning_minutes=getattr(event, "warning_minutes", None))
+        warning_minutes=getattr(event, "warning_minutes", None), open_end=open_end)
 
 
 def occurrence_value(event, day):
@@ -161,7 +166,8 @@ def occurrence_value(event, day):
         start_at=begin, end_at=finish, zone=event.zone, frequency="none",
         repeat_count=1, cancelled_dates=[], occurrence_overrides={},
         color=resolved_color(event), important=getattr(event, "important", False),
-        warning_minutes=getattr(event, "warning_minutes", None))
+        warning_minutes=getattr(event, "warning_minutes", None),
+        open_end=bool(getattr(event, "open_end", False)))
 
 
 @dataclass(frozen=True)
@@ -183,6 +189,7 @@ class Occurrence:
     color: str = ""
     important: bool = False
     warning_minutes: int | None = None
+    open_end: bool = False
 
     @property
     def appearance(self):
@@ -247,4 +254,4 @@ def expand(event, window_start=None, window_end=None):
                          day.isoformat(), display_start, display_end, begin, finish,
                          event.zone if timed else "", not timed, event.frequency,
                          color, getattr(event, "important", False),
-                         getattr(event, "warning_minutes", None))
+                         getattr(event, "warning_minutes", None), bool(getattr(event, "open_end", False)))

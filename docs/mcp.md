@@ -55,3 +55,37 @@ belegt diese persönliche Anbindung noch nicht.
 
 Widerruf erfolgt in Familiengewebe; Tunnel- und Plugin-Verbindung sind
 separat einzurichten.
+
+## Einladungen aus Gmail übernehmen
+
+Mit `personal_full` (Fähigkeit `invitations`, Entscheidung des Eigentümers
+vom 21.12.2026) registriert der Adapter zusätzlich `einladung_suchen` und
+`einladung_uebernehmen`, sofern auf dem Rechner ein Gmail-Lesezugang
+eingerichtet ist. Ein Auftrag wie „Übernimm die Einladung zur goldenen
+Hochzeit“ läuft so: Suche (nur Betreff, Absender, Datum) → `preview`
+(Originalmail mit allen Anhängen wird privat gespeichert; Text, Anhänge,
+Vorschläge und lokal per OCR gelesener Kartentext) → nach Bestätigung
+`create`. Bereits übernommene Mails und Antworten darauf melden
+`known`/`followup` und legen keinen zweiten Termin an. Mit
+`share_card=true` wird nur die Karte (Bilder) für die Familie freigegeben,
+die Originalmail bleibt privat. Keine Antwortmail, keine Benachrichtigung.
+
+Gmail-Lesezugang einmalig einrichten (kostenlos):
+
+1. In der Google Cloud Console ein **neues** Projekt anlegen und bei der
+   Einrichtung der Zielgruppe (Audience) **„Persönlich“/Personal** wählen.
+   Nur dieser Modus vermeidet Prüfung, Warnseite und den 7-Tage-Ablauf
+   von Test-Apps; er lässt sich später nicht nachträglich setzen.
+2. Gmail API aktivieren, OAuth-Client vom Typ **Desktop-App** erstellen
+   und die Client-JSON herunterladen.
+3. Auf dem Rechner mit dem Familienweber:
+   `family-mcp gmail-setup ~/Downloads/client_secret_….json`
+   und im Browser „Gmail-Nachrichten lesen“ zulassen. Gespeichert wird
+   `~/.config/familiengewebe/gmail.json` (0600) mit genau dem Scope
+   `gmail.readonly`; ein breiterer oder fehlender Scope wird abgelehnt.
+4. Optional lokale Kartenerkennung: `~/.config/familiengewebe/ocr.json`
+   mit `{"command": ["python3", "<heim-pc>/scripts/document_text_engine.py", "extract"]}`.
+   Bilder werden nur für den Lauf in ein privates Verzeichnis geschrieben.
+
+Widerruf: in den Google-Kontoeinstellungen unter Drittanbieter-Zugriff
+oder durch Löschen von `gmail.json`.

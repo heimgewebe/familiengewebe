@@ -27,6 +27,7 @@ def serialize_calendar(occurrences, *, stamp=None):
             event.add("dtend", occurrence.end)
         else:
             event.add("dtstart", occurrence.start_at.astimezone(timezone.utc))
-            event.add("dtend", occurrence.end_at.astimezone(timezone.utc))
+            if not getattr(occurrence, "open_end", False):
+                event.add("dtend", occurrence.end_at.astimezone(timezone.utc))
         calendar.add_component(event)
     return calendar.to_ical()

@@ -12,6 +12,7 @@
 <section class="panel settings-panel"><h2>Kalender &amp; Geräte</h2>
 <p><a href="{% url 'calendar_devices' household.id %}">Kalender- und Widget-Geräte verwalten</a></p>
 <p><a href="{% url 'calendar_import' household.id %}">ICS-Datei importieren</a></p>
+<p><a href="{% url 'invitation_import' household.id %}">Einladung übernehmen (Mail, Bild, PDF)</a> · <a href="{% url 'documents' household.id %}">Eigene Unterlagen</a></p>
 <details><summary>Kalender exportieren</summary><p>ICS-Datei für Kalenderprogramme. Serien werden im gewählten Zeitraum als Einzeltermine exportiert; keine laufende Synchronisation.</p>
 <p><a href="{% url 'calendar_export' household.id %}?from={{ start|date:'Y-m-d' }}&amp;days=31">Gemeinsame Termine (31 Tage)</a> · <a href="{% url 'calendar_export' household.id %}?from={{ start|date:'Y-m-d' }}&amp;days=366">Gemeinsame Termine (366 Tage)</a></p>
 <details><summary>Export einschließlich eigener privater Termine</summary><p>Die heruntergeladene Datei enthält persönliche Daten. Nur bewusst weitergeben.</p><a href="{% url 'calendar_export' household.id %}?from={{ start|date:'Y-m-d' }}&amp;days=31&amp;scope=visible">Sichtbare Termine (31 Tage)</a></details></details>

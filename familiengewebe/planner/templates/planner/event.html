@@ -1,8 +1,12 @@
 {% extends "planner/base.html" %}{% block content %}
 <p><a href="{% url 'dashboard' household.id %}?{{ nav_query }}">Zur Übersicht</a></p>
 <h1>Termin bearbeiten</h1>
+{% if import_status == "created" %}<p role="status">Termin aus der Einladung angelegt. Originale sind privat gesichert.</p>{% elif import_status == "known" %}<p role="status">Diese Einladung ist schon übernommen. Fehlende Anhänge wurden ergänzt, kein zweiter Termin angelegt.</p>{% elif import_status == "followup" %}<p role="status">Folgemail zu dieser Einladung zugeordnet. War es deine Antwort, setze die Rückmeldung unten.</p>{% endif %}
+{% include "planner/event_info_view.html" %}
 {% if invalid_event %}<p role="alert">Dieser Termin ist ungültig. Bitte korrigieren oder entfernen.</p>{% endif %}
 {% if form %}<section class="panel"><form method="post">{% csrf_token %}<input type="hidden" name="revision" value="{{ event.revision }}"><input type="hidden" name="action" value="edit">{% include "planner/event_fields.html" %}<button>Speichern</button></form></section>{% endif %}
+{% if info_form %}<section class="panel"><details {% if not info %}open{% endif %}><summary>Ort, Programm und Rückmeldung</summary><form method="post" action="{% url 'event_info' household.id event.id %}">{% csrf_token %}{% for field in info_form %}{% include "planner/field.html" %}{% endfor %}<button>Details speichern</button></form><p class="muted">Diese Angaben erscheinen nicht in Kalender-Abos, Google-Spiegel, Widgets oder Push.</p></details></section>{% endif %}
+{% include "planner/event_documents.html" with viewer_id=event.owner_id %}
 {% if not invalid_event and event.frequency == "none" %}
 <section class="panel">
   <h2>Vorbereitung</h2>
