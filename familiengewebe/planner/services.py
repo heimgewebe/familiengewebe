@@ -241,7 +241,7 @@ def occurrence_form(row, day, data=None, *, inclusive_dates=False):
     instance = Event(pk=row.pk, owner_id=row.owner_id, title=concrete.title,
         visibility=row.visibility, start=concrete.start, end=concrete.end,
         start_at=concrete.start_at, end_at=concrete.end_at, zone=concrete.zone,
-        frequency="none", repeat_count=1)
+        open_end=concrete.open_end, frequency="none", repeat_count=1)
     # This is an edit form, not a new domain identity or creation operation.
     instance._state.adding = False
     form = EventForm(data, instance=instance, inclusive_dates=inclusive_dates,
@@ -258,6 +258,8 @@ def occurrence_form_changes(row, day, form):
              "end": concrete.end.isoformat(), "zone": concrete.zone,
              "start_at": concrete.start_at.isoformat() if concrete.start_at else None,
              "end_at": concrete.end_at.isoformat() if concrete.end_at else None}
+    if concrete.open_end:
+        value["open_end"] = True
     return {"occurrence_overrides": {**row.occurrence_overrides, day: value}}
 
 

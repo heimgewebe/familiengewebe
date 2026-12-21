@@ -511,6 +511,23 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
     return response
 
 
+def schedule_text(item):
+    """Full, honest duration of an event or occurrence: multi-day ends shown, open ends never invented."""
+    from django.utils.formats import date_format
+    if item.start_at is None:
+        last = item.end - timedelta(days=1)
+        text = date_format(item.start, "D, j. F Y")
+        if last > item.start:
+            text += " – " + date_format(last, "D, j. F Y")
+        return text + " (ganztägig)"
+    begin = item.start_at.astimezone(HOUSEHOLD_ZONE)
+    text = date_format(begin, "D, j. F Y, H:i")
+    if getattr(item, "open_end", False):
+        return date_format(begin, "D, j. F Y") + ", ab " + date_format(begin, "H:i") + " (Ende offen)"
+    finish = item.end_at.astimezone(HOUSEHOLD_ZONE)
+    return text + " – " + date_format(finish, "H:i" if finish.date() == begin.date() else "D, j. F Y, H:i")
+
+
 @login_required
 def event_detail(request, household_id, item_id):
     member = membership(request.user, household_id)
@@ -528,8 +545,9 @@ def event_detail(request, household_id, item_id):
         # Household members read a shared event with its shared documents; nothing else.
         if request.method != "GET" or not can_view_event(member, row) or _expanded(row)[1]:
             raise Http404
+        occurrences = [(schedule_text(o), o.title) for o in _expanded(row)[0]] if row.frequency != "none" else []
         return render(request, "planner/event_view.html", {"household": member.household, "event": row,
-                      "nav_query": nav, "occurrences": _expanded(row)[0] if row.frequency != "none" else [],
+                      "nav_query": nav, "occurrences": occurrences, "schedule": schedule_text(row),
                       **event_context(member, row)})
     if request.method == "GET":
         return _event_detail_page(request, member, row, nav)

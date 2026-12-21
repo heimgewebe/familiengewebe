@@ -315,3 +315,51 @@ class InvitationTests(TestCase):
         self.assertContains(page, "karte.png")
         self.assertContains(page, "Testsaal")
         self.assertNotContains(page, "einladung.eml")
+
+    def test_known_mail_does_not_prefill_a_new_preview(self):
+        ics = (b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nBEGIN:VEVENT\r\nUID:k@example.invalid\r\n"
+               b"DTSTAMP:20270101T000000Z\r\nSUMMARY:Alte Feier\r\nLOCATION:Alter Ort\r\n"
+               b"DTSTART;TZID=Europe/Berlin:20270301T090000\r\nDTEND;TZID=Europe/Berlin:20270301T100000\r\n"
+               b"END:VEVENT\r\nEND:VCALENDAR\r\n")
+        mail = EmailMessage()
+        mail["From"], mail["To"], mail["Subject"] = "a@example.invalid", "b@example.invalid", "Alte Feier"
+        mail["Message-ID"] = "<old@example.invalid>"
+        mail.set_content("Termin anbei")
+        mail.add_attachment(ics, maintype="text", subtype="calendar", filename="alt.ics")
+        old = mail.as_bytes()
+        self.confirm(self.upload(("alt.eml", old)), title="Alte Feier")
+        page = self.upload(("alt.eml", old), ("neu.eml", invitation("<new@example.invalid>", card=None)))
+        self.assertNotContains(page, "Alter Ort")
+        self.assertNotContains(page, 'value="09:00"')
+        self.assertContains(page, 'name="start_time" value="14:30"')
+
+    def test_shared_view_shows_full_duration_and_open_end(self):
+        self.client.post(reverse("add", args=[self.h.pk, "event"]), {
+            "title": "Wochenende", "visibility": "shared", "start": "2027-07-02", "end": "2027-07-04",
+            "date_semantics": "inclusive", "frequency": "none", "repeat_count": 1, "operation_id": str(uuid4())})
+        self.confirm(self.upload(("einladung.eml", invitation())))
+        weekend, party = Event.objects.get(title="Wochenende"), Event.objects.get(title="Testfeier")
+        self.client.force_login(self.b)
+        view = self.client.get(reverse("event_detail", args=[self.h.pk, weekend.pk]))
+        self.assertContains(view, "4. Juli 2027")
+        view = self.client.get(reverse("event_detail", args=[self.h.pk, party.pk]))
+        self.assertContains(view, "ab 14:30 (Ende offen)")
+
+    def test_open_end_survives_occurrence_edit(self):
+        from .services import occurrence_form, occurrence_form_changes
+        from .calendar_core import expand
+        self.client.post(reverse("add", args=[self.h.pk, "event"]), {
+            "title": "Stammtisch", "visibility": "shared", "start": "2027-01-04", "end": "2027-01-04",
+            "start_time": "19:00", "open_end": "on", "zone": "Europe/Berlin", "date_semantics": "inclusive",
+            "frequency": "weekly", "repeat_count": 3, "operation_id": str(uuid4())})
+        series = Event.objects.get(title="Stammtisch")
+        self.assertTrue(series.open_end)
+        form = occurrence_form(series, "2027-01-11", {"title": "Stammtisch spezial", "visibility": "shared",
+                               "start": "2027-01-11", "end": "2027-01-11", "start_time": "20:00", "end_time": "",
+                               "open_end": "on", "zone": "Europe/Berlin", "frequency": "none", "repeat_count": 1,
+                               "date_semantics": "inclusive"}, inclusive_dates=True)
+        self.assertTrue(form.is_valid(), form.errors)
+        series.occurrence_overrides = occurrence_form_changes(series, "2027-01-11", form)["occurrence_overrides"]
+        moved = [o for o in expand(series) if o.occurrence_date == "2027-01-11"][0]
+        self.assertTrue(moved.open_end)
+        self.assertEqual(occurrence_form(series, "2027-01-18").initial.get("end_time"), None)

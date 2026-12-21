@@ -211,8 +211,8 @@ def parse_event(raw, href, config, first, last):
             raise Invalid("invalid_source_calendar")
         event = calendar.subcomponents[0]
         if (event.name != "VEVENT" or event.errors or event.subcomponents
-                or set(event.keys()) != FIELDS
-                or any(isinstance(event[key], list) for key in FIELDS)
+                or set(event.keys()) not in (FIELDS, FIELDS - {"DTEND"})
+                or any(isinstance(event[key], list) for key in event.keys())
                 or str(event["CLASS"]).upper() != "CONFIDENTIAL"):
             raise Invalid("not_canonical_shared_event")
         uid = str(event["UID"])

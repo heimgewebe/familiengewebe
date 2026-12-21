@@ -108,6 +108,15 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(all_day["visibility"], "private")
         self.assertFalse(all_day["reminders"]["useDefault"])
 
+    def test_open_end_without_dtend_is_a_point_in_time(self):
+        start = datetime(2026, 12, 13, 13, 30, tzinfo=timezone.utc)
+        open_end = occurrence(start=DAY, end=DAY, start_at=start, end_at=start)
+        open_end.open_end = True
+        raw = snapshot(open_end)
+        self.assertNotIn(b"DTEND", raw)
+        (value,) = g.parse_snapshot(raw, config(), DAY).values()
+        self.assertEqual(value["start"], value["end"])
+
     def test_private_or_partial_source_aborts_entire_snapshot(self):
         for raw in (snapshot(occurrence(), occurrence(UID + ":2026-12-14", visibility="private")),
                     snapshot(occurrence()).replace(b"200 OK", b"404 Not Found"),

@@ -65,7 +65,11 @@ def _prefill(texts, ics_items):
 
 
 def _store_uploads(member, uploads):
-    """Store every upload first, so the original exists before any event does."""
+    """Store every upload first, so the original exists before any event does.
+
+    Texts and calendar previews carry the pk of their source upload (the mail
+    original for mail parts), so known mails can be left out of a preview.
+    """
     stored, texts, ics_items, mails = [], [], [], []
     for name, data in uploads:
         kind, _ = docs.sniff(data, name)
@@ -73,17 +77,17 @@ def _store_uploads(member, uploads):
             original, parts, mail = docs.store_mail(member, data, name)
             mails.append((original, parts, mail))
             stored += [original, *parts]
-            texts.append(mail["subject"] + "\n" + mail["text"])
+            texts.append((original.pk, mail["subject"] + "\n" + mail["text"]))
             for part in parts:
                 if part.kind == "ics":
-                    ics_items += _calendar_items(bytes(part.data))
+                    ics_items += [(original.pk, item) for item in _calendar_items(bytes(part.data))]
             continue
         document, _ = docs.store(member, data, name)
         stored.append(document)
         if kind == "text":
-            texts.append(data[:docs.MAX_TEXT].decode("utf-8", "replace"))
+            texts.append((document.pk, data[:docs.MAX_TEXT].decode("utf-8", "replace")))
         elif kind == "ics":
-            ics_items += _calendar_items(data)
+            ics_items += [(document.pk, item) for item in _calendar_items(data)]
     return stored, texts, ics_items, mails
 
 
@@ -109,12 +113,16 @@ def _existing_import(request, member, mails, stored):
         event, status, _ = next(iter(targets.values()))
         docs.attach_mail(member, event, stored[0], stored[1:])
         return event, status, []
-    assigned = set()
+    unassigned, in_mail = [], set()
     for event, _, documents in targets.values():
+        in_mail |= {d.pk for d in documents}
         if event is not None:
             docs.attach_mail(member, event, documents[0], documents[1:])
-            assigned |= {d.pk for d in documents}
-    return None, "", [d for d in stored if d.pk not in assigned]
+        else:
+            unassigned += documents
+    # A part reused by a known and a new mail stays with the new mail as well.
+    unassigned += [d for d in stored if d.pk not in in_mail]
+    return None, "", list({d.pk: d for d in unassigned}.values())
 
 
 def _initial_title(mails, initial):
@@ -142,6 +150,10 @@ def invitation_import(request, household_id):
             stored, texts, ics_items, mails = _store_uploads(member, uploads)
             event, status, stored = _existing_import(request, member, mails, stored)
             mails = [m for m in mails if m[0] in stored]
+            # Known mails must not leak their title, dates or place into a new preview.
+            keep = {d.pk for d in stored}
+            texts = [text for source, text in texts if source in keep]
+            ics_items = [item for source, item in ics_items if source in keep]
     except ValueError as error:
         context["error"] = str(error)
         return render(request, "planner/invitation_import.html", context, status=400)
