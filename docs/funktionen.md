@@ -20,7 +20,8 @@ bleibt ohne Google vollständig nutzbar.
 
 Das Briefing führt zum angezeigten Tag mit den aktuell offenen Listen. Vor der
 nächsten Zusammenfassung relevante Warnfenster und offene Zusagen erscheinen
-als Anzahlen. Die Seite kennzeichnet laufende und nächste Termine und klappt
+als Anzahlen. Das Briefing zählt weiterhin ausstehende Rückmeldungen zu bevorstehenden
+Terminen und weist bereits überfällige getrennt aus. Die Seite kennzeichnet laufende und nächste Termine und klappt
 Vergangenes ein. Das ist keine zusätzliche Push-Zustellung.
 
 Eine gemeinsame Aufgabe kann für das aktuelle Vorkommen übernommen und vom
@@ -30,7 +31,7 @@ Freitag, erster Sonntag und sieben Tage ab tatsächlichem Abschluss zur Wahl.
 Einzeltermine erlauben Vorbereitungen mit 0 bis 365 Tagen Vorlauf. Die Frist
 folgt dem Startdatum, solange die Aufgabe offen und nicht separat bearbeitet
 ist. Sichtbarkeitswechsel lösen die Bindung ohne private Inhalte zu veröffentlichen.
-Beim Entfernen bleibt die offene Vorbereitung privat. Vor dem Rückfall auf
+Beim Entfernen bleibt die offene Vorbereitung privat und ohne automatische Frist erhalten. Separat bearbeitete Aufgaben behalten ihre eigenen Fristen. Vor dem Rückfall auf
 ältere Software neue Regeln, Zusagen und Bindungen prüfen. Keine Rückmigration
 unter Datenverlust.
 
@@ -64,6 +65,12 @@ CalDAV- und Google-Projektion jede Serie vollständig ausrollen.
   gleiches Bild allein gilt nicht als dieselbe Einladung. Folgemails
   (In-Reply-To/References) werden dem Termin zugeordnet; den Rückmeldestatus
   setzt man selbst, weil auch Erinnerungen des Gastgebers so aussehen.
+  Bei einer verknüpften Folgemail zeigt die private Mailansicht erkennbare
+  Unterschiede bei Datum, Beginn und Rückmeldefrist sowie mögliche Absagen.
+  Die persönliche Vorschau liefert denselben Vergleich. Zitate können alte
+  Angaben enthalten. Es erfolgt keine automatische Terminänderung.
+  Beim Speichern der Details verhindert die Terminrevision, dass ein
+  veraltetes Formular eine neuere Bearbeitung überschreibt.
 - Unterlagen sind privat. Der Eigentümer kann einzelne Dateien eines
   gemeinsamen Termins mit dem Haushalt teilen und wieder zurückziehen,
   typischerweise nur die Karte, nicht die Mail. Beim Übernehmen sind Bilder

@@ -13,7 +13,7 @@ from django.views.decorators.http import require_http_methods, require_POST
 from . import documents as docs
 from .forms import EventForm
 from .models import Document, Event, EventInfo, Membership
-from .services import OperationConflict, create_entry, membership
+from .services import OperationConflict, create_entry, membership, update_event
 
 
 class EventInfoForm(forms.ModelForm):
@@ -241,14 +241,21 @@ def event_context(member, event):
 
 @login_required
 @require_POST
+@transaction.atomic
 def event_info(request, household_id, item_id):
     member = membership(request.user, household_id)
     event = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
+    if request.POST.get("revision") != str(event.revision):
+        return HttpResponse("Die Angaben haben sich geändert. Bitte den Termin neu öffnen.", status=409)
     info = EventInfo.objects.filter(event=event).first() or EventInfo(event=event)
     form = EventInfoForm(request.POST, instance=info)
     if not form.is_valid():
         return HttpResponseBadRequest("Ungültige Angaben")
-    form.save()
+    if form.has_changed():
+        # Use the same revision and lock as the appointment form. No second clock.
+        if not update_event(member, event.pk, event.revision, {}):
+            return HttpResponse("Die Angaben haben sich geändert. Bitte den Termin neu öffnen.", status=409)
+        form.save()
     return redirect(_event_url(household_id, item_id))
 
 
@@ -316,6 +323,10 @@ def document_detail(request, household_id, document_id):
     if document.kind == "eml":
         mail = docs.parse_mail(bytes(document.data))
         context["mail"] = mail
+        if context["own"] and mail["references"] and len(context["events"]) == 1:
+            event = context["events"][0]
+            if event.owner_id == member.pk and not event.removed:
+                context["comparison"] = docs.mail_comparison(event, mail)
         context["parts"] = docs.visible_documents(member).filter(source=document)
         if context["own"] and mail["message_id"]:
             context["gmail"] = ("https://mail.google.com/mail/u/0/#search/rfc822msgid:" +

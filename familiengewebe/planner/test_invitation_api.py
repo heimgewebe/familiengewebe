@@ -104,6 +104,18 @@ class InvitationAssistantTests(TestCase):
         self.assertEqual(EventInfo.objects.get().reply, "open")
         self.assertEqual(DocumentLink.objects.filter(document__kind="eml").count(), 2)
 
+    def test_followup_comparison_survives_repeat_without_overwriting(self):
+        self.create()
+        raw = reply().replace(b"Wir kommen gern.", b"Neuer Beginn 16 Uhr. Datum 12.06.2027 oder 15.06.2027.")
+        for status in ("followup", "known"):
+            result = self.post({"action": "preview"}, raw).json()
+            self.assertEqual(result["status"], status)
+            comparison = result["comparison"]
+            self.assertTrue(comparison["warnings"])
+            self.assertEqual(comparison["changes"], [{"field": "start_time", "label": "Beginn",
+                                                       "current": "14:30", "mentioned": "16:00"}])
+            self.assertEqual(comparison["event_revision"], 1)
+
     def test_conflicting_references_never_pick_a_first_event(self):
         self.create()
         self.create(invitation("<second@example.invalid>"))

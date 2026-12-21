@@ -90,6 +90,8 @@ def _preview(member, data):
               "attachments": _attachments(parts)}
     if event is not None:
         result.update(_event_summary(event))
+        if mail["references"]:
+            result["comparison"] = docs.mail_comparison(event, mail)
         return result
     ics = [item for p in parts if p.kind == "ics" for item in _calendar_items(bytes(p.data))]
     initial, hints = _prefill([mail["subject"] + "\n" + mail["text"]], ics)
