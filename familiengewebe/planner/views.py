@@ -526,7 +526,8 @@ def event_detail(request, household_id, item_id):
         if request.method != "GET" or not can_view_event(member, row) or _expanded(row)[1]:
             raise Http404
         return render(request, "planner/event_view.html", {"household": member.household, "event": row,
-                      "nav_query": nav, **event_context(member, row)})
+                      "nav_query": nav, "occurrences": _expanded(row)[0] if row.frequency != "none" else [],
+                      **event_context(member, row)})
     if request.method == "GET":
         return _event_detail_page(request, member, row, nav)
     if request.method != "POST":

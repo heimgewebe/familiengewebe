@@ -4,6 +4,7 @@ from urllib.parse import quote
 from django import forms
 from django.contrib.auth.decorators import login_required
 from django.db import transaction
+from django.db.models import Count
 from django.http import Http404, HttpResponse, HttpResponseBadRequest
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
@@ -92,16 +93,28 @@ def _calendar_items(data):
 
 
 def _existing_import(request, member, mails, stored):
-    """Re-import or follow-up: attach every file of this upload to the known event."""
-    for original, _, mail in mails:
-        event = docs.event_for_mail(member, original)
-        status = "known"
+    """Known mails: attach to their event. Returns (event, status, still unassigned documents).
+
+    The whole batch joins a known event only when every mail in it belongs to that
+    same event; unrelated new mails keep their own preview instead.
+    """
+    targets = {}
+    for original, parts, mail in mails:
+        event, status = docs.event_for_mail(member, original), "known"
         if event is None:
             event, status = docs.thread_event(member, mail), "followup"
+        targets[original.pk] = (event, status, [original, *parts])
+    found = {t[0].pk for t in targets.values() if t[0] is not None}
+    if mails and len(found) == 1 and all(t[0] is not None for t in targets.values()):
+        event, status, _ = next(iter(targets.values()))
+        docs.attach_mail(member, event, stored[0], stored[1:])
+        return event, status, []
+    assigned = set()
+    for event, _, documents in targets.values():
         if event is not None:
-            docs.attach_mail(member, event, stored[0], stored[1:])
-            return event, status
-    return None, ""
+            docs.attach_mail(member, event, documents[0], documents[1:])
+            assigned |= {d.pk for d in documents}
+    return None, "", [d for d in stored if d.pk not in assigned]
 
 
 def _initial_title(mails, initial):
@@ -127,7 +140,8 @@ def invitation_import(request, household_id):
         uploads = _read_uploads(request)
         with transaction.atomic():
             stored, texts, ics_items, mails = _store_uploads(member, uploads)
-            event, status = _existing_import(request, member, mails, stored)
+            event, status, stored = _existing_import(request, member, mails, stored)
+            mails = [m for m in mails if m[0] in stored]
     except ValueError as error:
         context["error"] = str(error)
         return render(request, "planner/invitation_import.html", context, status=400)
@@ -248,7 +262,9 @@ def document_action(request, household_id, document_id):
 @login_required
 def document_list(request, household_id):
     member = membership(request.user, household_id)
-    rows = Document.objects.filter(owner=member, source__isnull=True).prefetch_related("links__event", "parts")
+    rows = (Document.objects.filter(owner=member, source__isnull=True).defer("data")
+            .annotate(part_count=Count("parts", distinct=True))
+            .prefetch_related("links__event").order_by("-created_at")[:200])
     return render(request, "planner/documents.html", {"household": member.household, "rows": rows})
 
 

@@ -272,3 +272,25 @@ class InvitationTests(TestCase):
         mail.add_alternative(ics, subtype="calendar")
         page = self.upload(("feier.eml", mail.as_bytes()))
         self.assertContains(page, 'name="start_time" value="14:30"')
+
+    def test_batch_with_known_and_new_mail_keeps_new_one_separate(self):
+        self.confirm(self.upload(("a.eml", invitation(card=None))))
+        known = Event.objects.get()
+        page = self.upload(("a.eml", invitation(card=None)), ("b.eml", invitation("<inv-9@example.invalid>", card=None)))
+        self.assertEqual(page.status_code, 200)
+        self.assertNotContains(page, ">a.eml<")
+        self.assertContains(page, ">b.eml<")
+        self.assertFalse(DocumentLink.objects.filter(event=known, document__filename="b.eml").exists())
+
+    def test_document_list_and_shared_series_view(self):
+        self.upload(("einladung.eml", invitation()))
+        page = self.client.get(reverse("documents", args=[self.h.pk]))
+        self.assertContains(page, "1 Anhänge")
+        self.client.post(reverse("add", args=[self.h.pk, "event"]), {
+            "title": "Training", "visibility": "shared", "start": "2027-01-04", "end": "2027-01-05",
+            "frequency": "weekly", "repeat_count": 3, "operation_id": str(uuid4())})
+        series = Event.objects.get(title="Training")
+        self.client.force_login(self.b)
+        view = self.client.get(reverse("event_detail", args=[self.h.pk, series.pk]))
+        self.assertContains(view, "Termine der Serie")
+        self.assertContains(view, "18. Januar 2027")
