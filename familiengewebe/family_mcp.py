@@ -1035,6 +1035,11 @@ def make_server(client, gmail=None, ocr=None):
 
 
 def main():
+    import sys
+    if sys.argv[1:2] == ["gmail-setup"]:
+        # One-time local consent; runs in the owner's terminal, not as an MCP tool.
+        from .gmail_source import main as gmail_main
+        return gmail_main(["setup", *sys.argv[2:]])
     path = os.environ.get("FAMILIENGEWEBE_MCP_CONFIG") or str(
         Path.home() / ".config/familiengewebe/mcp.json"
     )

@@ -79,7 +79,7 @@ Gmail-Lesezugang einmalig einrichten (kostenlos):
 2. Gmail API aktivieren, OAuth-Client vom Typ **Desktop-App** erstellen
    und die Client-JSON herunterladen.
 3. Auf dem Rechner mit dem Familienweber:
-   `python -m familiengewebe.gmail_source setup ~/Downloads/client_secret_….json`
+   `family-mcp gmail-setup ~/Downloads/client_secret_….json`
    und im Browser „Gmail-Nachrichten lesen“ zulassen. Gespeichert wird
    `~/.config/familiengewebe/gmail.json` (0600) mit genau dem Scope
    `gmail.readonly`; ein breiterer oder fehlender Scope wird abgelehnt.

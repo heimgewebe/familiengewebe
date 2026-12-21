@@ -7,7 +7,7 @@ subject, sender and date, and the retrieval of one exact message in raw
 RFC 5322 form. No sending, labels, drafts or deletion.
 
 One-time setup (on the PC, in a browser signed in to the mailbox owner):
-    python -m familiengewebe.gmail_source setup ~/Downloads/client_secret_....json
+    family-mcp gmail-setup ~/Downloads/client_secret_....json
 """
 from __future__ import annotations
 
