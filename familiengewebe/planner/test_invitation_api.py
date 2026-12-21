@@ -32,7 +32,7 @@ class InvitationAssistantTests(TestCase):
         message = invitation() if message is None else message
         return self.client.post(self.url, {"request": json.dumps(request),
                                            "message": SimpleUploadedFile("x.eml", message)},
-                                HTTP_AUTHORIZATION=auth or self.auth)
+                                secure=True, HTTP_AUTHORIZATION=auth or self.auth)
 
     def create(self, message=None, **changes):
         body = {"action": "create", "operation_id": str(uuid4()), "visibility": "shared",
