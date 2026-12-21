@@ -306,3 +306,28 @@ Die einseitige [Google-Projektion](google-calendar.md) ist kein Bestandteil
 von App-Start, Datenbanknetz, privatem HTTPS-Eingang oder Standarddeployment.
 Nur nach separater expliziter Einwilligung und unabhängiger Recovery der
 Konfiguration und Kalenderbindung aktivieren; keine neuen eingehenden Ports.
+
+### Weiteres Haushaltsmitglied
+
+Nur der Betreiber kann im privaten Terminal einen Beitritt erlauben. Die
+Haushalts-ID steht in der Adresse der gewünschten Haushaltsansicht hinter
+`/h/`. Im laufenden App-Container mit interaktivem Terminal ausführen.
+
+```sh
+python manage.py household_invite <Haushalts-ID>
+python manage.py household_invite <Haushalts-ID> --revoke
+```
+
+Der zweite Befehl widerruft den offenen Code. Jede Neuausgabe ersetzt
+den bisherigen Code dieses Haushalts. Wer den Code besitzt und den privaten
+Dienst erreicht, kann 30 Minuten lang einmalig ein normales Mitgliedskonto
+anlegen. Nur der vorgesehenen Person direkt zeigen, nicht protokollieren,
+in Links aufnehmen oder in einem geteilten Terminal anzeigen.
+
+Auf dem eigenen Gerät den privaten Zugang öffnen, abgemeldet auf
+„Mit Einladung dem Haushalt beitreten“ tippen, Code eingeben und ein eigenes
+Konto mit Passwort erstellen. Bestehende Konten bleiben unverändert.
+Geräte und Benachrichtigungskanäle benötigen eigene Berechtigungen.
+Nach einem Restore vor Wiederöffnung wie oben `invalidate_restored_access`
+ausführen. Das verwirft auch offene Codes. Vor einem Rollback auf eine ältere
+App ebenfalls alle offenen Codes widerrufen. Schema 0020 ist additiv.

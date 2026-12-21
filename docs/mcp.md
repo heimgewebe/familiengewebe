@@ -29,7 +29,7 @@ hinterlegen (nicht in Git, Chat, Kommandozeile oder Tunnelprofil):
 und für die Vollassistenz `"scope": "personal_full"`.
 Optional kann `FAMILIENGEWEBE_MCP_CONFIG` auf eine andere private Datei zeigen.
 
-Bei `personal_full` registriert der Adapter genau die Werkzeuge
+Bei `personal_full` registriert der Adapter die vier Grundwerkzeuge
 `kalender_lesen`, `kalender_bearbeiten`, `liste_lesen` und
 `liste_bearbeiten`. Lesen mit `scope="visible"` schließt die eigenen
 privaten Einträge ein; `scope="shared"` beschränkt die Suche auf gemeinsame

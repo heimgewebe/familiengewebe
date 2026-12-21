@@ -1,8 +1,10 @@
 from django.urls import path
 from . import views, import_views, device_views, widget_views, pwa_views, offline_sync, appearance_views, document_views, invitation_api
+from .joining import join_household
 from .login import PrivateLoginView
 
 urlpatterns = [
+    path("join/", join_household, name="join_household"),
     path("login/", PrivateLoginView.as_view(template_name="planner/login.html"), name="login"),
     path("logout/", pwa_views.PrivateLogoutView.as_view(), name="logout"),
     path("", views.home, name="home"),
