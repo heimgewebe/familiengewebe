@@ -171,6 +171,10 @@ def invitation_import(request, household_id):
     return render(request, "planner/invitation_import.html", context)
 
 
+class MixedImport(Exception):
+    """A confirmed batch now spans an imported and a new invitation."""
+
+
 def _confirm(request, member, context):
     ids = request.POST.getlist("document")
     stored = list(Document.objects.filter(owner=member, pk__in=ids[:(docs.MAX_PARTS + 1) * docs.MAX_FILES]))
@@ -189,13 +193,18 @@ def _confirm(request, member, context):
         with transaction.atomic():
             # Serialize this member's confirmations; two previews of one mail yield one event.
             Membership.objects.select_for_update(no_key=True).filter(pk=member.pk).first()
-            for document in stored:
-                if document.kind == "eml":
-                    known = docs.event_for_mail(member, document)
-                    if known is not None:
-                        for item in stored:
-                            docs.link(item, event=known)
-                        return redirect(_event_url(member.household_id, known.pk) + "?import=known")
+            # Another tab may have imported a mail meanwhile. Only a batch that
+            # belongs entirely to one known event joins it; a mixed batch is
+            # never merged into the first mail's event.
+            targets = [docs.event_for_mail(member, d) for d in stored if d.kind == "eml"]
+            known = {t.pk: t for t in targets if t is not None}
+            if known:
+                if len(known) != 1 or None in targets:
+                    raise MixedImport
+                target = next(iter(known.values()))
+                for item in stored:
+                    docs.link(item, event=target)
+                return redirect(_event_url(member.household_id, target.pk) + "?import=known")
             event_id = create_entry(member, form)
             event = Event.objects.get(pk=event_id, owner=member)
             info = info_form.save(commit=False)
@@ -212,6 +221,10 @@ def _confirm(request, member, context):
                         docs.set_visibility(member, document.pk, "shared")
     except OperationConflict:
         context["error"] = "Diese Übernahme wurde bereits mit anderen Angaben ausgeführt. Nichts wurde geändert."
+        return render(request, "planner/invitation_import.html", context, status=409)
+    except MixedImport:
+        context["error"] = ("Ein Teil dieser Mails wurde inzwischen übernommen. Bitte die Einladung erneut "
+                            "auswählen; nichts wurde angelegt.")
         return render(request, "planner/invitation_import.html", context, status=409)
     return redirect(_event_url(member.household_id, event_id) + "?import=created")
 

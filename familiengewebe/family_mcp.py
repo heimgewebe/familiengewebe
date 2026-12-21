@@ -757,15 +757,17 @@ def card_ocr(command, workdir):
     import tempfile
 
     def run(message):
-        results = []
+        results, attempts = [], 0
         mail = email.message_from_bytes(message, policy=policy.default)
         for part in mail.walk():
             suffix = OCR_TYPES.get(part.get_content_type())
-            if suffix is None or len(results) >= MAX_OCR_IMAGES:
+            if suffix is None or attempts >= MAX_OCR_IMAGES:
                 continue
             data = part.get_payload(decode=True) or b""
             if not data or len(data) > 10 * 1024 * 1024:
                 continue
+            # Failed or empty runs count too: at most three engine runs per mail.
+            attempts += 1
             workdir.mkdir(mode=0o700, parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=workdir) as folder:
                 path = Path(folder) / ("karte" + suffix)

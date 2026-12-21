@@ -21,6 +21,7 @@ import re
 import secrets
 import stat
 import sys
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, build_opener
@@ -102,9 +103,12 @@ class GmailSource:
         self.config = config
         self.opener = opener or build_opener()
         self._token = None
+        self._expires = 0.0
 
     def _access(self):
-        if self._token is None:
+        # Refresh a minute before Google's stated expiry; a long-running
+        # adapter must never keep using a dead access token.
+        if self._token is None or time.monotonic() >= self._expires:
             body = urlencode({"client_id": self.config["client_id"], "client_secret": self.config["client_secret"],
                               "refresh_token": self.config["refresh_token"],
                               "grant_type": "refresh_token"}).encode()
@@ -112,7 +116,9 @@ class GmailSource:
             token = value.get("access_token")
             if not isinstance(token, str) or not token or len(token) > 8192:
                 raise GmailError("Gmail-Zugang ungültig.")
-            self._token = token
+            lifetime = value.get("expires_in")
+            lifetime = lifetime if isinstance(lifetime, int) and lifetime > 0 else 300
+            self._token, self._expires = token, time.monotonic() + max(lifetime - 60, 0)
         return self._token
 
     def _get(self, url):
