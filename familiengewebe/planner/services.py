@@ -357,6 +357,14 @@ def set_responsibility(member, item_id, revision, take, *, model=Task):
     return True
 
 
+def _mark_rescheduled(previous, changes):
+    schedule = {"start", "end", "start_at", "end_at", "zone", "frequency", "repeat_count",
+                "cancelled_dates", "occurrence_overrides", "removed", "due", "due_time",
+                "visibility", "warning_minutes", "reminder"}
+    if any(getattr(previous, key) != changes[key] for key in schedule.intersection(changes)):
+        changes["reminder_since"] = timezone.now()
+
+
 @transaction.atomic
 def update_event(member, item_id, revision, changes, *, shared_only=False):
     """Only the owner edits definitions; all edits check the target revision."""
@@ -375,8 +383,7 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
             raise Http404
         return False
     meaningful = any(getattr(previous, k) != v for k, v in changes.items())
-    if any(getattr(previous, k) != v for k, v in changes.items() if k not in {"title", "color", "important"}):
-        changes["reminder_since"] = timezone.now()
+    _mark_rescheduled(previous, changes)
     date_fields = {"start", "end", "frequency", "repeat_count", "occurrence_overrides"}
     if date_fields & set(changes):
         current = rows.filter(revision=revision).values(*sorted(date_fields)).first()
@@ -452,9 +459,7 @@ def update_item(member, model, item_id, revision, changes):
     meaningful = any(getattr(previous, k) != v for k, v in changes.items())
     if changes.get("due", previous.due) is None:
         changes["due_time"] = None
-    if any(getattr(previous, k) != v for k, v in changes.items()
-           if k in {"due", "due_time", "visibility", "warning_minutes", "reminder"}):
-        changes["reminder_since"] = timezone.now()
+    _mark_rescheduled(previous, changes)
     if rows.filter(revision=revision).update(**changes, revision=F("revision") + 1):
         if meaningful:
             enqueue_change(member, model, was_shared=previous.visibility == "shared",
