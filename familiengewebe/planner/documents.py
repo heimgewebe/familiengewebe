@@ -185,7 +185,10 @@ def calendar_preview(data):
         event = next(c for c in Calendar.from_ical(data).walk("VEVENT"))
         start = event.decoded("DTSTART")
         end = event.decoded("DTEND") if "DTEND" in event else None
-    except (StopIteration, ValueError, KeyError, TypeError):
+        if end is None and "DURATION" in event:
+            duration = event.decoded("DURATION")
+            end = start + duration if isinstance(duration, timedelta) else None
+    except (StopIteration, ValueError, KeyError, TypeError, OverflowError):
         return None
     values = {"title": _plain(event.get("SUMMARY", ""))[:200],
               "location": _plain(event.get("LOCATION", ""))[:300],

@@ -383,3 +383,13 @@ class InvitationTests(TestCase):
         self.assertTrue(Event.objects.get(title="Offen heute").open_end)
         page = self.client.get(reverse("dashboard", args=[self.h.pk]) + "?section=today")
         self.assertContains(page, 'data-ends=""')
+
+    def test_calendar_duration_without_dtend(self):
+        for start, duration, expected in ((b"DTSTART;VALUE=DATE:20270612", b"P3D", 'name="end" value="2027-06-14"'),
+                                          (b"DTSTART;TZID=Europe/Berlin:20270612T143000", b"PT2H30M",
+                                           'name="end_time" value="17:00"')):
+            ics = (b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//t//t//EN\r\nBEGIN:VEVENT\r\nUID:d@example.invalid\r\n"
+                   b"DTSTAMP:20270101T000000Z\r\nSUMMARY:Feier\r\n" + start + b"\r\nDURATION:" + duration
+                   + b"\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+            with self.subTest(duration=duration):
+                self.assertContains(self.upload((duration.decode() + ".ics", ics)), expected)
