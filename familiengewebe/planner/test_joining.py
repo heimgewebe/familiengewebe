@@ -32,11 +32,11 @@ class JoinTests(TestCase):
     def submit(self, code, name="newuser", **overrides):
         data = {"username": name, "password1": "Example%Test731", "password2": "Example%Test731",
                 "code": code, "household": str(self.other.pk), "is_superuser": "1"}
-        return self.client.post(self.url, {**data, **overrides})
+        return self.client.post(self.url, {**data, **overrides}, secure=True)
 
     def test_scoped_one_use(self):
-        self.assertContains(self.client.get(reverse("login")), self.url)
-        self.assertIn("no-store", self.client.get(self.url)["Cache-Control"])
+        self.assertContains(self.client.get(reverse("login"), secure=True), self.url)
+        self.assertIn("no-store", self.client.get(self.url, secure=True)["Cache-Control"])
         self.home.refresh_from_db()
         self.assertEqual(self.home.join_digest, digest(self.code))
         self.assertFalse(get_user_model().objects.exists())
@@ -46,7 +46,7 @@ class JoinTests(TestCase):
         self.assertEqual(member.household, self.home)
         self.assertFalse(member.user.is_superuser or member.user.is_staff)
         self.assertEqual(str(member.user.pk), self.client.session["_auth_user_id"])
-        self.assertEqual(self.client.get(reverse("dashboard", args=[self.other.pk])).status_code, 404)
+        self.assertEqual(self.client.get(reverse("dashboard", args=[self.other.pk]), secure=True).status_code, 404)
         self.client.logout()
         self.assertEqual(self.submit(self.code, "second").status_code, 400)
         self.assertEqual(Membership.objects.count(), 1)
@@ -92,7 +92,7 @@ class JoinTests(TestCase):
         self.assertFalse(get_user_model().objects.exists())
 
     def test_login_budget_csrf_and_terminal(self):
-        self.assertEqual(Client(enforce_csrf_checks=True).post(self.url, {"code": self.code}).status_code, 403)
+        self.assertEqual(Client(enforce_csrf_checks=True).post(self.url, {"code": self.code}, secure=True).status_code, 403)
         with self.assertRaises(CommandError):
             call_command("household_invite", str(self.home.pk), stdout=StringIO())
         for _ in range(6):
