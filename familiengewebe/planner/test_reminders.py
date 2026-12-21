@@ -104,6 +104,18 @@ class ReminderTests(TestCase):
         self.assertTrue(update_event(self.a, event.pk, 2, {"removed": True}))
         self.assertFalse(claim(self.b.pk, self.tick() + timedelta(days=1)))
 
+    def test_renamed_moved_occurrence(self):
+        from .reminders import recent
+        day = self.day + timedelta(days=5)
+        self.entry(Event, frequency="weekly", repeat_count=2, occurrence_overrides={
+            self.day.isoformat(): {"title": "Moved", "start": day.isoformat(),
+                "end": (day + timedelta(days=1)).isoformat(), "start_at": None, "end_at": None, "zone": ""}})
+        self.assertFalse(claim(self.a.pk, self.tick()))
+        tick = self.tick() + timedelta(days=5)
+        self.assertTrue(claim(self.a.pk, tick))
+        self.a.refresh_from_db()
+        self.assertEqual(recent(self.a, tick), [("Termin", "Moved", tick + timedelta(hours=1))])
+
     def test_following_task_inherits_time_and_option(self):
         row = self.entry(Task, time(10), frequency="weekly", reminder="off")
         self.assertTrue(completion(self.a, Task, row.pk, 1, True))

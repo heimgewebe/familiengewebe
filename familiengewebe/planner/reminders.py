@@ -32,13 +32,13 @@ def targets(row, start, end):
             return
         occurrences = list(expand(row, start, end))
         for occurrence in occurrences:
-            yield occurrence.start_at or local_instant(occurrence.start, time(9), HOUSEHOLD_ZONE), "Termin"
+            yield occurrence.start_at or local_instant(occurrence.start, time(9), HOUSEHOLD_ZONE), "Termin", occurrence.title
         if (hasattr(row, "info") and row.info.reply == "open" and row.info.reply_due
                 and start <= row.info.reply_due < end and next(expand(row, start), None)):
-            yield local_instant(row.info.reply_due, time(9), HOUSEHOLD_ZONE), "Antwort"
+            yield local_instant(row.info.reply_due, time(9), HOUSEHOLD_ZONE), "Antwort", row.title
     else:
         yield local_instant(row.due, row.due_time or time(9), HOUSEHOLD_ZONE), (
-            "Aufgabe" if isinstance(row, Task) else "Einkauf")
+            "Aufgabe" if isinstance(row, Task) else "Einkauf"), row.title
 
 
 def matching(member, categories, after, now):
@@ -59,9 +59,9 @@ def matching(member, categories, after, now):
         for row in rows.iterator():
             since = max(after, row.created_at, row.reminder_since or row.created_at)
             try:
-                for target, label in targets(row, start, end):
+                for target, label, title in targets(row, start, end):
                     if target > now and any(since < alarm <= now for alarm in alarms(target, row.warning_minutes)):
-                        yield label, row.title, target
+                        yield label, title, target
             except (ValueError, OverflowError):
                 continue
 
