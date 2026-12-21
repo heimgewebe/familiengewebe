@@ -107,8 +107,10 @@ class FullCalendarTests(PersonalAssistantTests):
                 (self.other, "shared", "Other household")):
             Task.objects.create(owner=owner, title=title, visibility=visibility, due=day)
             ShoppingItem.objects.create(owner=owner, title=title, visibility=visibility)
-            Event.objects.create(owner=owner, title=title, visibility=visibility,
-                                 start=day, end=date(2027, 1, 3))
+            from .models import EventInfo
+            event = Event.objects.create(owner=owner, title=title, visibility=visibility,
+                                         start=day, end=date(2027, 1, 3))
+            EventInfo.objects.create(event=event, reply="open", reply_due=day, description="Not projected")
         Task.objects.create(owner=self.ma, title="Before", due=date(2027, 1, 1))
         Task.objects.create(owner=self.ma, title="Done", due=day, done=True)
         for start_time, end_time in (("09:00", "11:00"), ("10:30", "12:00")):
@@ -135,7 +137,10 @@ class FullCalendarTests(PersonalAssistantTests):
         self.assertEqual(plan["overlapping_timed_intervals"], [
             {"start_at":"2027-01-02T09:30:00Z", "end_at":"2027-01-02T10:00:00Z"}])
         shared = self.get(path, full, plan="day", days="1", scope="shared").json()
-        for key in ("tasks", "shopping", "events"):
+        self.assertEqual({row["title"] for row in plan["reply_deadlines"]["items"]},
+                         {"Own private", "Other shared"})
+        self.assertNotIn("Not projected", str(plan))
+        for key in ("tasks", "shopping", "events", "reply_deadlines"):
             self.assertNotIn("Own private", {row["title"] for row in shared[key]["items"]})
         self.assertEqual(self.get(path, narrow, plan="day", days="1").status_code, 400)
         for kw in ({"days":"7"}, {"days":"1", "q":"x"}, {"days":"1", "kind":"task"}):

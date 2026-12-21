@@ -38,6 +38,23 @@ def ordered_tasks(member, *, shared_only=False):
         "done", F("due").asc(nulls_last=True), "created_at", "id")
 
 
+def reply_deadlines(member, day, *, shared_only=False, overdue=False):
+    """One response per invitation, even for recurring events. No generated tasks."""
+    due = Q(info__reply_due__lte=day) if overdue else Q(info__reply_due=day)
+    rows = visible(Event, member, shared_only=shared_only).filter(
+        due, info__reply="open", removed=False, owner__active=True,
+        series_end__gte=day - timedelta(days=2),
+    ).select_related("owner", "info").order_by("-info__reply_due", "pk")
+    for event in rows.iterator():
+        # Use the calendar's actual exceptions and household-local dates.
+        try:
+            if next(expand(event, window_start=day), None) is not None:
+                yield event
+        except (ValueError, OverflowError):
+            # One malformed series must not suppress the entire briefing.
+            continue
+
+
 def task_deadlines(member, start, end, *, shared_only=False, query=""):
     """Open due dates, projected from the existing task; never create events."""
     return visible(Task, member, shared_only=shared_only).filter(

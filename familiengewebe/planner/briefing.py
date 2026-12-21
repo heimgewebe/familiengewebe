@@ -4,7 +4,7 @@ from .appearance import MAX_WARNING_MINUTES
 from .calendar_core import HOUSEHOLD_ZONE, MAX_CANDIDATES, local_instant
 from django.utils import timezone
 from .models import Task, ShoppingItem
-from .services import calendar, task_deadlines, visible
+from .services import calendar, reply_deadlines, task_deadlines, visible
 
 
 def important_attention(member, *, now, until, next_briefing=None):
@@ -76,6 +76,9 @@ def build_briefing(member, period, *, today=None, now=None):
             f"Morgen ({target:%d.%m.}): {len(events)} Termine, {due} offene Fristen.",
             f"Überfällig: {overdue}; offene Einkaufsartikel: {shopping}.",
         ]
+    replies = sum(1 for _ in reply_deadlines(member, target))
+    if replies:
+        lines.append(f"Offene Rückmeldungen bis {target:%d.%m.}: {replies}.")
     unclaimed = open_tasks.filter(visibility="shared", assignee__isnull=True, due__lte=target).count()
     if unclaimed:
         lines.append(f"Gemeinsame Aufgaben bis {target:%d.%m.} ohne Zusage: {unclaimed}.")
