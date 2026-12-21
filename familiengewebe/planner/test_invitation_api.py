@@ -5,10 +5,14 @@ from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
+from unittest.mock import patch
+
+from django.db import transaction
 from django.test import TestCase
 from django.urls import reverse
 
-from .calendar_devices import Scope, issue_device
+from . import invitation_api
+from .calendar_devices import Scope, authenticate_device, issue_device
 from .models import Document, DocumentLink, Event, EventInfo, Household, Membership
 from .test_documents import invitation, reply
 
@@ -98,3 +102,25 @@ class InvitationAssistantTests(TestCase):
                             fields={"title": "Andere Feier", "start": "2027-07-01"})
         self.assertEqual(other.status_code, 409)
         self.assertEqual(Event.objects.count(), 1)
+
+    def test_same_operation_and_fields_with_other_mail_conflicts(self):
+        operation = str(uuid4())
+        first = self.create(operation_id=operation).json()
+        other = self.create(invitation("<inv-2@example.invalid>"), operation_id=operation)
+        self.assertEqual(other.status_code, 409)
+        self.assertEqual(Event.objects.count(), 1)
+        self.assertFalse(DocumentLink.objects.filter(document__filename="einladung.eml",
+                                                     event_id=first["event_id"]).count() > 1)
+
+    def test_credential_lock_runs_inside_a_transaction(self):
+        # PostgreSQL rejects select_for_update outside a transaction; the
+        # test transaction of TestCase would hide that, so check explicitly.
+        seen, baseline = [], len(transaction.get_connection().savepoint_ids)
+
+        def checked(*args, **kwargs):
+            seen.append(len(transaction.get_connection().savepoint_ids) > baseline)
+            return authenticate_device(*args, **kwargs)
+
+        with patch.object(invitation_api, "authenticate_device", checked):
+            self.assertEqual(self.post({"action": "preview"}).status_code, 200)
+        self.assertEqual(seen, [True])

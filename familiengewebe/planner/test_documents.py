@@ -292,6 +292,16 @@ class InvitationTests(TestCase):
         self.assertContains(page, ">b.eml<")
         self.assertFalse(DocumentLink.objects.filter(event=known, document__filename="b.eml").exists())
 
+    def test_confirm_of_mixed_batch_never_joins_the_first_known_event(self):
+        page = self.upload(("a.eml", invitation(card=None)), ("b.eml", invitation("<inv-9@example.invalid>", card=None)))
+        # Another tab imports only a.eml before this preview is confirmed.
+        self.confirm(self.upload(("a.eml", invitation(card=None))))
+        known = Event.objects.get()
+        done = self.confirm(page)
+        self.assertEqual(done.status_code, 409)
+        self.assertEqual(Event.objects.count(), 1)
+        self.assertFalse(DocumentLink.objects.filter(event=known, document__filename="b.eml").exists())
+
     def test_document_list_and_shared_series_view(self):
         self.upload(("einladung.eml", invitation()))
         page = self.client.get(reverse("documents", args=[self.h.pk]))

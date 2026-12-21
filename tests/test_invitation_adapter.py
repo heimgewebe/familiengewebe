@@ -80,6 +80,20 @@ class GmailSourceTests(unittest.TestCase):
         with self.assertRaises(g.GmailError):
             g.GmailSource(GMAIL, opener=Mock()).raw("../../drafts")
 
+    def test_access_token_is_refreshed_after_expiry(self):
+        opener = Mock()
+        opener.open.side_effect = [Response(dict(TOKEN, access_token="one", expires_in=120)),
+                                   Response({"messages": []}),
+                                   Response(dict(TOKEN, access_token="two")),
+                                   Response({"messages": []})]
+        source = g.GmailSource(GMAIL, opener=opener)
+        with patch("familiengewebe.gmail_source.time.monotonic", side_effect=[0.0, 61.0, 61.0]):
+            source.search("a")
+            source.search("b")
+        auth = [c.args[0].get_header("Authorization") for c in opener.open.call_args_list
+                if c.args[0].full_url.startswith(g.API)]
+        self.assertEqual(auth, ["Bearer one", "Bearer two"])
+
     def test_setup_stores_only_private_refresh_token(self):
         with tempfile.TemporaryDirectory() as folder:
             client = Path(folder) / "client.json"
@@ -158,6 +172,18 @@ class AdapterInvitationTests(unittest.TestCase):
             self.assertEqual(seen[0][1], PNG)
             self.assertEqual(list(Path(folder).iterdir()), [])
 
+
+    def test_card_ocr_stops_after_three_attempts_even_without_text(self):
+        message = EmailMessage()
+        message["Subject"] = "Bilder"
+        message.set_content("x")
+        for index in range(6):
+            message.add_attachment(PNG, maintype="image", subtype="png", filename=f"b{index}.png")
+        with tempfile.TemporaryDirectory() as folder:
+            run = Mock(return_value=Mock(returncode=0, stdout=b'{"text": ""}'))
+            with patch("subprocess.run", run):
+                self.assertEqual(card_ocr(["engine"], Path(folder))(message.as_bytes()), [])
+            self.assertEqual(run.call_count, 3)
 
 if __name__ == "__main__":
     unittest.main()

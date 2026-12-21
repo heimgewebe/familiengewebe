@@ -17,7 +17,7 @@ from . import documents as docs
 from .calendar_devices import Scope, authenticate_device
 from .document_views import EventInfoForm, _calendar_items, _prefill
 from .forms import EventForm
-from .models import Document, Event, EventInfo, Membership
+from .models import CreationReceipt, Document, Event, EventInfo, Membership
 from .operations import InvalidOperation, parse_uuid
 from .services import OperationConflict, create_entry
 from .widget_views import _credentials, unauthorized
@@ -139,6 +139,10 @@ def _create(member, raw, data):
         original, parts, mail = docs.store_mail(member, data, "einladung.eml")
         event, status = _known(member, original, mail, parts)
         if event is None:
+            # A known mail returned above. A used operation id here means a
+            # different mail: never attach it to that earlier event.
+            if CreationReceipt.objects.filter(member=member, operation_id=operation).exists():
+                raise OperationConflict
             event = Event.objects.get(pk=create_entry(member, form), owner=member)
             status = "created"
             if not EventInfo.objects.filter(event=event).exists():
@@ -165,19 +169,11 @@ def invitation_assistant(request):
     credentials = _credentials(request)
     if credentials is None:
         return unauthorized()
-    member = authenticate_device(*credentials, scope=Scope.FULL_ASSISTANT, lock=True)
-    if member is None or "invitations" not in member.capabilities:
-        return unauthorized()
     try:
-        raw, data = _read(request)
-        action = raw.get("action")
-        if action == "preview":
-            if set(raw) != {"action"}:
-                raise InvalidOperation
-            return JsonResponse(_preview(member, data))
-        if action == "create":
-            return _create(member, raw, data)
-        raise InvalidOperation
+        # The credential row lock needs a transaction (PostgreSQL); the
+        # actions below run as savepoints inside it.
+        with transaction.atomic():
+            return _dispatch(request, credentials)
     except OperationConflict:
         return _error("conflict", 409)
     except InvalidOperation:
@@ -186,3 +182,18 @@ def invitation_assistant(request):
         if str(error) == "too_large":
             return _error("too_large", 413)
         return _error("invalid_operation")
+
+
+def _dispatch(request, credentials):
+    member = authenticate_device(*credentials, scope=Scope.FULL_ASSISTANT, lock=True)
+    if member is None or "invitations" not in member.capabilities:
+        return unauthorized()
+    raw, data = _read(request)
+    action = raw.get("action")
+    if action == "preview":
+        if set(raw) != {"action"}:
+            raise InvalidOperation
+        return JsonResponse(_preview(member, data))
+    if action == "create":
+        return _create(member, raw, data)
+    raise InvalidOperation
