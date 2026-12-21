@@ -1,0 +1,206 @@
+"""Invitation import and documents, with synthetic messages only."""
+import re
+from email.message import EmailMessage
+from uuid import uuid4
+
+from django.contrib.auth import get_user_model
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase
+from django.urls import reverse
+
+from .models import Document, DocumentLink, Event, EventInfo, Household, Membership
+from .tests import PlannerClient
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+
+
+def invitation(message_id="<inv-1@example.invalid>", *, card=PNG, html=False, extra=None):
+    mail = EmailMessage()
+    mail["From"] = "Absender <sender@example.invalid>"
+    mail["To"] = "empfaenger@example.invalid"
+    mail["Subject"] = "Einladung: Testfeier"
+    mail["Date"] = "Mon, 01 Mar 2027 10:00:00 +0100"
+    mail["Message-ID"] = message_id
+    body = "Wir feiern am 12. Juni 2027 um 14:30 Uhr im Testsaal.\nBitte bis 1. Mai 2027 antworten."
+    if html:
+        mail.set_content("<p>Hallo<script>alert(1)</script><img src='https://example.invalid/x.png'>"
+                         "</p><p>Am 12.06.2027</p>", subtype="html")
+    else:
+        mail.set_content(body)
+    if card:
+        mail.add_attachment(card, maintype="image", subtype="png", filename="karte.png")
+    if extra:
+        mail.add_attachment(extra, maintype="application", subtype="pdf", filename="programm.pdf")
+    return mail.as_bytes()
+
+
+def reply(to="<inv-1@example.invalid>"):
+    mail = EmailMessage()
+    mail["From"] = "empfaenger@example.invalid"
+    mail["To"] = "sender@example.invalid"
+    mail["Subject"] = "AW: Einladung: Testfeier"
+    mail["Message-ID"] = "<reply-1@example.invalid>"
+    mail["In-Reply-To"] = to
+    mail["References"] = to
+    mail.set_content("Wir kommen gern.")
+    return mail.as_bytes()
+
+
+class InvitationTests(TestCase):
+    client_class = PlannerClient
+
+    def setUp(self):
+        User = get_user_model()
+        self.a, self.b, self.c = [User.objects.create_user(username=n) for n in ("a", "b", "c")]
+        self.h = Household.objects.create(name="Test")
+        other = Household.objects.create(name="Other")
+        self.ma = Membership.objects.create(user=self.a, household=self.h)
+        self.mb = Membership.objects.create(user=self.b, household=self.h)
+        self.mc = Membership.objects.create(user=self.c, household=other)
+        self.url = reverse("invitation_import", args=[self.h.pk])
+        self.client.force_login(self.a)
+
+    def upload(self, *files, url=None):
+        uploads = [SimpleUploadedFile(name, data) for name, data in files]
+        return self.client.post(url or self.url, {"files": uploads})
+
+    def confirm(self, page, **changes):
+        ids = re.findall(r'name="document" value="([0-9a-f-]{36})"', page.content.decode())
+        operation = re.search(r'name="operation_id" value="([0-9a-f-]{36})"', page.content.decode()).group(1)
+        data = {"action": "confirm", "document": ids, "operation_id": operation, "title": "Testfeier",
+                "visibility": "shared", "start": "2027-06-12", "end": "", "start_time": "14:30",
+                "end_time": "23:59", "zone": "Europe/Berlin", "frequency": "none", "repeat_count": 1,
+                "date_semantics": "inclusive", "location": "Testsaal", "program": "14:30 Empfang",
+                "reply": "open", "reply_due": "2027-05-01", "open_end": "on", **changes}
+        return self.client.post(self.url, data)
+
+    def test_mail_import_creates_exactly_one_event_with_private_originals(self):
+        page = self.upload(("einladung.eml", invitation()))
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "Einladung: Testfeier")
+        self.assertContains(page, 'value="2027-06-12"')
+        self.assertContains(page, 'value="14:30"')
+        self.assertContains(page, 'name="reply_due" value="2027-05-01"')
+        self.assertEqual(Document.objects.filter(owner=self.ma).count(), 2)
+        self.assertFalse(Document.objects.filter(visibility="shared").exists())
+        self.assertEqual(Event.objects.count(), 0)
+        done = self.confirm(page)
+        self.assertEqual(done.status_code, 302)
+        self.assertIn("import=created", done["Location"])
+        # A repeated confirmation (double tap, lost response) creates nothing new.
+        self.assertEqual(self.confirm(page).status_code, 302)
+        event = Event.objects.get()
+        self.assertEqual(event.info.location, "Testsaal")
+        self.assertTrue(event.info.open_end)
+        self.assertEqual(DocumentLink.objects.filter(event=event).count(), 2)
+        detail = self.client.get(done["Location"])
+        self.assertContains(detail, "Testsaal")
+        self.assertContains(detail, "karte.png")
+
+    def test_reimport_and_missing_attachment_reuse_the_event(self):
+        page = self.upload(("einladung.eml", invitation(card=None)))
+        self.confirm(page)
+        event = Event.objects.get()
+        again = self.upload(("einladung.eml", invitation(card=None)))
+        self.assertRedirects(again, reverse("event_detail", args=[self.h.pk, event.pk]) + "?import=known",
+                             fetch_redirect_response=False)
+        # Same message, now with the card that was missing before: no second event.
+        fuller = self.upload(("nochmal.eml", invitation(card=PNG)))
+        self.assertIn("import=known", fuller["Location"])
+        self.assertEqual(Event.objects.count(), 1)
+        self.assertTrue(DocumentLink.objects.filter(event=event, document__filename="karte.png").exists())
+
+    def test_same_card_alone_is_not_the_same_invitation(self):
+        self.confirm(self.upload(("einladung.eml", invitation())))
+        page = self.upload(("andere.eml", invitation("<inv-2@example.invalid>")))
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, "Termin prüfen")
+
+    def test_reply_mail_marks_invitation_answered(self):
+        self.confirm(self.upload(("einladung.eml", invitation())))
+        event = Event.objects.get()
+        answered = self.upload(("antwort.eml", reply()))
+        self.assertIn("import=reply", answered["Location"])
+        self.assertEqual(EventInfo.objects.get(event=event).reply, "replied")
+        self.assertEqual(Event.objects.count(), 1)
+
+    def test_sharing_only_the_card_and_revoking(self):
+        self.confirm(self.upload(("einladung.eml", invitation())))
+        event = Event.objects.get()
+        original = Document.objects.get(kind="eml")
+        card = Document.objects.get(kind="image")
+        detail = reverse("event_detail", args=[self.h.pk, event.pk])
+        card_file = reverse("document_file", args=[self.h.pk, card.pk])
+        mail_page = reverse("document_detail", args=[self.h.pk, original.pk])
+        self.client.force_login(self.b)
+        page = self.client.get(detail)
+        self.assertContains(page, "Testsaal")
+        self.assertNotContains(page, "einladung.eml")
+        self.assertEqual(self.client.get(card_file).status_code, 404)
+        self.client.force_login(self.a)
+        action = reverse("document_action", args=[self.h.pk, card.pk])
+        self.assertEqual(self.client.post(action, {"action": "share", "event": event.pk}).status_code, 302)
+        self.client.force_login(self.b)
+        self.assertContains(self.client.get(detail), "karte.png")
+        self.assertEqual(self.client.get(card_file).status_code, 200)
+        self.assertEqual(self.client.get(mail_page).status_code, 404)
+        self.client.force_login(self.c)
+        self.assertEqual(self.client.get(card_file).status_code, 404)
+        self.assertEqual(self.client.get(detail).status_code, 404)
+        self.client.force_login(self.a)
+        self.client.post(action, {"action": "unshare", "event": event.pk})
+        self.client.force_login(self.b)
+        self.assertEqual(self.client.get(card_file).status_code, 404)
+        # Only the owner may change sharing.
+        self.assertEqual(self.client.post(action, {"action": "share", "event": event.pk}).status_code, 404)
+
+    def test_private_event_and_documents_stay_private(self):
+        self.confirm(self.upload(("einladung.eml", invitation())), visibility="private")
+        event = Event.objects.get()
+        self.client.force_login(self.b)
+        self.assertEqual(self.client.get(reverse("event_detail", args=[self.h.pk, event.pk])).status_code, 404)
+
+    def test_safe_rendering_and_file_headers(self):
+        self.upload(("einladung.eml", invitation(html=True)))
+        original = Document.objects.get(kind="eml")
+        page = self.client.get(reverse("document_detail", args=[self.h.pk, original.pk]))
+        self.assertNotContains(page, "<script>alert")
+        self.assertNotContains(page, "https://example.invalid/x.png")
+        self.assertContains(page, "Hallo")
+        self.assertContains(page, "rfc822msgid:inv-1%40example.invalid")
+        raw = self.client.get(reverse("document_file", args=[self.h.pk, original.pk]))
+        self.assertTrue(raw["Content-Disposition"].startswith("attachment"))
+        self.assertEqual(raw["Content-Security-Policy"], "sandbox; default-src 'none'")
+        card = Document.objects.get(kind="image")
+        image = self.client.get(reverse("document_file", args=[self.h.pk, card.pk]))
+        self.assertEqual(image["Content-Type"], "image/png")
+        self.assertTrue(image["Content-Disposition"].startswith("inline"))
+
+    def test_missing_originals_never_report_success(self):
+        page = self.confirm(self.upload(("einladung.eml", invitation())), document=[str(uuid4())])
+        self.assertEqual(page.status_code, 400)
+        self.assertEqual(Event.objects.count(), 0)
+
+    def test_oversized_request_rejected_before_parsing(self):
+        response = self.client.post(self.url, b"x", content_type="application/octet-stream",
+                                    CONTENT_LENGTH=str(27 * 1024 * 1024))
+        self.assertEqual(response.status_code, 413)
+
+    def test_delete_document_removes_parts(self):
+        self.upload(("einladung.eml", invitation()))
+        original = Document.objects.get(kind="eml")
+        action = reverse("document_action", args=[self.h.pk, original.pk])
+        self.assertEqual(self.client.post(action, {"action": "delete", "confirm": "yes"}).status_code, 302)
+        self.assertEqual(Document.objects.count(), 0)
+
+    def test_owner_adds_file_and_details_on_event_page(self):
+        self.client.post(reverse("add", args=[self.h.pk, "event"]), {
+            "title": "Arzt", "visibility": "private", "start": "2027-01-02", "end": "2027-01-03",
+            "operation_id": str(uuid4())})
+        event = Event.objects.get()
+        self.upload(("befund.pdf", b"%PDF-1.4 synthetic"),
+                    url=reverse("event_documents_upload", args=[self.h.pk, event.pk]))
+        self.assertTrue(DocumentLink.objects.filter(event=event, document__kind="pdf").exists())
+        self.client.post(reverse("event_info", args=[self.h.pk, event.pk]),
+                         {"location": "Praxis", "reply": ""})
+        self.assertEqual(EventInfo.objects.get(event=event).location, "Praxis")

@@ -251,3 +251,8 @@ input[type=hidden] {display:none}
   .claim-form button.quiet {min-height:44px}
   .today-heading>div {flex-basis:100%}
 }
+.document-preview {max-width:100%;height:auto;border-radius:.5rem;border:1px solid var(--line)}
+.mail-text {white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:0}
+.event-info {display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1rem;margin:0 0 1rem}
+.event-info dt {font-weight:600}
+.event-info dd {margin:0}

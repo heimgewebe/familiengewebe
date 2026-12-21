@@ -9,6 +9,7 @@ from django.views.decorators.http import require_http_methods
 
 from .ical_import import MAX_FILE, MAX_REQUEST, MAX_TOKEN, parse_calendar, import_events
 from .services import membership, OperationConflict
+from .documents import MAX_UPLOAD_REQUEST
 
 SALT = "familiengewebe.ical-import.v1"
 
@@ -21,12 +22,14 @@ def bound_import_body(get_response):
                 match = resolve(request.path_info)
             except Resolver404:
                 match = None
-            if match and match.url_name == "calendar_import":
+            limit = {"calendar_import": MAX_REQUEST, "invitation_import": MAX_UPLOAD_REQUEST,
+                     "event_documents_upload": MAX_UPLOAD_REQUEST}.get(match.url_name if match else "")
+            if limit is not None:
                 try:
                     size = int(request.META.get("CONTENT_LENGTH", ""))
                 except ValueError:
                     size = -1
-                if not 0 <= size <= MAX_REQUEST:
+                if not 0 <= size <= limit:
                     response = HttpResponse("Import-Anfrage zu groß oder ohne Längenangabe.", status=413)
                     response["Cache-Control"] = "no-store"
                     return response

@@ -1,0 +1,29 @@
+{% extends "planner/base.html" %}{% block content %}
+<p class="eyebrow">{{ household.name }}</p><h1>Einladung übernehmen</h1>
+<p><a href="{% url 'dashboard' household.id %}">Zur Familienübersicht</a></p>
+{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+{% if form %}
+<section class="panel"><h2>Unterlagen gesichert</h2>
+<p>Die Originale sind privat gespeichert, auch wenn du hier abbrichst (<a href="{% url 'documents' household.id %}">eigene Unterlagen</a>). Teilen kannst du später einzelne Dateien am Termin.</p>
+<ul>{% for document in stored %}<li><a href="{% url 'document_detail' household.id document.id %}" target="_blank" rel="noopener">{{ document.filename }}</a>{% if document.source_id %} <small class="muted">(Anhang)</small>{% endif %}</li>{% endfor %}</ul>
+{% for document in stored %}{% if document.kind == "image" %}<p><img class="document-preview" src="{% url 'document_file' household.id document.id %}" alt="{{ document.filename }}"></p>{% endif %}{% endfor %}
+{% for mail in mails %}<details open><summary>Mail: {{ mail.subject }}</summary><p class="muted">Von {{ mail.sender }} · {{ mail.date }}</p><pre class="mail-text">{{ mail.text }}</pre></details>{% endfor %}
+</section>
+<section class="panel"><h2>Termin prüfen</h2>
+{% if hints.dates|length > 1 %}<p role="alert">Mehrere Daten gefunden: {% for d in hints.dates %}{{ d|date:"j. F Y" }}{% if not forloop.last %}, {% endif %}{% endfor %}. Bitte das richtige Datum wählen.</p>{% endif %}
+{% if hints.times|length > 1 %}<p class="muted">Mehrere Uhrzeiten gefunden: {% for t in hints.times %}{{ t|time:"H:i" }}{% if not forloop.last %}, {% endif %}{% endfor %}. Programmpunkte gehören ins Feld Programm.</p>{% endif %}
+<p class="muted">Vorschläge stammen nur aus eindeutigen Angaben im Text. Unbekannte Adresse oder Endzeit leer lassen bzw. „Ende offen“ wählen.</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="confirm">
+{% for document in stored %}<input type="hidden" name="document" value="{{ document.id }}">{% endfor %}
+{% include "planner/event_fields.html" %}
+{{ info_form.non_field_errors }}{% for field in info_form %}{% include "planner/field.html" %}{% endfor %}
+<button class="primary">Termin anlegen</button></form>
+<p class="muted">Ein erneutes Absenden legt keinen zweiten Termin an.</p></section>
+{% else %}
+<section class="panel"><h2>Mail, Karte oder Datei auswählen</h2>
+<p>Originalmail als .eml (in Gmail: ⋮ → „Herunterladen“), Foto oder Screenshot der Karte, PDF, Kalenderdatei oder Text. Bis zu 5 Dateien, je höchstens 10 MB. Alles bleibt privat, bis du einzelne Dateien teilst.</p>
+<p>Eine bereits übernommene Mail führt zum vorhandenen Termin und ergänzt fehlende Anhänge. Eine eigene Antwortmail auf die Einladung wird dem Termin als „Antwort gesendet“ zugeordnet.</p>
+<form method="post" enctype="multipart/form-data">{% csrf_token %}
+<p><input type="file" name="files" multiple required accept=".eml,message/rfc822,image/*,application/pdf,.ics,text/calendar,text/plain"></p>
+<button class="primary">Hochladen und prüfen</button></form></section>
+{% endif %}{% endblock %}

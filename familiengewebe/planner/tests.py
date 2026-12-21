@@ -270,7 +270,11 @@ class HouseholdTests(TestCase):
         self.assertContains(self.client.get(detail), "2027-05-31")
         self.assertEqual(self.client.get(path+"?from=2027-02-21").json()["events"]["items"], [])
         self.client.force_login(self.b)
-        self.assertEqual(self.client.get(detail).status_code, 404)
+        # Household members may read a shared event, never edit it.
+        page = self.client.get(detail)
+        self.assertEqual(page.status_code, 200)
+        self.assertNotContains(page, "Termin bearbeiten")
+        self.assertNotContains(page, 'name="action"')
         self.assertEqual(self.client.post(detail, {"action":"remove","revision":1,"confirm":"yes"}).status_code,404)
         self.client.force_login(self.a)
         self.assertEqual(self.client.post(detail, {"action":"cancel","revision":1,"occurrence_date":"2027-03-31"}).status_code,302)

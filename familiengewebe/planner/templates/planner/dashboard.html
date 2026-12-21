@@ -5,7 +5,7 @@
     {% endif %}
   </div>
   {% if section == "today" %}<a class="quiet-link" href="?section=today&amp;from={{ next|date:'Y-m-d' }}">{% if start == today %}Morgen{% else %}Weiter{% endif %} →</a>{% endif %}
-  {% if section == "today" or section == "calendar" or not section %}<a class="button primary" href="?{{ nav_query }}&amp;create=event#new-event">+ Termin</a>{% endif %}
+  {% if section == "today" or section == "calendar" or not section %}<a class="button primary" href="?{{ nav_query }}&amp;create=event#new-event">+ Termin</a> <a class="button" href="{% url 'invitation_import' household.id %}">+ Einladung</a>{% endif %}
 </div>
 {% if section == "today" or section == "calendar" or not section %}
   {% include "planner/calendar.html" %}

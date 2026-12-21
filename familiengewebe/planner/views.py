@@ -18,16 +18,19 @@ from .calendar_core import expand, local_instant, HOUSEHOLD_ZONE
 from .ical_export import serialize_calendar
 from .pwa_views import offline_binding
 from .appearance import appearance_requested, attach_plan_list_appearance
+from .document_views import event_context
+from .documents import can_view_event
 
 
 def private_responses(get_response):
     def middleware(request):
         response = get_response(request)
         response["Cache-Control"] = "no-store"
-        response["Content-Security-Policy"] = (
+        # A stricter policy set by a view (e.g. sandboxed document files) wins.
+        response.setdefault("Content-Security-Policy", (
             "default-src 'none'; style-src 'self'; img-src 'self'; "
             "script-src 'self'; worker-src 'self'; manifest-src 'self'; "
-            "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'")
+            "form-action 'self'; frame-ancestors 'none'; base-uri 'none'; connect-src 'self'"))
         return response
     return middleware
 
@@ -517,7 +520,13 @@ def event_detail(request, household_id, item_id):
     except ValueError:
         return HttpResponse("Ungültige Ansicht", status=400)
     nav = _navigation(start, mode, section)
-    row = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
+    row = get_object_or_404(Event.objects.select_related("owner"), pk=item_id, removed=False)
+    if row.owner_id != member.pk:
+        # Household members read a shared event with its shared documents; nothing else.
+        if request.method != "GET" or not can_view_event(member, row) or _expanded(row)[1]:
+            raise Http404
+        return render(request, "planner/event_view.html", {"household": member.household, "event": row,
+                      "nav_query": nav, **event_context(member, row)})
     if request.method == "GET":
         return _event_detail_page(request, member, row, nav)
     if request.method != "POST":
@@ -568,7 +577,8 @@ def _event_detail_page(request, member, row, nav):
                   "form": form, "occurrences": occurrences, "invalid_event": invalid or invalid_series,
                   "preparation": PreparationForm(auto_id="prep_%s", initial={"revision": row.revision}),
                   "linked": row.preparations.filter(owner=member, done=False),
-                  "selected_occurrence": selected, "occurrence_form": selected_form})
+                  "selected_occurrence": selected, "occurrence_form": selected_form,
+                  "import_status": request.GET.get("import", ""), **event_context(member, row)})
 
 
 def _event_detail_changes(request, member, row, nav, action):

@@ -1,0 +1,282 @@
+"""Invitation import, event documents and safe document display."""
+from urllib.parse import quote
+
+from django import forms
+from django.contrib.auth.decorators import login_required
+from django.db import transaction
+from django.http import Http404, HttpResponse, HttpResponseBadRequest
+from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
+from django.views.decorators.http import require_http_methods, require_POST
+
+from . import documents as docs
+from .forms import EventForm
+from .ical_import import parse_calendar
+from .models import Document, Event, EventInfo
+from .services import OperationConflict, create_entry, membership
+
+
+class EventInfoForm(forms.ModelForm):
+    class Meta:
+        model = EventInfo
+        fields = ["location", "program", "description", "participants", "reply", "reply_due", "open_end"]
+        labels = {"location": "Ort / Adresse", "program": "Programm", "description": "Beschreibung",
+                  "participants": "Teilnehmer (nur Notiz, keine Benachrichtigung)",
+                  "reply": "Rückmeldung", "reply_due": "Rückmeldung bis", "open_end": "Ende offen"}
+        help_texts = {"location": "Leer lassen, wenn die Adresse noch unbekannt ist."}
+        widgets = {"program": forms.Textarea(attrs={"rows": 4}),
+                   "description": forms.Textarea(attrs={"rows": 4}),
+                   "reply_due": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d")}
+
+
+def _event_url(household_id, event_id):
+    return reverse("event_detail", kwargs={"household_id": household_id, "item_id": event_id})
+
+
+def _read_uploads(request):
+    files = request.FILES.getlist("files")
+    if not files or len(files) > docs.MAX_FILES or len(request.FILES.getlist("files")) != len(request.FILES):
+        raise ValueError(f"Eine bis {docs.MAX_FILES} Dateien auswählen.")
+    result = []
+    for upload in files:
+        if upload.size > docs.MAX_DOCUMENT:
+            raise ValueError("Jede Datei höchstens 10 MB.")
+        result.append((upload.name or "datei", upload.read(docs.MAX_DOCUMENT + 1)))
+    return result
+
+
+def _prefill(texts, ics_items):
+    """Initial form values from an attached calendar file or one unambiguous date."""
+    initial, hints = {}, {}
+    if ics_items:
+        first = ics_items[0]
+        initial.update(title=first.get("title", ""), start=first.get("start"))
+    joined = "\n".join(texts)
+    found = docs.suggestions(joined)
+    hints = {"dates": found["dates"], "times": found["times"], "reply_due": found["reply_due"]}
+    if "start" not in initial and found["start"]:
+        initial["start"] = found["start"]
+    if found["start_time"] and initial.get("start"):
+        initial["start_time"] = found["start_time"]
+    return initial, hints
+
+
+def _store_uploads(member, uploads):
+    """Store every upload first, so the original exists before any event does."""
+    stored, texts, ics_items, mails = [], [], [], []
+    for name, data in uploads:
+        kind, _ = docs.sniff(data, name)
+        if kind == "eml":
+            original, parts, mail = docs.store_mail(member, data, name)
+            mails.append((original, parts, mail))
+            stored += [original, *parts]
+            texts.append(mail["subject"] + "\n" + mail["text"])
+            for part in parts:
+                if part.kind == "ics":
+                    ics_items += _calendar_items(bytes(part.data))
+            continue
+        document, _ = docs.store(member, data, name)
+        stored.append(document)
+        if kind == "text":
+            texts.append(data[:docs.MAX_TEXT].decode("utf-8", "replace"))
+        elif kind == "ics":
+            ics_items += _calendar_items(data)
+    return stored, texts, ics_items, mails
+
+
+def _calendar_items(data):
+    try:
+        return parse_calendar(data, "private")
+    except Exception:  # noqa: BLE001 - an unsupported calendar only means no prefill
+        return []
+
+
+def _existing_import(request, member, mails):
+    """Re-import or reply: attach to the known event instead of creating another one."""
+    for original, parts, mail in mails:
+        event = docs.event_for_mail(member, original, mail)
+        if event is not None:
+            docs.attach_mail(member, event, original, parts)
+            return event, "known"
+        answered = docs.replied_event(member, mail)
+        if answered is not None:
+            docs.record_reply(member, answered, original)
+            return answered, "reply"
+    return None, ""
+
+
+def _initial_title(mails, initial):
+    if not initial.get("title") and mails:
+        subject = mails[0][2]["subject"]
+        for prefix in ("AW:", "WG:", "Fwd:", "FW:", "Re:"):
+            if subject.lower().startswith(prefix.lower()):
+                subject = subject[len(prefix):].strip()
+        initial["title"] = subject
+    return initial
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def invitation_import(request, household_id):
+    member = membership(request.user, household_id)
+    context = {"household": member.household}
+    if request.method == "GET":
+        return render(request, "planner/invitation_import.html", context)
+    if request.POST.get("action") == "confirm":
+        return _confirm(request, member, context)
+    try:
+        uploads = _read_uploads(request)
+        with transaction.atomic():
+            stored, texts, ics_items, mails = _store_uploads(member, uploads)
+            event, status = _existing_import(request, member, mails)
+    except ValueError as error:
+        context["error"] = str(error)
+        return render(request, "planner/invitation_import.html", context, status=400)
+    if event is not None:
+        return redirect(_event_url(household_id, event.pk) + f"?import={status}")
+    initial, hints = _prefill(texts, ics_items)
+    initial = _initial_title(mails, initial)
+    initial.setdefault("visibility", "shared")
+    context.update(stored=stored, hints=hints, mails=[m for _, _, m in mails],
+                   form=EventForm(initial=initial, inclusive_dates=True, appearance_member=member),
+                   info_form=EventInfoForm(initial={"reply": "open", "reply_due": hints["reply_due"]}
+                                           if mails or hints["reply_due"] else {}),
+                   texts=texts)
+    return render(request, "planner/invitation_import.html", context)
+
+
+def _confirm(request, member, context):
+    ids = request.POST.getlist("document")
+    stored = list(Document.objects.filter(owner=member, pk__in=ids[:docs.MAX_PARTS * docs.MAX_FILES]))
+    if not stored or len(stored) != len(set(ids)):
+        context["error"] = "Die Unterlagen fehlen. Bitte die Einladung erneut auswählen; nichts wurde angelegt."
+        return render(request, "planner/invitation_import.html", context, status=400)
+    form = EventForm(request.POST, inclusive_dates=True, appearance_member=member)
+    info_form = EventInfoForm(request.POST)
+    if not (form.is_valid() and info_form.is_valid()):
+        context.update(stored=stored, form=form, info_form=info_form, hints={})
+        return render(request, "planner/invitation_import.html", context, status=400)
+    try:
+        with transaction.atomic():
+            event_id = create_entry(member, form)
+            event = Event.objects.get(pk=event_id, owner=member)
+            info = info_form.save(commit=False)
+            info.event = event
+            if not EventInfo.objects.filter(event=event).exists():
+                info.save()
+            for document in stored:
+                docs.link(document, event=event)
+    except OperationConflict:
+        context["error"] = "Diese Übernahme wurde bereits mit anderen Angaben ausgeführt. Nichts wurde geändert."
+        return render(request, "planner/invitation_import.html", context, status=409)
+    return redirect(_event_url(member.household_id, event_id) + "?import=created")
+
+
+def event_context(member, event):
+    """Details and documents for the event page."""
+    info = EventInfo.objects.filter(event=event).first()
+    visible = list(docs.event_documents(member, event))
+    return {"info": info, "documents": visible,
+            "info_form": EventInfoForm(instance=info) if event.owner_id == member.pk else None}
+
+
+@login_required
+@require_POST
+def event_info(request, household_id, item_id):
+    member = membership(request.user, household_id)
+    event = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
+    info = EventInfo.objects.filter(event=event).first() or EventInfo(event=event)
+    form = EventInfoForm(request.POST, instance=info)
+    if not form.is_valid():
+        return HttpResponseBadRequest("Ungültige Angaben")
+    form.save()
+    return redirect(_event_url(household_id, item_id))
+
+
+@login_required
+@require_POST
+def event_documents_upload(request, household_id, item_id):
+    member = membership(request.user, household_id)
+    event = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
+    try:
+        uploads = _read_uploads(request)
+        with transaction.atomic():
+            stored, _, _, _ = _store_uploads(member, uploads)
+            for document in stored:
+                docs.link(document, event=event)
+    except ValueError as error:
+        return HttpResponseBadRequest(str(error))
+    return redirect(_event_url(household_id, item_id))
+
+
+@login_required
+@require_POST
+def document_action(request, household_id, document_id):
+    member = membership(request.user, household_id)
+    action = request.POST.get("action")
+    back = request.POST.get("event")
+    event = None
+    if back:
+        event = get_object_or_404(Event, pk=back, owner=member)
+    if action in ("share", "unshare"):
+        changed = docs.set_visibility(member, document_id, "shared" if action == "share" else "private")
+    elif action == "unlink" and event is not None:
+        changed = docs.unlink(member, document_id, event=event)
+    elif action == "delete" and request.POST.get("confirm") == "yes":
+        changed = docs.delete_document(member, document_id)
+    else:
+        return HttpResponseBadRequest("Ungültige Aktion")
+    if not changed:
+        raise Http404
+    if event is not None:
+        return redirect(_event_url(household_id, event.pk))
+    return redirect(reverse("documents", kwargs={"household_id": household_id}))
+
+
+@login_required
+def document_list(request, household_id):
+    member = membership(request.user, household_id)
+    rows = Document.objects.filter(owner=member, source__isnull=True).prefetch_related("links__event", "parts")
+    return render(request, "planner/documents.html", {"household": member.household, "rows": rows})
+
+
+def _visible_document(member, document_id):
+    return get_object_or_404(docs.visible_documents(member), pk=document_id)
+
+
+@login_required
+def document_detail(request, household_id, document_id):
+    member = membership(request.user, household_id)
+    document = _visible_document(member, document_id)
+    context = {"household": member.household, "document": document,
+               "own": document.owner_id == member.pk,
+               "events": [link.event for link in document.links.select_related("event")
+                          if link.event and docs.can_view_event(member, link.event)]}
+    if document.kind == "eml":
+        mail = docs.parse_mail(bytes(document.data))
+        context["mail"] = mail
+        context["parts"] = docs.visible_documents(member).filter(source=document)
+        if context["own"] and mail["message_id"]:
+            context["gmail"] = ("https://mail.google.com/mail/u/0/#search/rfc822msgid:" +
+                                quote(mail["message_id"].strip("<>"), safe=""))
+    elif document.kind == "text":
+        context["text"] = bytes(document.data[:docs.MAX_TEXT]).decode("utf-8", "replace")
+    context["inline_image"] = document.kind == "image" and docs.sniff(bytes(document.data[:16]))[1] in docs.INLINE_IMAGES
+    return render(request, "planner/document.html", context)
+
+
+@login_required
+def document_file(request, household_id, document_id):
+    member = membership(request.user, household_id)
+    document = _visible_document(member, document_id)
+    data = bytes(document.data)
+    _, subtype = docs.sniff(data[:16])
+    inline = document.kind == "image" and subtype in docs.INLINE_IMAGES
+    content_type = {"pdf": "application/pdf", "eml": "message/rfc822", "ics": "text/calendar"}.get(
+        document.kind, docs.INLINE_IMAGES.get(subtype, "application/octet-stream"))
+    response = HttpResponse(data, content_type=content_type)
+    disposition = "inline" if inline else "attachment"
+    response["Content-Disposition"] = f"{disposition}; filename*=UTF-8''{quote(document.filename)}"
+    response["X-Content-Type-Options"] = "nosniff"
+    response["Content-Security-Policy"] = "sandbox; default-src 'none'"
+    return response

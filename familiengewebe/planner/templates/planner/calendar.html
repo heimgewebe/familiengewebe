@@ -34,7 +34,7 @@
   {% for event in entries %}
   {% with a=event.appearance %}<div {% if section == "today" and start == today and not event.all_day %}data-begins="{{ event.start_at|date:'c' }}" data-ends="{{ event.end_at|date:'c' }}"{% endif %} class="event entry-appearance {% if event.visibility == 'private' %}private-event{% endif %}" data-entry-color="{{ a.color }}" data-important="{{ a.important|yesno:'true,false' }}" data-warning-minutes="{{ a.warning_minutes }}" data-attention-at="{{ a.attention_at }}" data-expires="{{ a.expires|yesno:'true,false' }}" data-done="{{ a.done|yesno:'true,false' }}">
     <small class="event-time">{% if event.all_day %}Ganztägig{% else %}{{ event.start_at|date:"H:i" }} – {{ event.end_at|date:"H:i" }}{% endif %}</small>
-    {% if event.owner_id == member_id %}<a class="event-title" href="{% url 'event_detail' household.id event.event_id %}?{{ nav_query }}">{{ event.title }}</a>{% else %}<span class="event-title">{{ event.title }}</span>{% endif %}
+    <a class="event-title" href="{% url 'event_detail' household.id event.event_id %}?{{ nav_query }}">{{ event.title }}</a>
     {% if event.visibility == "private" %}<small class="privacy-label">Privat</small>{% endif %}
     {% if event.id in overlaps %}<small class="overlap">Zeitüberschneidung</small>{% endif %}
     {% if a.important %}<small class="importance-mark" aria-label="Wichtig">★ Wichtig</small>{% endif %}

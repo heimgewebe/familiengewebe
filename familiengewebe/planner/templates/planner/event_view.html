@@ -1,0 +1,7 @@
+{% extends "planner/base.html" %}{% block content %}
+<p><a href="{% url 'dashboard' household.id %}?{{ nav_query }}">Zur Übersicht</a></p>
+<h1>{{ event.title }}</h1>
+<p>{% if event.start_at %}{{ event.start_at|date:"l, j. F Y, H:i" }}{% if not info.open_end %} – {{ event.end_at|date:"H:i" }}{% endif %}{% else %}{{ event.start|date:"l, j. F Y" }} (ganztägig){% endif %}</p>
+{% include "planner/event_info_view.html" %}
+{% include "planner/event_documents.html" with viewer_id=None %}
+{% endblock %}
