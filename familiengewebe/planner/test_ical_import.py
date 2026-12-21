@@ -100,6 +100,20 @@ class CalendarImportTests(TestCase):
         self.assertEqual(self.confirm(preview.context["token"]).status_code, 200)
         self.assertEqual(Event.objects.count(), 1)
 
+    def test_open_end_import_and_self_export_roundtrip(self):
+        payload = ics(entry(dates=["DTSTART;TZID=Europe/Berlin:20270102T143000"]))
+        preview = self.preview(payload, "shared")
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(self.confirm(preview.context["token"]).status_code, 200)
+        row = Event.objects.get()
+        self.assertTrue(row.open_end)
+        export = self.client.get(reverse("calendar_export", args=[self.h.pk]) + "?from=2027-01-01")
+        self.assertNotIn(b"DTEND", export.content)
+        preview = self.preview(export.content, "shared")
+        self.assertEqual(preview.status_code, 200)
+        self.assertEqual(self.confirm(preview.context["token"]).status_code, 200)
+        self.assertEqual(Event.objects.count(), 1)
+
     def test_neutral_export_fields_preserve_event_semantics(self):
         raw = ics(entry(dates=["DTSTART:20270102T100000Z", "DTEND:20270102T110000Z"],
                         extra="STATUS:CONFIRMED\r\nTRANSP:OPAQUE\r\nLOCATION:\r\nDESCRIPTION:"))

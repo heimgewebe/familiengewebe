@@ -1,6 +1,6 @@
 """Bounded, intentionally loss-aware first iCalendar import."""
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from uuid import UUID, uuid5
 
 from django.db import transaction
@@ -146,6 +146,8 @@ def _form(item, visibility):
             "start_time": item["start_time"], "end_time": item["end_time"],
             "frequency": "none", "repeat_count": 1,
             "operation_id": str(uuid5(NAMESPACE, item["uid"]))}
+    if item.get("open_end"):
+        data["open_end"] = "on"
     form = EventForm(data)
     if not form.is_valid():
         raise ValueError("Termin kann nicht verlustfrei übernommen werden.")
@@ -160,15 +162,21 @@ def parse_calendar(raw, visibility):
     specs = _structure(raw)
     validated_times = []
     for spec in specs:
-        if not {"UID", "SUMMARY", "DTSTART", "DTEND"} <= spec.keys():
-            raise ValueError("UID, Titel, Beginn und Ende sind erforderlich.")
+        if not {"UID", "SUMMARY", "DTSTART"} <= spec.keys():
+            raise ValueError("UID, Titel und Beginn sind erforderlich.")
         classification = spec.get("CLASS", ({}, "PUBLIC"))[1].upper()
         if classification not in ("PUBLIC", "PRIVATE", "CONFIDENTIAL"):
             raise ValueError("Nicht unterstützte Termin-Klassifizierung.")
         if classification == "PRIVATE" and visibility != "private":
             raise ValueError("Als privat gekennzeichnete Termine nur privat importieren.")
         start, zone, first = _time(spec["DTSTART"])
-        end, end_zone, last = _time(spec["DTEND"])
+        if "DTEND" in spec:
+            end, end_zone, last = _time(spec["DTEND"])
+        elif zone:
+            # RFC 5545: a timed event without DTEND has no known end ("Ende offen").
+            end, end_zone, last = start, zone, None
+        else:
+            end, end_zone, last = start + timedelta(days=1), zone, None
         if zone != end_zone:
             raise ValueError("Beginn und Ende benötigen dieselbe Zeitsemantik.")
         if not 1900 <= start.year <= 2100 or not 1900 <= end.year <= 2100:
@@ -198,6 +206,8 @@ def parse_calendar(raw, visibility):
                 "end": end.isoformat(), "zone": zone,
                 "start_time": first.astimezone(event_zone(zone)).strftime("%H:%M") if first else "",
                 "end_time": last.astimezone(event_zone(zone)).strftime("%H:%M") if last else ""}
+        if first and last is None:
+            item["open_end"] = True
         _form(item, visibility)
         result.append(item)
     return result

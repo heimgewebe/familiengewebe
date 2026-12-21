@@ -393,3 +393,9 @@ class InvitationTests(TestCase):
                    + b"\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
             with self.subTest(duration=duration):
                 self.assertContains(self.upload((duration.decode() + ".ics", ics)), expected)
+
+    def test_unchecked_card_stays_unchecked_after_a_form_error(self):
+        page = self.upload(("einladung.eml", invitation()))
+        failed = self.confirm(page, share=[], title="")
+        self.assertEqual(failed.status_code, 400)
+        self.assertNotRegex(failed.content.decode(), r'name="share" value="[0-9a-f-]{36}" checked')

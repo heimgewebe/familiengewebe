@@ -163,6 +163,7 @@ def invitation_import(request, household_id):
     initial = _initial_title(mails, initial)
     initial.setdefault("visibility", "shared")
     context.update(stored=stored, hints=hints, mails=[m for _, _, m in mails],
+                   shared_ids={str(d.pk) for d in stored if d.kind == "image"},
                    form=EventForm(initial=initial, inclusive_dates=True, appearance_member=member),
                    info_form=EventInfoForm(initial={**hints["info"], **({"reply": "open", "reply_due": hints["reply_due"]}
                                            if mails or hints["reply_due"] else {})}),
@@ -180,7 +181,9 @@ def _confirm(request, member, context):
     form = EventForm(data, inclusive_dates=True, appearance_member=member)
     info_form = EventInfoForm(data)
     if not (form.is_valid() and info_form.is_valid()):
-        context.update(stored=stored, form=form, info_form=info_form, hints={})
+        # Keep the user's sharing choice; defaults apply only to the first preview.
+        context.update(stored=stored, form=form, info_form=info_form, hints={},
+                       shared_ids=set(request.POST.getlist("share")))
         return render(request, "planner/invitation_import.html", context, status=400)
     try:
         with transaction.atomic():
