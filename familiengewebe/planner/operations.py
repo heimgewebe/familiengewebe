@@ -20,7 +20,7 @@ from .services import (OperationConflict, completion, create_entry, update_event
 MODELS = {"event": Event, "task": Task, "shopping": ShoppingItem}
 FORMS = {"event": EventForm, "task": TaskForm, "shopping": ShoppingForm}
 CREATE_FIELDS = {
-    "event": {"title", "start", "end", "start_time", "end_time", "zone", "frequency", "repeat_count"},
+    "event": {"title", "start", "end", "start_time", "end_time", "open_end", "zone", "frequency", "repeat_count"},
     "task": {"title", "due", "frequency"},
     "shopping": {"title", "quantity"},
 }
@@ -84,7 +84,10 @@ def check_field_values(fields, *, skip=()):
     for key, value in fields.items():
         if key in skip:
             continue
-        if key == "repeat_count":
+        if key == "open_end":
+            if type(value) is not bool:
+                raise InvalidOperation
+        elif key == "repeat_count":
             if type(value) is not int or not 1 <= value <= MAX_REPEAT_COUNT:
                 raise InvalidOperation
         else:

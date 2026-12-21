@@ -54,6 +54,32 @@ class GmailSourceTests(unittest.TestCase):
         with self.assertRaisesRegex(g.GmailError, "Lesescope"):
             g.GmailSource(GMAIL, opener=opener).search("Hochzeit")
 
+    def test_named_profile_never_falls_back_to_default_browser(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(g.os.environ, {"FAMILIENGEWEBE_GMAIL_BROWSER_PROFILE": folder}):
+            with patch.object(g, "setup") as setup:
+                with self.assertRaises(SystemExit):
+                    g.main(["setup", "unused"])
+                setup.assert_not_called()
+                (Path(folder) / "Local State").write_text("{}")
+                setup.return_value = "test"
+                with patch("builtins.print"):
+                    g.main(["setup", "unused"])
+                with patch("subprocess.Popen") as chrome:
+                    chrome.return_value.wait.return_value = 0
+                    self.assertTrue(setup.call_args.kwargs["open_browser"]("https://example.invalid"))
+                    self.assertIn("--user-data-dir=" + folder, chrome.call_args.args[0])
+
+    def test_refresh_failure_is_distinct_from_invalid_search(self):
+        opener = Mock()
+        def bad_request():
+            return HTTPError("x", 400, "bad", {}, io.BytesIO(b"private"))
+        opener.open.side_effect = [bad_request(), Response(TOKEN), bad_request()]
+        source = g.GmailSource(GMAIL, opener=opener)
+        with self.assertRaisesRegex(g.GmailError, "Token-Erneuerung"):
+            source.search("x")
+        with self.assertRaisesRegex(g.GmailError, "Suchsyntax"):
+            source.search("x")
+
     def test_search_returns_headers_only(self):
         opener = Mock()
         opener.open.side_effect = [Response(TOKEN), Response({"messages": [{"id": "18c0ffee00"}, {"id": "../x"}]}),
@@ -137,6 +163,14 @@ class AdapterInvitationTests(unittest.TestCase):
         self.assertTrue(request.headers["Content-type"].startswith("multipart/form-data; boundary="))
         self.assertIn(MAIL, request.data)
         self.assertIn(b'{"action": "preview"}', request.data)
+
+    def test_selection_and_default_privacy(self):
+        for ids in (None, ["12345678-1234-1234-1234-123456789abc"]):
+            self.opener.open.return_value = Response({"schema_version": 1, "status": "created"})
+            invitation_action(self.client, self.gmail, "create", "18c0ffee00", share_ids=ids)
+            body = self.opener.open.call_args.args[0].data.replace(b" ", b"")
+            self.assertIn(b'"share":"none"', body)
+            self.assertEqual(b'"share_ids"' in body, bool(ids))
 
     def test_create_binds_operation_and_reports_field_errors(self):
         detail = json.dumps({"error": "invalid_fields", "fields": {"title": ["Pflichtfeld"]}}).encode()

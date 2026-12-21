@@ -316,7 +316,9 @@ class InvitationTests(TestCase):
         self.assertContains(view, "18. Januar 2027")
 
     def test_card_shared_on_import_mail_stays_private(self):
-        self.confirm(self.upload(("einladung.eml", invitation())))
+        page = self.upload(("einladung.eml", invitation()))
+        self.assertNotRegex(page.content.decode(), r'name="share" value="[0-9a-f-]{36}" checked')
+        self.confirm(page, share=[str(Document.objects.get(kind="image").pk)])
         self.assertEqual(Document.objects.get(kind="image").visibility, "shared")
         self.assertEqual(Document.objects.get(kind="eml").visibility, "private")
         event = Event.objects.get()

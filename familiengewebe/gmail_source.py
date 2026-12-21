@@ -73,8 +73,12 @@ def _json(opener, request, timeout=20):
     except HTTPError as exc:
         with exc:
             status = exc.code
-        if status in (400, 401, 403):
-            raise GmailError("Gmail-Zugang abgelehnt oder widerrufen; Einrichtung erneut ausführen.") from None
+        if status in (400, 401) and request.full_url == TOKEN:
+            raise GmailError("Google lehnt die Token-Erneuerung ab. Ablauf, Widerruf, Testmodus und Client prüfen.") from None
+        if status == 400:
+            raise GmailError("Gmail-Anfrage ungültig. Suchsyntax prüfen.") from None
+        if status in (401, 403):
+            raise GmailError("Gmail-Zugriff abgelehnt. Berechtigung und API-Status prüfen.") from None
         if status == 404:
             raise GmailError("Mail nicht gefunden.") from None
         raise GmailError("Gmail nicht erreichbar.") from None
@@ -224,10 +228,11 @@ def setup(client_file, *, target=None, opener=None, open_browser=webbrowser.open
                                   "scope": SCOPE, "access_type": "offline", "prompt": "consent",
                                   "state": state, "code_challenge": challenge,
                                   "code_challenge_method": "S256"})
-    print("Browser öffnet sich. Falls nicht, diese Adresse öffnen:\n" + url, file=sys.stderr)
-    open_browser(url)
     server.timeout = 300
     try:
+        # Never log OAuth URLs or silently fall back to another browser profile.
+        if not open_browser(url):
+            raise GmailError("Anmeldefenster konnte nicht geöffnet werden.")
         # A few stray requests (e.g. favicon) are tolerated; the wait is bounded.
         for _ in range(10):
             server.handle_request()
@@ -245,12 +250,17 @@ def setup(client_file, *, target=None, opener=None, open_browser=webbrowser.open
         raise GmailError("Google hat kein dauerhaftes Token geliefert; Einrichtung wiederholen.")
     target = Path(target or default_path())
     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    temporary = target.with_suffix(".tmp")
-    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as stream:
-        json.dump({"client_id": client_id, "client_secret": client_secret,
-                   "refresh_token": value["refresh_token"], "scope": SCOPE}, stream)
-    os.replace(temporary, target)
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode="w", dir=target.parent, delete=False, encoding="utf-8") as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump({"client_id": client_id, "client_secret": client_secret,
+                       "refresh_token": value["refresh_token"], "scope": SCOPE}, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.replace(temporary, target)
+        finally:
+            temporary.unlink(missing_ok=True)
     return target
 
 
@@ -259,7 +269,28 @@ def main(argv=None):
     if len(argv) != 2 or argv[0] != "setup":
         raise SystemExit("Aufruf: python -m familiengewebe.gmail_source setup <client_secret.json>")
     try:
-        target = setup(argv[1])
+        personal = Path.home() / ".local/share/grabowski/personal-chrome"
+        profile = os.environ.get("FAMILIENGEWEBE_GMAIL_BROWSER_PROFILE") or (str(personal) if personal.is_dir() else None)
+        if profile:
+            import shutil
+            import subprocess
+            if not Path(profile).is_absolute() or not (Path(profile) / "Local State").is_file():
+                raise GmailError("Vorhandenes persönliches Chrome-Profil prüfen.")
+
+            def launch(url):
+                executable = shutil.which("google-chrome-stable") or str(
+                    Path("/etc/profiles/per-user") / Path.home().name / "bin/google-chrome-stable")
+                browser = subprocess.Popen([executable, "--user-data-dir=" + profile, url],
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                try:
+                    return browser.wait(timeout=1) == 0
+                except subprocess.TimeoutExpired:
+                    from threading import Thread
+                    Thread(target=browser.wait, daemon=True).start()
+                    return True
+            target = setup(argv[1], open_browser=launch)
+        else:
+            target = setup(argv[1])
     except (OSError, ValueError, GmailError) as exc:
         raise SystemExit(f"Einrichtung fehlgeschlagen: {exc}") from None
     print(f"Gmail-Lesezugang gespeichert: {target}")

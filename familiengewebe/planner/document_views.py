@@ -163,7 +163,7 @@ def invitation_import(request, household_id):
     initial = _initial_title(mails, initial)
     initial.setdefault("visibility", "shared")
     context.update(stored=stored, hints=hints, mails=[m for _, _, m in mails],
-                   shared_ids={str(d.pk) for d in stored if d.kind == "image"},
+                   shared_ids=set(),
                    form=EventForm(initial=initial, inclusive_dates=True, appearance_member=member),
                    info_form=EventInfoForm(initial={**hints["info"], **({"reply": "open", "reply_due": hints["reply_due"]}
                                            if mails or hints["reply_due"] else {})}),

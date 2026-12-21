@@ -56,7 +56,7 @@ class InvitationAssistantTests(TestCase):
         self.assertEqual(set(Document.objects.values_list("visibility", flat=True)), {"private"})
 
     def test_create_shares_only_the_card_and_is_idempotent(self):
-        first = self.create().json()
+        first = self.create(share="card").json()
         self.assertEqual(first["status"], "created")
         event = Event.objects.get()
         self.assertTrue(event.open_end)
@@ -68,6 +68,30 @@ class InvitationAssistantTests(TestCase):
         self.assertEqual((again["status"], again["event_id"]), ("known", first["event_id"]))
         self.assertEqual(Event.objects.count(), 1)
         self.assertEqual(self.post({"action": "preview"}).json()["status"], "known")
+
+    def test_only_selected_attachment_shared_never_mail_or_others(self):
+        mail = invitation(extra=b"%PDF-1.4 test")
+        preview = self.post({"action": "preview"}, mail).json()
+        selected = next(p["id"] for p in preview["attachments"] if p["kind"] == "pdf")
+        for invalid in ([preview["document_id"]], [str(uuid4())], [selected, selected]):
+            self.assertEqual(self.create(mail, share_ids=invalid).status_code, 400)
+        self.assertFalse(Event.objects.exists())
+        self.assertEqual(self.create(mail, share_ids=[selected], info={"reply": "yes"}).status_code, 200)
+        self.assertEqual(EventInfo.objects.get().reply, "yes")
+        self.assertEqual(list(Document.objects.filter(visibility="shared").values_list("kind", flat=True)), ["pdf"])
+        Document.objects.filter(pk=selected).update(visibility="private")
+        self.assertEqual(self.create(mail, share_ids=[selected]).json()["status"], "known")
+        self.assertFalse(Document.objects.filter(visibility="shared").exists())
+
+    def test_no_implicit_sharing_or_ambiguous_card(self):
+        from email import message_from_bytes, policy
+        from .test_documents import PNG
+        mail = message_from_bytes(invitation(), policy=policy.default)
+        mail.add_attachment(PNG + b"2", maintype="image", subtype="png", filename="other.png")
+        self.assertEqual(self.create(mail.as_bytes(), share="card").status_code, 400)
+        self.assertEqual(self.create(mail.as_bytes()).status_code, 200)
+        self.assertEqual(Document.objects.filter(kind="image").count(), 2)
+        self.assertFalse(Document.objects.filter(visibility="shared").exists())
 
     def test_private_event_shares_nothing(self):
         self.create(visibility="private")

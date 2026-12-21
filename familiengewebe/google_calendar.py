@@ -240,6 +240,10 @@ def parse_event(raw, href, config, first, last):
     identity = "fg" + sha(config.connection + "\0" + uid)
     if not in_window:
         return identity, None
+    # Google does not document endTimeUnspecified as writable. Preserve the
+    # zero-length compatibility projection and label the uncertainty visibly.
+    if "DTEND" not in event:
+        title += " (Ende offen)"
     payload = {"summary": title, "start": start_point, "end": end_point,
                "visibility": "private", "transparency": "opaque",
                "reminders": {"useDefault": False}}

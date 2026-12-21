@@ -899,6 +899,24 @@ class FullListTests(PersonalAssistantTests):
         for group in ("events","tasks","shopping"):
             self.assertEqual({row["title"] for row in shared[group]["items"]},{"Shared"})
 
+    def test_explicit_open_end_roundtrip(self):
+        path = reverse("calendar_assistant")
+        full = issue_device(self.a, self.ma.pk, "Full", scope="personal_full")
+        fields = dict(title="Offen", start="2027-01-02", start_time="14:30", open_end=True)
+        create = dict(action="create", kind="event", visibility="private", operation_id=str(uuid4()))
+        for value in ("true", 1, None):
+            self.assertEqual(self.post(dict(create, fields=dict(fields, open_end=value)), path, full).status_code, 400)
+        row = self.post(dict(create, fields=fields), path, full).json()["event"]
+        self.assertTrue(row["open_end"])
+        self.assertEqual(row["start_at"], row["end_at"])
+        edit = dict(action="update", kind="event", item_id=row["id"])
+        for incomplete in ({"end": "2027-01-03"}, {"open_end": False}):
+            self.assertEqual(self.post(dict(edit, fields=incomplete, operation_id=str(uuid4())), path, full).status_code, 400)
+        for changes, expected in (({"title": "Umbenannt"}, True), ({"end_time": "17:00"}, False),
+                                  ({"open_end": True}, True)):
+            row = self.post(dict(edit, fields=changes, operation_id=str(uuid4())), path, full).json()["event"]
+            self.assertIs(row.get("open_end", False), expected)
+
     def test_day_plan_open_end_is_never_a_gap_or_a_collision(self):
         from datetime import datetime, timedelta, timezone
         path = reverse("calendar_assistant")
@@ -912,6 +930,7 @@ class FullListTests(PersonalAssistantTests):
         Event.objects.create(owner=self.ma, title="Später", visibility="shared", start=day, end=day,
                              start_at=later, end_at=later + timedelta(hours=1), zone="Europe/Berlin")
         plan = self.get(path, full, plan="day", days="1", **{"from": day.isoformat()}).json()
+        self.assertTrue(plan["events"]["items"][0]["open_end"])
         self.assertEqual(plan["unoccupied_timed_intervals"], [
             {"start_at": "2027-01-01T23:00:00Z", "end_at": "2027-01-02T13:30:00Z"}])
         self.assertEqual(plan["overlapping_timed_intervals"], [])

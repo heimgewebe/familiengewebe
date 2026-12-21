@@ -66,11 +66,29 @@ Hochzeit“ läuft so: Suche (nur Betreff, Absender, Datum) → `preview`
 (Originalmail mit allen Anhängen wird privat gespeichert; Text, Anhänge,
 Vorschläge und lokal per OCR gelesener Kartentext) → nach Bestätigung
 `create`. Bereits übernommene Mails und Antworten darauf melden
-`known`/`followup` und legen keinen zweiten Termin an. Mit
-`share_card=true` wird nur die Karte (Bilder) für die Familie freigegeben,
-die Originalmail bleibt privat. Keine Antwortmail, keine Benachrichtigung.
+`known`/`followup` und legen keinen zweiten Termin an. Neue Anhänge bleiben privat.
+Für einen gemeinsamen Termin nur bestätigte Anhang-IDs der Vorschau in
+`share_ids` auswählen. Die Sichtbarkeit gilt für das Dokument an allen
+Verknüpfungen. `share_card=true` erfordert genau ein Bild und keine ID-Liste.
+Ein erneuter Import ändert Freigaben und manuell gepflegte Angaben nicht.
+`reply` speichert den Status (leer, open, replied, yes, maybe, no), `zone`
+die IANA-Zeitzone. Bei `open_end=true` ist der Endzeitpunkt unbekannt.
+Gleiche Start- und Endzeit dienen älteren Clients als Platzhalter. Keine Antwortmail, keine Benachrichtigung.
 
-Gmail-Lesezugang einmalig einrichten (kostenlos):
+Bei Schemaänderungen den gebauten Adapter aktivieren und den Tunnel neu laden.
+Im angemeldeten ChatGPT unter Plugins die bestehende Verbindung aktualisieren.
+In einer neuen Unterhaltung Katalog und lesenden Aufruf prüfen. Ein lokales
+`tools/list` allein belegt keine Synchronisierung.
+
+Bestehende Gmail-Konfiguration weiterverwenden. Vor einer nötigen
+Neuanmeldung `FAMILIENGEWEBE_GMAIL_BROWSER_PROFILE` auf das vorhandene
+persönliche Chrome-Benutzerdatenverzeichnis setzen. Ohne Angabe verwendet
+der Client das vorhandene persönliche Grabowski-Profil. Der Standardbrowser
+wird nur auf Rechnern ohne dieses Profil verwendet. Bei externen Projekten im Testmodus gilt für
+Gmail eine Frist von sieben Tagen ab Zustimmung. Die Warnung „ungeprüft“
+allein sagt nichts über diesen Status aus. [Google-Dokumentation](https://developers.google.com/identity/protocols/oauth2#expiration)
+
+Ersteinrichtung für neue Installationen
 
 1. In der Google Cloud Console ein **neues** Projekt anlegen und bei der
    Einrichtung der Zielgruppe (Audience) **„Persönlich“/Personal** wählen.
@@ -87,5 +105,6 @@ Gmail-Lesezugang einmalig einrichten (kostenlos):
    mit `{"command": ["python3", "<heim-pc>/scripts/document_text_engine.py", "extract"]}`.
    Bilder werden nur für den Lauf in ein privates Verzeichnis geschrieben.
 
-Widerruf: in den Google-Kontoeinstellungen unter Drittanbieter-Zugriff
-oder durch Löschen von `gmail.json`.
+Zum Widerruf in den Google-Kontoeinstellungen den Drittanbieter-Zugriff
+entfernen. Vorher Auswirkungen auf weitere Clients desselben Projekts prüfen.
+Lokales Entfernen von `gmail.json` und Neustart trennen nur diesen Adapter.

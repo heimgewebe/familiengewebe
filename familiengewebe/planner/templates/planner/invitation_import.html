@@ -17,7 +17,7 @@
 {% for document in stored %}<input type="hidden" name="document" value="{{ document.id }}">{% endfor %}
 <fieldset><legend>Für die Familie freigeben (nur bei gemeinsamem Termin)</legend>
 {% for document in stored %}{% if document.kind != "eml" %}<label><input type="checkbox" name="share" value="{{ document.id }}" {% if document.pk|stringformat:"s" in shared_ids %}checked{% endif %}> {{ document.filename }}</label><br>{% endif %}{% endfor %}
-<small class="help">Die Originalmail und Antworten bleiben immer privat.</small></fieldset>
+<small class="help">Nur ausgewählte Dateien werden für den Haushalt sichtbar. Die Freigabe gilt an allen Verknüpfungen. Originalmails bleiben privat.</small></fieldset>
 {% include "planner/event_fields.html" %}
 {{ info_form.non_field_errors }}{% for field in info_form %}{% include "planner/field.html" %}{% endfor %}
 <button class="primary">Termin anlegen</button></form>
