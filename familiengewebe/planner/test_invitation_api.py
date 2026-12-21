@@ -59,6 +59,7 @@ class InvitationAssistantTests(TestCase):
         self.assertEqual(EventInfo.objects.get(event=event).location, "Testsaal")
         self.assertEqual(Document.objects.get(kind="image").visibility, "shared")
         self.assertEqual(Document.objects.get(kind="eml").visibility, "private")
+        self.assertEqual({d["kind"]: d["visibility"] for d in first["documents"]}, {"image": "shared", "eml": "private"})
         again = self.create().json()
         self.assertEqual((again["status"], again["event_id"]), ("known", first["event_id"]))
         self.assertEqual(Event.objects.count(), 1)

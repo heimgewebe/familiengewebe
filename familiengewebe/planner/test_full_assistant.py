@@ -898,3 +898,20 @@ class FullListTests(PersonalAssistantTests):
         shared=get("shared",True).json()
         for group in ("events","tasks","shopping"):
             self.assertEqual({row["title"] for row in shared[group]["items"]},{"Shared"})
+
+    def test_day_plan_open_end_is_never_a_gap_or_a_collision(self):
+        from datetime import datetime, timedelta, timezone
+        path = reverse("calendar_assistant")
+        full = issue_device(self.a, self.ma.pk, "Full", scope="personal_full")
+        day = date(2027, 1, 2)
+        begin = datetime(2027, 1, 2, 13, 30, tzinfo=timezone.utc)
+        Event.objects.create(owner=self.ma, title="Feier", visibility="shared", start=day, end=day,
+                             start_at=begin, end_at=begin + timedelta(minutes=1), zone="Europe/Berlin",
+                             open_end=True)
+        later = begin + timedelta(hours=2)
+        Event.objects.create(owner=self.ma, title="Später", visibility="shared", start=day, end=day,
+                             start_at=later, end_at=later + timedelta(hours=1), zone="Europe/Berlin")
+        plan = self.get(path, full, plan="day", days="1", **{"from": day.isoformat()}).json()
+        self.assertEqual(plan["unoccupied_timed_intervals"], [
+            {"start_at": "2027-01-01T23:00:00Z", "end_at": "2027-01-02T13:30:00Z"}])
+        self.assertEqual(plan["overlapping_timed_intervals"], [])

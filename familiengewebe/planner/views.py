@@ -433,23 +433,28 @@ def _daily_plan(member, start, end, events, projection, *, shared_only):
     if not projection["truncated"]:
         first = local_instant(start, time.min, HOUSEHOLD_ZONE)
         last = local_instant(end, time.min, HOUSEHOLD_ZONE)
-        intervals = sorted((max(first, event.start_at), min(last, event.end_at))
+        # An open end ("Ende offen") occupies the rest of the window for gaps,
+        # but is never reported as a collision with what follows.
+        intervals = sorted((max(first, event.start_at),
+                            last if getattr(event, "open_end", False) else min(last, event.end_at),
+                            min(last, event.end_at))
                            for event in events if not event.all_day
-                           and event.start_at < last and event.end_at > first)
+                           and event.start_at < last and (event.end_at > first or getattr(event, "open_end", False)))
         gaps = []
         overlaps = []
-        cursor = first
-        for begin, finish in intervals:
+        cursor = known = first
+        for begin, finish, known_finish in intervals:
             if begin > cursor:
                 gaps.append({"start_at": cursor, "end_at": begin})
-            elif begin < cursor:
+            elif begin < known:
                 # Union of actual collisions, including nested and triple bookings.
-                until = min(finish, cursor)
+                until = min(known_finish, known)
                 if overlaps and overlaps[-1]["end_at"] >= begin:
                     overlaps[-1]["end_at"] = max(overlaps[-1]["end_at"], until)
                 else:
                     overlaps.append({"start_at": begin, "end_at": until})
             cursor = max(cursor, finish)
+            known = max(known, known_finish)
         if cursor < last:
             gaps.append({"start_at": cursor, "end_at": last})
     result["unoccupied_timed_intervals"] = gaps

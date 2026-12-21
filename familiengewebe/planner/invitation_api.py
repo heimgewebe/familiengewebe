@@ -17,7 +17,7 @@ from . import documents as docs
 from .calendar_devices import Scope, authenticate_device
 from .document_views import EventInfoForm, _calendar_items, _prefill
 from .forms import EventForm
-from .models import Event, EventInfo, Membership
+from .models import Document, Event, EventInfo, Membership
 from .operations import InvalidOperation, parse_uuid
 from .services import OperationConflict, create_entry
 from .widget_views import _credentials, unauthorized
@@ -150,7 +150,9 @@ def _create(member, raw, data):
                 for part in parts:
                     if part.kind == "image":
                         docs.set_visibility(member, part.pk, "shared")
-    visible = {d.pk: d.visibility for d in [original, *parts]}
+    # Report what is stored now, never a stale in-memory visibility.
+    visible = dict(Document.objects.filter(pk__in=[d.pk for d in [original, *parts]])
+                   .values_list("pk", "visibility"))
     return JsonResponse({"schema_version": 1, "status": status, "operation_id": str(operation),
                          **_event_summary(event),
                          "documents": [{"filename": d.filename, "kind": d.kind, "visibility": visible[d.pk]}
