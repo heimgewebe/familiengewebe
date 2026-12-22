@@ -113,6 +113,22 @@ def _forms(start, member=None):
             "shopping": ShoppingForm(auto_id="id_shopping_%s", appearance_member=member)}
 
 
+DONE_SHOPPING_SHOWN = 30
+
+
+def _shopping_rows(member, search, role, section):
+    """Open and completed items, each with one extra row when more exist."""
+    items = visible(ShoppingItem, member).filter(title__icontains=search).select_related("owner", "assignee__user")
+    if role:
+        items = by_responsibility(items, member, role)
+    waiting = items.filter(done=False)
+    if section == "today":
+        waiting = waiting.order_by("-important", "created_at", "id")
+    # Completion sets reminder_since: newest first, older ones stay searchable.
+    done = items.filter(done=True).order_by(F("reminder_since").desc(nulls_last=True), "-created_at", "id")
+    return list(waiting[:201]), list(done[:(200 if search else DONE_SHOPPING_SHOWN) + 1])
+
+
 def _context(member, start, end, forms=None, mode="week", section="", create="", query=None):
     query = query or {}
     search, role = query.get("q", ""), query.get("responsibility")
@@ -147,14 +163,10 @@ def _context(member, start, end, forms=None, mode="week", section="", create="",
                             When(important=True, then=Value(2)), default=Value(3))
             rows = rows.order_by("done", priority, F("due").asc(nulls_last=True), "created_at", "id")
         tasks = list(rows[:201])
-    shopping = []
+    shopping, bought = [], []
     if section in ("", "today", "shopping"):
-        items = visible(ShoppingItem, member).filter(title__icontains=search).select_related("owner", "assignee__user")
-        if role:
-            items = by_responsibility(items, member, role)
-        if section == "today":
-            items = items.order_by("done", "-important", "created_at", "id")
-        shopping = list(items[:201])
+        shopping, bought = _shopping_rows(member, search, role, section)
+    bought_limit = 200 if search else DONE_SHOPPING_SHOWN
     today = timezone.localdate()
     calendar_focus = today if section == "calendar" and start <= today < end else start
     return {"household": member.household, "member_id": member.pk, "start": start, "end": end,
@@ -164,18 +176,18 @@ def _context(member, start, end, forms=None, mode="week", section="", create="",
             "nav_query": _navigation(start, mode, section, query), "list_query": search,
             "task_role": role, "filter_url": _navigation(start, mode, section, {"q": search} if search else None),
             "task_open_more": len(tasks) > 200 and not tasks[200].done,
-            "shopping_open_more": len(shopping) > 200 and not shopping[200].done,
+            "shopping_open_more": len(shopping) > 200,
             "task_done_more": len(tasks) > 200 and tasks[200].done,
-            "shopping_done_more": len(shopping) > 200 and shopping[200].done,
+            "shopping_done_more": len(bought) > bought_limit,
             "overlaps": overlaps, "month_padding": range(start.weekday()) if mode == "month" else [],
             "section": section, "today": today, "calendar_focus": calendar_focus, "create": create,
             "open_tasks": [row for row in tasks[:200] if not row.done],
             "done_tasks": [row for row in tasks[:200] if row.done],
-            "open_shopping": [row for row in shopping[:200] if not row.done],
-            "done_shopping": [row for row in shopping[:200] if row.done],
-            "tasks": tasks[:200], "shopping": shopping[:200],
+            "open_shopping": shopping[:200],
+            "done_shopping": bought[:bought_limit],
+            "tasks": tasks[:200], "shopping": shopping[:200] + bought[:bought_limit],
             "shopping_suggestions": shopping_suggestions(member) if section in ("", "today", "shopping") else [],
-            "truncated": max(len(events), len(deadlines), len(tasks), len(shopping)) > 200,
+            "truncated": max(len(events), len(deadlines), len(tasks), len(shopping), len(bought)) > 200,
             "invalid_event_count": len(invalid),
             "repairable_events": [e for e in invalid if e.owner_id == member.pk],
             "forms": forms or _forms(calendar_focus if section == "calendar" else today if start <= today < end else start,
@@ -628,6 +640,11 @@ def _expanded(row):
         return [], True
 
 
+def _event_heading(row, invalid):
+    """What the owner reads before editing; an invalid stored event has no honest date."""
+    return {"invalid_event": invalid, "schedule": "" if invalid else schedule_text(row)}
+
+
 def _event_detail_page(request, member, row, nav):
     invalid = False
     selected = request.GET.get("occurrence_date")
@@ -644,7 +661,7 @@ def _event_detail_page(request, member, row, nav):
         except (ValueError, OverflowError):
             return HttpResponse("Ungültiges Serienvorkommen", status=400)
     return render(request, "planner/event.html", {"household": member.household, "event": row, "nav_query": nav,
-                  "form": form, "occurrences": occurrences, "invalid_event": invalid or invalid_series,
+                  "form": form, "occurrences": occurrences, **_event_heading(row, invalid or invalid_series),
                   "preparation": PreparationForm(auto_id="prep_%s", initial={"revision": row.revision}),
                   "linked": row.preparations.filter(owner=member, done=False),
                   "selected_occurrence": selected, "occurrence_form": selected_form,
@@ -673,7 +690,7 @@ def _event_detail_changes(request, member, row, nav, action):
                     "form": EventForm(instance=row, inclusive_dates=True, appearance_member=member,
                                       edit_appearance=True),
                     "occurrences": list(expand(row)), "selected_occurrence": selected,
-                    "occurrence_form": selected_form}, status=400)
+                    "occurrence_form": selected_form, **_event_heading(row, False)}, status=400)
             return occurrence_form_changes(row, selected, selected_form)
         except (ValueError, OverflowError):
             return HttpResponse("Ungültiges Serienvorkommen", status=400)
@@ -686,7 +703,7 @@ def _event_detail_changes(request, member, row, nav, action):
             occurrences, invalid = _expanded(persisted)
             return render(request, "planner/event.html", {"household": member.household,
                 "event": persisted, "nav_query": nav, "form": form, "occurrences": occurrences,
-                "invalid_event": invalid}, status=400)
+                **_event_heading(persisted, invalid)}, status=400)
         return event_form_changes(form)
     return HttpResponse("Ungültige Aktion", status=400)
 
