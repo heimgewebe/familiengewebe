@@ -26,11 +26,10 @@
     field.addEventListener("input", () => { if (hex.test(field.value)) picker.value = field.value; });
     field.after(picker);
   }
-  const colored = Array.from(document.querySelectorAll("[data-entry-color]"));
   function updateColors() {
     const base = dark.matches ? [34, 55, 47] : [246, 244, 239];
     const weight = dark.matches ? 0.42 : 0.30;
-    for (const el of colored) {
+    for (const el of document.querySelectorAll("[data-entry-color]")) {
       const value = el.dataset.entryColor;
       if (!hex.test(value || "")) continue;
       const rgb = [1,3,5].map(i => parseInt(value.slice(i,i+2),16));
@@ -43,7 +42,7 @@
       el.classList.add("custom-entry-color");
     }
   }
-  const entries = Array.from(document.querySelectorAll(".entry-appearance[data-important='true']"));
+  let entries = Array.from(document.querySelectorAll(".entry-appearance[data-important='true']"));
   const storeMode = document.getElementById("in-store");
   if (storeMode) {
     // A single tab-local preference, no list content or personal identifiers.
@@ -53,8 +52,8 @@
       try { sessionStorage.setItem(key, storeMode.checked ? "1" : "0"); } catch (_) {}
     });
   }
-  const past = document.querySelector("details.past");
-  const calendar = [...document.querySelectorAll("[data-begins]")];
+  let past = document.querySelector("details.past");
+  let calendar = [...document.querySelectorAll("[data-begins]")];
   // An open end ("Ende offen") has no data-ends: never past, "Jetzt" once started.
   const ends = (row) => row.dataset.ends ? Date.parse(row.dataset.ends) : Infinity;
   function updateAgenda(now) {
@@ -113,6 +112,14 @@
   updateColors();
   dark.addEventListener("change", updateColors);
   updateAttention();
+  // lists.js replaces parts of the page after a list action.
+  document.addEventListener("planner:updated", () => {
+    entries = Array.from(document.querySelectorAll(".entry-appearance[data-important='true']"));
+    past = document.querySelector("details.past");
+    calendar = [...document.querySelectorAll("[data-begins]")];
+    updateColors();
+    updateAttention();
+  });
   if (entries.length || calendar.length) {
     // Update only the visible page; no extra worker or notification timer.
     setInterval(() => { if (!document.hidden) updateAttention(); }, 60000);

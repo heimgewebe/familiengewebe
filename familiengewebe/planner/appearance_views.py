@@ -2,7 +2,7 @@
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.http import Http404, HttpResponse
+from django.http import Http404
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from uuid import UUID
@@ -11,6 +11,7 @@ from django.views.decorators.http import require_http_methods
 from .appearance import normalize_color, validate_themes, MAX_WARNING_MINUTES
 from .models import Membership, Event, Task, ShoppingItem
 from .services import membership, update_event, update_item
+from .stale import stale_page
 
 
 ENTRY_MODELS = {"event": Event, "task": Task, "shopping": ShoppingItem}
@@ -77,7 +78,7 @@ def appearance_settings(request, household_id):
                     else:
                         changed = update_item(row, ENTRY_MODELS[kind], entry.pk, revision, changes)
                     if not changed:
-                        return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
+                        return stale_page(request, member, request.get_full_path())
                     return redirect(detail)
                 elif entry is not None:
                     raise ValidationError("Ungültige Eintragsänderung.")

@@ -8,10 +8,11 @@ from django.contrib.auth.decorators import login_required
 from django.http import HttpResponse, JsonResponse, Http404, HttpResponseNotAllowed
 from django.shortcuts import render, redirect, get_object_or_404
 from django.utils import timezone
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_GET, require_POST, require_http_methods
 from .models import Membership, Event, Task, ShoppingItem, ChangeNotice
 from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm, PreparationForm
 from .services import create_preparation, task_context, by_responsibility, reply_deadlines
+from .services import has_open_duplicate, shopping_suggestions
 from .services import (set_responsibility, membership, visible, ordered_tasks, calendar, task_deadlines,
                        create_entry, completion, update_event, update_item, remove_item, OperationConflict,
                        occurrence_form, occurrence_form_changes, occurrence_changes, event_form_changes)
@@ -20,7 +21,16 @@ from .ical_export import serialize_calendar
 from .pwa_views import offline_binding
 from .appearance import appearance_requested, attach_plan_list_appearance
 from .document_views import event_context
+from .stale import stale_page
 from .documents import can_view_event
+
+
+# Fixed texts only: redirects carry a key, never entry data.
+NOTICES = {
+    "changed": "Der Eintrag wurde inzwischen geändert. Hier steht der aktuelle Stand.",
+    "duplicate": "Der Artikel stand schon auf der Liste und ist jetzt doppelt. "
+                 "Über das Stift-Symbol kannst du ihn ändern oder löschen.",
+}
 
 
 def private_responses(get_response):
@@ -164,6 +174,7 @@ def _context(member, start, end, forms=None, mode="week", section="", create="",
             "open_shopping": [row for row in shopping[:200] if not row.done],
             "done_shopping": [row for row in shopping[:200] if row.done],
             "tasks": tasks[:200], "shopping": shopping[:200],
+            "shopping_suggestions": shopping_suggestions(member) if section in ("", "today", "shopping") else [],
             "truncated": max(len(events), len(deadlines), len(tasks), len(shopping)) > 200,
             "invalid_event_count": len(invalid),
             "repairable_events": [e for e in invalid if e.owner_id == member.pk],
@@ -207,6 +218,7 @@ def dashboard(request, household_id):
                            create=request.GET.get("create", ""), query=_list_query(request, section))
     except (ValueError, OverflowError):
         return HttpResponse("Ungültiger Zeitraum", status=400)
+    context["notice"] = NOTICES.get(request.GET.get("notice"))
     if section == "today" and start == timezone.localdate():
         from .reminders import recent
         context["reminders"] = recent(member, timezone.now())
@@ -233,10 +245,14 @@ def add(request, household_id, kind):
     form = classes[kind](request.POST, auto_id="id_" + kind + "_%s", appearance_member=member, **options)
     if form.is_valid():
         try:
-            create_entry(member, form)
+            item_id = create_entry(member, form)
         except OperationConflict:
-            return HttpResponse("Operations-ID bereits mit anderem Inhalt verwendet. Bitte neu laden.", status=409)
-        return redirect(_dashboard_url(household_id, start, mode, section))
+            return stale_page(request, member, _dashboard_url(household_id, start, mode, section),
+                              "Diese Anfrage wurde bereits mit anderem Inhalt gespeichert.")
+        url = _dashboard_url(household_id, start, mode, section)
+        if kind == "shopping" and has_open_duplicate(member, item_id, form.cleaned_data["title"]):
+            url += "&notice=duplicate"
+        return redirect(url)
     forms = _forms(timezone.localdate() if start <= timezone.localdate() < end else start, member=member)
     forms[kind] = form
     try:
@@ -270,32 +286,43 @@ def mark(request, household_id, kind, item_id):
                              form.cleaned_data["done"] == "true")
     except (ValueError, OverflowError):
         return HttpResponse("Ungültige Wiederholungsfrist.", status=400)
-    if not success:
-        return HttpResponse("Eintrag oder Folgeaufgabe wurde geändert. Bitte neu laden.", status=409)
-    return redirect(_dashboard_url(household_id, start, mode, section, query))
+    url = _dashboard_url(household_id, start, mode, section, query)
+    # Someone else may already have reached the same goal: nothing left to report.
+    if not success and not visible(model, member).filter(
+            pk=item_id, done=form.cleaned_data["done"] == "true").exists():
+        url += "&notice=changed"
+    return redirect(url)
 
 
 @login_required
-@require_POST
+@require_http_methods(["GET", "POST"])
 def responsibility(request, household_id, item_id, kind="task"):
     member = membership(request.user, household_id)
     model = {"task": Task, "shopping": ShoppingItem}.get(kind)
     if model is None:
         raise Http404
+    if request.method == "GET" and kind != "shopping":
+        return HttpResponseNotAllowed(["POST"])
     try:
         start, _, mode = _window(request)
         section = _section(request)
+        query = _list_query(request, section)
+        url = _dashboard_url(household_id, start, mode, section, query)
+        if request.method == "GET":
+            # Read-only page for entries of other members, who alone may edit them.
+            row = get_object_or_404(visible(model, member, shared_only=True).select_related("assignee__user"),
+                                    pk=item_id, done=False)
+            return render(request, "planner/item_responsibility.html", {
+                "household": member.household, "member_id": member.pk, "item": row, "kind": kind,
+                "nav_query": _navigation(start, mode, section, query), "section": section, "back_url": url})
         action = request.POST.get("action")
         if action not in ("claim", "release"):
             raise ValueError
-        url = _dashboard_url(household_id, start, mode, section, _list_query(request, section))
         ok = set_responsibility(member, item_id, int(request.POST.get("revision", "")),
                                 action == "claim", model=model)
     except (ValueError, OverflowError):
         return HttpResponse("Ungültige Änderung", status=400)
-    if not ok:
-        return HttpResponse("Eintrag nicht verfügbar oder bereits übernommen. Bitte neu laden.", status=409)
-    return redirect(url)
+    return redirect(url if ok else url + "&notice=changed")
 
 
 @login_required
@@ -326,13 +353,14 @@ def prepare_event(request, household_id, item_id):
         return HttpResponse("Titel und Vorlauf von 0 bis 365 Tagen erforderlich.", status=400)
     data = form.cleaned_data
     if event.revision != data["revision"]:
-        return HttpResponse("Termin wurde geändert. Bitte neu laden.", status=409)
+        return stale_page(request, member, reverse("event_detail", args=[household_id, item_id]))
     try:
         start, _, mode = _window(request)
         nav = _navigation(start, mode, _section(request))
         create_preparation(member, event, data)
     except OperationConflict:
-        return HttpResponse("Diese Anfrage wurde bereits anders verwendet.", status=409)
+        return stale_page(request, member, reverse("event_detail", args=[household_id, item_id]),
+                          "Diese Anfrage wurde bereits mit anderem Inhalt gespeichert.")
     except (ValueError, OverflowError):
         return HttpResponse("Ungültiges Datum.", status=400)
     return redirect(reverse("event_detail", args=[household_id, item_id]) + "?" + nav)
@@ -353,7 +381,7 @@ def item_detail(request, household_id, kind, item_id):
         return HttpResponse("Ungültige Ansicht", status=400)
     row = get_object_or_404(model, pk=item_id, owner=member)
     nav = _navigation(start, mode, section, query)
-    context = {"household": member.household, "item": row, "kind": kind,
+    context = {"household": member.household, "member_id": member.pk, "item": row, "kind": kind,
                "nav_query": nav, "section": section,
                "back_url": _dashboard_url(household_id, start, mode, section, query)}
     if request.method == "GET":
@@ -368,13 +396,13 @@ def item_detail(request, household_id, kind, item_id):
     except ValueError:
         return HttpResponse("Ungültige Revision", status=400)
     if revision != row.revision:
-        return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
+        return stale_page(request, member, request.get_full_path())
     action = request.POST.get("action", "edit")
     if action == "remove":
         if request.POST.get("confirm") != "yes":
             return HttpResponse("Bestätigung erforderlich", status=400)
         if not remove_item(member, model, item_id, revision):
-            return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
+            return stale_page(request, member, request.get_full_path())
         return redirect(context["back_url"])
     if action != "edit":
         return HttpResponse("Ungültige Aktion", status=400)
@@ -389,7 +417,7 @@ def item_detail(request, household_id, kind, item_id):
                     if name in form.cleaned_data and name not in fields)
     if not update_item(member, model, item_id, revision,
                        {field: getattr(form.instance, field) for field in fields}):
-        return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
+        return stale_page(request, member, request.get_full_path())
     return redirect(context["back_url"])
 
 
@@ -580,13 +608,13 @@ def event_detail(request, household_id, item_id):
     except ValueError:
         return HttpResponse("Ungültige Revision", status=400)
     if revision != row.revision:
-        return HttpResponse("Termin wurde geändert. Bitte neu laden.", status=409)
+        return stale_page(request, member, request.get_full_path())
     action = request.POST.get("action")
     changes = _event_detail_changes(request, member, row, nav, action)
     if isinstance(changes, HttpResponse):
         return changes
     if not update_event(member, item_id, revision, changes):
-        return HttpResponse("Termin wurde geändert. Bitte neu laden.", status=409)
+        return stale_page(request, member, request.get_full_path())
     if action == "remove":
         return redirect(_dashboard_url(household_id, start, mode, section))
     return redirect(reverse("event_detail", kwargs={"household_id": household_id, "item_id": item_id}) + "?" + nav)

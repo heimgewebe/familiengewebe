@@ -86,7 +86,8 @@ class HouseholdTests(TestCase):
         for row in (private, other):
             self.assertEqual(self.client.post(self.mark("task", row), {"revision":1,"done":"true"}).status_code, 404)
         self.assertEqual(self.client.post(self.mark("task", shared), {"revision":1,"done":"true"}).status_code, 302)
-        self.assertEqual(self.client.post(self.mark("task", shared), {"revision":1,"done":"false"}).status_code, 409)
+        stale = self.client.post(self.mark("task", shared), {"revision":1,"done":"false"})
+        self.assertTrue(stale.url.endswith("&notice=changed"))
         shared.refresh_from_db()
         self.assertTrue(shared.done)
         self.assertEqual(shared.revision, 2)

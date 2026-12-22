@@ -1,5 +1,5 @@
 {% with a=item.appearance %}<div class="item entry-appearance{% if item.done %} item-done{% endif %}" data-entry-color="{{ a.color }}" data-important="{{ a.important|yesno:'true,false' }}" data-warning-minutes="{{ a.warning_minutes }}" data-attention-at="{{ a.attention_at }}" data-expires="{{ a.expires|yesno:'true,false' }}" data-done="{{ a.done|yesno:'true,false' }}">
-<form method="post" action="{% url 'mark' household.id kind item.id %}?{{ nav_query }}">
+<form method="post" data-live-form action="{% url 'mark' household.id kind item.id %}?{{ nav_query }}">
 {% csrf_token %}<input type="hidden" name="revision" value="{{ item.revision }}"><input type="hidden" name="done" value="{% if item.done %}false{% else %}true{% endif %}">
 <button class="check-button" type="submit" aria-label="{% if item.done %}Wieder öffnen{% else %}Erledigen{% endif %}: {{ item.title }}"><span aria-hidden="true">{% if item.done %}✓{% endif %}</span></button>
 </form>
@@ -17,13 +17,10 @@
 {% if item.quantity %}<small>{{ item.quantity }}</small>{% endif %}</div></div>
 {% if item.visibility == "shared" and not item.done %}
   {% if not item.assignee_id or item.assignee_id == member_id or item.owner_id == member_id %}
-    <form class="claim-form" method="post" action="{% if kind == 'task' %}{% url 'responsibility' household.id item.id %}{% else %}{% url 'list_responsibility' household.id kind item.id %}{% endif %}?{{ nav_query }}">
-      {% csrf_token %}<input type="hidden" name="revision" value="{{ item.revision }}">
-      {% if item.assignee_id %}<button class="quiet" name="action" value="release">Freigeben</button>
-      {% else %}<button class="quiet" name="action" value="claim">Übernehmen</button>{% endif %}
-    </form>
+    {% if kind == "task" or item.assignee_id == member_id %}{% include "planner/claim_form.html" %}{% endif %}
   {% endif %}
 {% endif %}
-{% if item.owner_id == member_id %}<a class="item-edit" href="{% url 'item_detail' household.id kind item.id %}?{{ nav_query }}" aria-label="Bearbeiten: {{ item.title }}" title="Bearbeiten"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4zM14 6l4 4"/></svg></a>{% endif %}
+{% if item.owner_id == member_id %}<a class="item-edit" href="{% url 'item_detail' household.id kind item.id %}?{{ nav_query }}" aria-label="Bearbeiten: {{ item.title }}" title="Bearbeiten"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m4 16 12-12 4 4L8 20H4zM14 6l4 4"/></svg></a>
+{% elif kind == "shopping" and item.visibility == "shared" and not item.done %}<a class="item-edit" href="{% url 'list_responsibility' household.id kind item.id %}?{{ nav_query }}" aria-label="Zuständigkeit: {{ item.title }}" title="Zuständigkeit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.5-7 8-7s8 3 8 7"/></svg></a>{% endif %}
 </div>
 {% endwith %}

@@ -1,0 +1,5 @@
+{% extends "planner/base.html" %}{% block content %}
+<h1>Nicht gespeichert</h1>
+<p class="notice" role="alert">{{ message }} Deine Eingabe wurde nicht übernommen.</p>
+<div class="actions"><a class="button" href="{{ current_url }}">Aktuellen Stand öffnen</a><a class="button secondary" href="{% url 'home' %}">Zur Übersicht</a></div>
+{% endblock %}
