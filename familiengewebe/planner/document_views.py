@@ -14,6 +14,7 @@ from . import documents as docs
 from .forms import EventForm
 from .models import Document, Event, EventInfo, Membership
 from .services import OperationConflict, create_entry, membership, update_event
+from .stale import stale_page
 
 
 class EventInfoForm(forms.ModelForm):
@@ -246,7 +247,7 @@ def event_info(request, household_id, item_id):
     member = membership(request.user, household_id)
     event = get_object_or_404(Event, pk=item_id, owner=member, removed=False)
     if request.POST.get("revision") != str(event.revision):
-        return HttpResponse("Die Angaben haben sich geändert. Bitte den Termin neu öffnen.", status=409)
+        return stale_page(request, member, reverse("event_detail", args=[household_id, item_id]))
     info = EventInfo.objects.filter(event=event).first() or EventInfo(event=event)
     form = EventInfoForm(request.POST, instance=info)
     if not form.is_valid():
@@ -254,7 +255,7 @@ def event_info(request, household_id, item_id):
     if form.has_changed():
         # Use the same revision and lock as the appointment form. No second clock.
         if not update_event(member, event.pk, event.revision, {}):
-            return HttpResponse("Die Angaben haben sich geändert. Bitte den Termin neu öffnen.", status=409)
+            return stale_page(request, member, reverse("event_detail", args=[household_id, item_id]))
         form.save()
         if {"reply", "reply_due"}.intersection(form.changed_data):
             from django.utils import timezone

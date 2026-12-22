@@ -98,6 +98,25 @@ def by_responsibility(rows, member, role):
     return rows.filter(visibility="shared", assignee=member if role == "mine" else None)
 
 
+def has_open_duplicate(member, item_id, title):
+    """Hint only: another open, visible article of the same name. Never blocks or merges."""
+    return visible(ShoppingItem, member).filter(done=False, title__iexact=title).exclude(pk=item_id).exists()
+
+
+def shopping_suggestions(member, limit=50):
+    """Names of recently bought visible articles that are not on the list already."""
+    rows = visible(ShoppingItem, member)
+    seen = {title.casefold() for title in rows.filter(done=False).values_list("title", flat=True)[:500]}
+    result = []
+    for title in rows.filter(done=True).order_by("-created_at", "id").values_list("title", flat=True)[:500]:
+        if title.casefold() not in seen:
+            seen.add(title.casefold())
+            result.append(title)
+            if len(result) == limit:
+                break
+    return result
+
+
 def task_context(row, member):
     """Relative roles only. Never expose a member or parent identifier."""
     role = ("private" if row.visibility == "private" else

@@ -1,0 +1,5 @@
+<form class="claim-form" method="post" data-live-form action="{% if kind == 'task' %}{% url 'responsibility' household.id item.id %}{% else %}{% url 'list_responsibility' household.id kind item.id %}{% endif %}?{{ nav_query }}">
+  {% csrf_token %}<input type="hidden" name="revision" value="{{ item.revision }}">
+  {% if item.assignee_id %}<button class="quiet" name="action" value="release">Freigeben</button>
+  {% else %}<button class="quiet" name="action" value="claim">Übernehmen</button>{% endif %}
+</form>

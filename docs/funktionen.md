@@ -40,6 +40,13 @@ Nur diese Darstellungswahl bleibt im Tab gespeichert. Erledigte Artikel können
 wieder geöffnet werden. Für gemeinsame Sprachgeräte ist am Widget-Endpunkt
 `scope=shared` vorgesehen. Persönliche Geräteschlüssel werden dabei abgewiesen.
 
+Abhaken, Übernehmen und Freigeben aktualisieren die Liste ohne Sprung an den
+Seitenanfang. Ohne JavaScript laden dieselben Formulare die Seite neu. Ist ein
+Eintrag inzwischen geändert, zeigt die Liste den aktuellen Stand mit Hinweis.
+Artikel übernimmt man über das Personen- oder Stift-Symbol. Beim Anlegen
+schlägt der Einkauf Namen früherer sichtbarer Artikel vor und weist auf
+doppelte offene Artikel hin, ohne sie zu sperren oder zusammenzulegen.
+
 ## Serientermine
 
 Eine Serie hat höchstens 100 Vorkommen. Statt einer Anzahl kann im Formular

@@ -1,0 +1,5 @@
+<section class="panel">
+<h2>Zuständigkeit</h2>
+<p>{% if not item.assignee_id %}Noch niemand hat diesen Eintrag übernommen.{% elif item.assignee_id == member_id %}Du hast diesen Eintrag übernommen.{% else %}Übernommen von {{ item.assignee.user.first_name|default:"einem Familienmitglied" }}.{% endif %}</p>
+{% if not item.assignee_id or item.assignee_id == member_id or item.owner_id == member_id %}{% include "planner/claim_form.html" %}{% endif %}
+</section>

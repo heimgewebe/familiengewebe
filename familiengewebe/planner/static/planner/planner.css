@@ -165,7 +165,7 @@ input[type=hidden] {display:none}
   .calendar-month .day-header {justify-content:center;margin:0}
   .calendar-month .day-header a {display:grid;place-items:center;min-height:44px;min-width:32px}
   .calendar-month .day-number {font-size:1rem}
-  .calendar-month .day-name,.calendar-month .day-month,.calendar-month .day-add,.calendar-month .day-entries {display:none}
+  .calendar-month .day-name,.calendar-month .day-month,.calendar-month .day-header .day-add,.calendar-month .day-entries {display:none}
   .calendar-month .month-count {display:block;color:var(--accent);font-size:.7rem;line-height:1}
 }
 @media (max-width:600px) {
@@ -182,7 +182,7 @@ input[type=hidden] {display:none}
   .page-heading .button {white-space:nowrap;font-size:.88rem;padding:.55rem .7rem}
   .calendar-controls {display:grid;gap:.65rem}
   .segmented {width:100%}
-  .segmented a {flex:1}
+  .segmented a {flex:1 1 auto;padding-inline:.4rem}
   .week-nav {justify-content:space-between;gap:.3rem;font-size:.85rem}
   .calendar-month {gap:.2rem}
   .calendar-day .event,.calendar-week .event {grid-template-columns:minmax(4.5rem,5.7rem) minmax(0,1fr);column-gap:.5rem}
@@ -233,7 +233,7 @@ input[type=hidden] {display:none}
 .appearance-edit {display:inline-grid;place-items:center;min-width:44px;min-height:44px;text-decoration:none;color:inherit;font-size:1.05rem}
 .event .appearance-edit {min-height:32px;min-width:32px;justify-self:start}
 
-.live-time {display:block;font-weight:750;margin-bottom:.3rem}
+.live-time {display:block;grid-column:1/-1;font-weight:750;margin-bottom:.3rem}
 .past {grid-column:1/-1;color:var(--muted)}
 .past[hidden] {display:none}
 .past .event {margin-top:.4rem}
@@ -242,6 +242,7 @@ input[type=hidden] {display:none}
 .list-panel:has(#in-store:checked) .entry-form,
 .list-panel:has(#in-store:checked) .list-search,
 .list-panel:has(#in-store:checked) .appearance-edit,
+.list-panel:has(#in-store:checked) .claim-form,
 .list-panel:has(#in-store:checked) .item>a {display:none}
 .list-panel:has(#in-store:checked) .check-button {width:3.5rem;height:3.5rem}
 .list-panel:has(#in-store:checked) .item-content {font-size:1.18rem}
@@ -256,3 +257,4 @@ input[type=hidden] {display:none}
 .event-info {display:grid;grid-template-columns:max-content 1fr;gap:.25rem 1rem;margin:0 0 1rem}
 .event-info dt {font-weight:600}
 .event-info dd {margin:0}
+[data-live-busy] {opacity:.5}

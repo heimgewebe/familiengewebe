@@ -13,6 +13,7 @@
 <div class="actions"><button type="submit">Speichern</button><a class="button secondary" href="{{ back_url }}">Abbrechen</a></div>
 </form>
 </section>
+{% if kind == "shopping" and item.visibility == "shared" and not item.done %}{% include "planner/responsibility_panel.html" %}{% endif %}
 <section class="panel">
 <h2>{% if kind == "task" %}Aufgabe{% else %}Artikel{% endif %} löschen</h2>
 <form method="post">
