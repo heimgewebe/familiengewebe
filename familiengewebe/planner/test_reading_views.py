@@ -1,10 +1,12 @@
 from datetime import date, datetime, timedelta, timezone as tz
 
 from django.contrib.auth import get_user_model
+from django.contrib.sessions.models import Session
 from django.test import TestCase
 from django.urls import reverse
 
-from .models import Event, Household, Membership, ShoppingItem
+from .calendar_devices import issue_device
+from .models import CalendarDevice, Event, Household, Membership, ShoppingItem
 from .pwa_views import asset_version
 from .tests import PlannerClient
 
@@ -52,3 +54,30 @@ class ReadingViewTests(TestCase):
         failed = self.client.post(url, {"revision": 1, "action": "edit", "title": ""})
         self.assertContains(failed, '<details id="edit-event" open>', status_code=400)
         self.assertContains(failed, "<h1>Zahnarzt</h1>", status_code=400, html=True)
+
+    def test_saved_settings_answer_on_their_own_page(self):
+        page = self.client.post(reverse("notification_preferences", args=[self.home.pk]), {}, follow=True)
+        self.assertContains(page, "Gespeichert.")
+        self.assertContains(page, "<title>Einstellungen · Familiengewebe</title>", html=True)
+        page = self.client.post(reverse("appearance_settings", args=[self.home.pk]),
+                                {"action": "personal", "color": "#123456"}, follow=True)
+        self.assertContains(page, "Gespeichert.")
+
+    def test_revoking_a_device_needs_confirmation(self):
+        issue_device(self.member.user, self.member.pk, "Tablet")
+        device = CalendarDevice.objects.get()
+        path = reverse("calendar_devices", args=[self.home.pk])
+        self.assertEqual(self.client.post(path, {"action": "revoke", "device_id": device.pk}).status_code, 400)
+        device.refresh_from_db()
+        self.assertIsNone(device.revoked_at)
+        page = self.client.post(path, {"action": "revoke", "device_id": device.pk, "confirm": "yes"}, follow=True)
+        self.assertContains(page, "Der Gerätezugang ist widerrufen.")
+
+    def test_use_renews_the_session(self):
+        session = Session.objects.get()
+        Session.objects.update(expire_date=session.expire_date - timedelta(days=10))
+        response = self.client.get(self.dashboard)
+        self.assertIn("sessionid", response.cookies)
+        self.assertGreaterEqual(Session.objects.get().expire_date, session.expire_date - timedelta(minutes=5))
+        self.client.logout()
+        self.assertFalse(Session.objects.exists())

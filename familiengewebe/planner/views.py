@@ -30,6 +30,8 @@ NOTICES = {
     "changed": "Der Eintrag wurde inzwischen geändert. Hier steht der aktuelle Stand.",
     "duplicate": "Der Artikel stand schon auf der Liste und ist jetzt doppelt. "
                  "Über das Stift-Symbol kannst du ihn ändern oder löschen.",
+    "saved": "Gespeichert.",
+    "revoked": "Der Gerätezugang ist widerrufen.",
 }
 
 
@@ -350,7 +352,7 @@ def notification_preferences(request, household_id):
     row.save(update_fields=fields)
     ChangeNotice.objects.filter(member=row, category__in=[
         field.removeprefix("notify_") for field in fields if not getattr(row, field)]).delete()
-    return redirect(reverse("dashboard", args=[household_id]) + "?section=settings")
+    return redirect(reverse("dashboard", args=[household_id]) + "?section=settings&notice=saved")
 
 
 @login_required

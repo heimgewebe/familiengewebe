@@ -331,3 +331,15 @@ Geräte und Benachrichtigungskanäle benötigen eigene Berechtigungen.
 Nach einem Restore vor Wiederöffnung wie oben `invalidate_restored_access`
 ausführen. Das verwirft auch offene Codes. Vor einem Rollback auf eine ältere
 App ebenfalls alle offenen Codes widerrufen. Schema 0020 ist additiv.
+
+### Sicherheitsupdates der Abhängigkeiten
+
+Der wöchentliche Workflow „Security audit“ prüft `requirements-production.lock`
+gegen bekannte Schwachstellen und schlägt bei einem Fund fehl. Dann die Version in
+`requirements-core.txt` oder `requirements-production.txt` anheben und das Lock
+mit dem dort notierten Befehl neu erzeugen. Basis-Images prüft er nicht.
+
+### Anmeldedauer
+
+Eine Browser-Sitzung endet nach zwei Wochen ohne Nutzung. Jede Nutzung
+verlängert sie. Ein geändertes Passwort beendet alle Sitzungen des Kontos.

@@ -1,4 +1,4 @@
-{% extends "planner/base.html" %}{% block content %}
+{% extends "planner/base.html" %}{% block title %}{{ item.title }} · {% endblock %}{% block content %}
 <p><a class="quiet-link" href="{{ back_url }}">← Zur Übersicht</a></p>
 <h1>{{ item.title }}</h1>
 {% if item.quantity %}<p>{{ item.quantity }}</p>{% endif %}
