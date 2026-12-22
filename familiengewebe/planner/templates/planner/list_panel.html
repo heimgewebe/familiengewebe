@@ -25,6 +25,6 @@
 </div>
 <div data-live="completed-{{ kind }}">
 {% if completed and section == "today" %}<p><a class="quiet-link" href="?section={% if kind == 'task' %}tasks{% else %}shopping{% endif %}#completed-{{ kind }}">Erledigte anzeigen / rückgängig machen</a></p>{% endif %}
-{% if completed and section != "today" %}<details class="completed" id="completed-{{ kind }}"{% if list_query %} open{% endif %}><summary>{% if kind == "shopping" %}Wieder einkaufen · {% endif %}Erledigt ({{ completed|length }}{% if done_more %}+{% endif %})</summary>{% for item in completed %}{% include "planner/item.html" %}{% endfor %}</details>{% endif %}
+{% if completed and section != "today" %}<details class="completed" id="completed-{{ kind }}"{% if list_query %} open{% endif %}><summary>{% if kind == "shopping" %}Wieder einkaufen · {% endif %}Erledigt ({{ completed|length }}{% if done_more %}+{% endif %})</summary>{% for item in completed %}{% include "planner/item.html" %}{% endfor %}{% if done_more and kind == "shopping" and not list_query %}<p class="muted">Nur die zuletzt erledigten Artikel. Ältere findest du über die Suche.</p>{% endif %}</details>{% endif %}
 </div>
 </section>

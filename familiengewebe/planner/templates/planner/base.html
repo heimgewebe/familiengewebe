@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Familiengewebe</title>
-  <link rel="stylesheet" href="{% static 'planner/planner.css' %}">
+  <link rel="stylesheet" href="{% static 'planner/planner.css' %}?v={{ asset_version }}">
   <link rel="manifest" href="{% static 'planner/manifest.webmanifest' %}">
   <link rel="apple-touch-icon" href="{% static 'planner/icon-192.png' %}">
-  <meta name="theme-color" content="#28674e"><script src="{% static 'planner/offline.js' %}" defer></script>
-  <script src="{% static 'planner/appearance.js' %}" defer></script>
-  <script src="{% static 'planner/lists.js' %}" defer></script>
+  <meta name="theme-color" content="#28674e"><script src="{% static 'planner/offline.js' %}?v={{ asset_version }}" defer></script>
+  <script src="{% static 'planner/appearance.js' %}?v={{ asset_version }}" defer></script>
+  <script src="{% static 'planner/lists.js' %}?v={{ asset_version }}" defer></script>
 </head>
 <body data-offline-binding="{{ offline_binding }}">
 <a class="skip-link" href="#main">Zum Inhalt</a>

@@ -46,6 +46,10 @@ Eintrag inzwischen geändert, zeigt die Liste den aktuellen Stand mit Hinweis.
 Artikel übernimmt man über das Personen- oder Stift-Symbol. Beim Anlegen
 schlägt der Einkauf Namen früherer sichtbarer Artikel vor und weist auf
 doppelte offene Artikel hin, ohne sie zu sperren oder zusammenzulegen.
+Die Liste zeigt die 30 zuletzt erledigten Artikel, ältere findet die Suche.
+
+Eigene Termine öffnen als Leseansicht. Die Formulare zum Bearbeiten sind
+eingeklappt und öffnen sich bei Eingabefehlern von selbst.
 
 ## Serientermine
 
