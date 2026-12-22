@@ -1,4 +1,4 @@
-{% extends "planner/base.html" %}{% block content %}
+{% extends "planner/base.html" %}{% block title %}{{ item.title }} · {% endblock %}{% block content %}
 <p><a class="quiet-link" href="{{ back_url }}">← Zur Übersicht</a></p>
 <h1>{% if kind == "task" %}Aufgabe{% else %}Artikel{% endif %} bearbeiten</h1>
 {% if item.preparation_for_id %}<p class="notice">Die Frist folgt einem Termin. Wenn du die Aufgabe hier speicherst, wird sie unabhängig.</p>{% endif %}
@@ -19,7 +19,7 @@
 <form method="post">
 {% csrf_token %}<input type="hidden" name="revision" value="{{ item.revision }}"><input type="hidden" name="action" value="remove">
 <label><input type="checkbox" name="confirm" value="yes" required> Eintrag endgültig löschen</label>
-<button type="submit">Löschen</button>
+<button type="submit" class="danger">Löschen</button>
 </form>
 </section>
 {% endblock %}

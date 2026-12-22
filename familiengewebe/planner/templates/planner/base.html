@@ -2,7 +2,7 @@
 <html lang="de">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>Familiengewebe</title>
+  <title>{% block title %}{% endblock %}Familiengewebe</title>
   <link rel="stylesheet" href="{% static 'planner/planner.css' %}?v={{ asset_version }}">
   <link rel="manifest" href="{% static 'planner/manifest.webmanifest' %}">
   <link rel="apple-touch-icon" href="{% static 'planner/icon-192.png' %}">

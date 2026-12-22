@@ -84,6 +84,9 @@ if not LOCAL and (not STATIC_ROOT or not Path(STATIC_ROOT).is_absolute()):
     raise ImproperlyConfigured("Explicit absolute deployment static root required")
 if LOCAL and not STATIC_ROOT:
     STATIC_ROOT = "/tmp/familiengewebe-static"
+# Renew the two-week expiry on use: active members stay signed in, and their
+# offline data, bound to the session, survives. Unused sessions still expire.
+SESSION_SAVE_EVERY_REQUEST = True
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
 CSRF_COOKIE_SAMESITE = "Lax"

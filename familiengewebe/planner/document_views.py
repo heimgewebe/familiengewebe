@@ -138,7 +138,7 @@ def _initial_title(mails, initial):
 @require_http_methods(["GET", "POST"])
 def invitation_import(request, household_id):
     member = membership(request.user, household_id)
-    context = {"household": member.household}
+    context = {"household": member.household, "section": "settings"}
     if request.method == "GET":
         return render(request, "planner/invitation_import.html", context)
     if request.POST.get("action") == "confirm":
@@ -309,7 +309,7 @@ def document_list(request, household_id):
     rows = (Document.objects.filter(owner=member, source__isnull=True).defer("data")
             .annotate(part_count=Count("parts", distinct=True))
             .prefetch_related("links__event").order_by("-created_at")[:200])
-    return render(request, "planner/documents.html", {"household": member.household, "rows": rows})
+    return render(request, "planner/documents.html", {"household": member.household, "section": "settings", "rows": rows})
 
 
 def _visible_document(member, document_id):

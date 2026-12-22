@@ -1,4 +1,4 @@
-{% extends "planner/base.html" %}{% block content %}
+{% extends "planner/base.html" %}{% block title %}{{ document.filename }} · {% endblock %}{% block content %}
 <p class="eyebrow">{{ household.name }}</p><h1>{{ document.filename }}</h1>
 <p>{% for event in events %}<a href="{% url 'event_detail' household.id event.id %}">Zum Termin „{{ event.title }}“</a> · {% endfor %}<a href="{% url 'document_file' household.id document.id %}">Datei herunterladen</a>{% if gmail %} · <a href="{{ gmail }}" rel="noopener noreferrer" target="_blank">In Gmail öffnen</a>{% endif %}</p>
 <p class="muted">{% if document.visibility == "shared" %}Mit dem Haushalt geteilt{% else %}Privat{% endif %}{% if not own %} · geteilt von einem Haushaltsmitglied{% endif %}</p>

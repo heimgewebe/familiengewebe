@@ -266,10 +266,10 @@ def main():
                         "-Fc", "familiengewebe", stdout=stream)
             assert archive.stat().st_size > 0
             # The older dump contains a valid credential which is revoked now.
-            assert request(device_path, a, {"action": "revoke", "device_id": device_login[7:],
+            assert request(device_path, a, {"action": "revoke", "confirm": "yes", "device_id": device_login[7:],
                     "csrfmiddlewaretoken": a["csrftoken"]})[0] == 302
             assert request(href, extra=dav_auth)[0] in (401, 403, 404)
-            assert request(device_path, a, {"action": "revoke", "device_id": widget_login[7:],
+            assert request(device_path, a, {"action": "revoke", "confirm": "yes", "device_id": widget_login[7:],
                     "csrfmiddlewaretoken": a["csrftoken"]})[0] == 302
             assert request(widget_path, extra=widget_auth)[0] == 401
             compose("exec", "-T", "db", "createdb", "-U", "familiengewebe", "recovery_probe")

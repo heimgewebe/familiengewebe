@@ -1,4 +1,4 @@
-{% extends "planner/base.html" %}{% block content %}
+{% extends "planner/base.html" %}{% block title %}{% if section == "today" %}Heute{% elif section == "tasks" %}Aufgaben{% elif section == "shopping" %}Einkauf{% elif section == "settings" %}Einstellungen{% else %}Kalender{% endif %} · {% endblock %}{% block content %}
 <div class="page-heading{% if section == "today" %} today-heading{% endif %}">
   <div>{% if section == "today" %}<h1>{{ start|date:"l, j. F Y" }}</h1>{% else %}<p class="eyebrow">{{ household.name }}</p>
     <h1>{% if section == "tasks" %}Aufgaben{% elif section == "shopping" %}Einkauf{% elif section == "settings" %}Einstellungen{% else %}{{ heading }}{% endif %}</h1>

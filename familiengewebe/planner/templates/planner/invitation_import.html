@@ -1,6 +1,6 @@
-{% extends "planner/base.html" %}{% block content %}
+{% extends "planner/base.html" %}{% block title %}Einladung übernehmen · {% endblock %}{% block content %}
+<p><a class="quiet-link" href="{% url 'dashboard' household.id %}?section=settings">← Einstellungen</a></p>
 <p class="eyebrow">{{ household.name }}</p><h1>Einladung übernehmen</h1>
-<p><a href="{% url 'dashboard' household.id %}">Zur Familienübersicht</a></p>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
 {% if form %}
 <section class="panel"><h2>Unterlagen gesichert</h2>
@@ -27,6 +27,6 @@
 <p>Originalmail als .eml (in Gmail: ⋮ → „Herunterladen“), Foto oder Screenshot der Karte, PDF, Kalenderdatei oder Text. Bis zu 5 Dateien, je höchstens 10 MB. Alles bleibt privat, bis du einzelne Dateien teilst.</p>
 <p>Eine bereits übernommene Mail führt zum vorhandenen Termin und ergänzt fehlende Anhänge. Antworten und Erinnerungen zur selben Einladung werden dem Termin zugeordnet; den Rückmeldestatus setzt du selbst.</p>
 <form method="post" enctype="multipart/form-data">{% csrf_token %}
-<p><input type="file" name="files" multiple required accept=".eml,message/rfc822,image/*,application/pdf,.ics,text/calendar,text/plain"></p>
+<p><input type="file" name="files" aria-label="Dateien auswählen" multiple required accept=".eml,message/rfc822,image/*,application/pdf,.ics,text/calendar,text/plain"></p>
 <button class="primary">Hochladen und prüfen</button></form></section>
 {% endif %}{% endblock %}
