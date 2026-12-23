@@ -30,7 +30,7 @@ class JoinTests(TestCase):
         return out.getvalue().splitlines()[-1]
 
     def submit(self, code, name="newuser", **overrides):
-        data = {"username": name, "password1": "Example%Test731", "password2": "Example%Test731",
+        data = {"first_name": "Neu", "username": name, "password1": "Example%Test731", "password2": "Example%Test731",
                 "code": code, "household": str(self.other.pk), "is_superuser": "1"}
         return self.client.post(self.url, {**data, **overrides}, secure=True)
 
@@ -44,6 +44,7 @@ class JoinTests(TestCase):
                              fetch_redirect_response=False)
         member = Membership.objects.get()
         self.assertEqual(member.household, self.home)
+        self.assertEqual(member.user.first_name, "Neu")
         self.assertFalse(member.user.is_superuser or member.user.is_staff)
         self.assertEqual(str(member.user.pk), self.client.session["_auth_user_id"])
         self.assertEqual(self.client.get(reverse("dashboard", args=[self.other.pk]), secure=True).status_code, 404)

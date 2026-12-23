@@ -1,0 +1,20 @@
+# Base images only. Python packages stay hash-locked and are checked by the
+# weekly security audit. Major versions need a planned migration.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /
+    schedule: {interval: monthly}
+    groups:
+      base-images: {patterns: ['*']}
+    ignore:
+      - dependency-name: python
+        update-types: ['version-update:semver-major', 'version-update:semver-minor']
+      - dependency-name: caddy
+        update-types: ['version-update:semver-major']
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: {interval: monthly}
+    ignore:
+      - dependency-name: postgres
+        update-types: ['version-update:semver-major']
