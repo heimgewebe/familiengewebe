@@ -9,7 +9,16 @@
 <div class="actions"><button type="submit">Speichern</button></div></form></section>
 <section class="panel settings-panel"><h2>Im Haushalt „{{ household.name }}“</h2>
 <ul>{% for row in members %}<li>{{ row.user.first_name|default:"Familienmitglied ohne Namen" }}{% if row.pk == member_id %} (du){% endif %}</li>{% endfor %}</ul>
-<p class="muted">Alle hier sehen gemeinsame Einträge. Private Einträge siehst nur du.</p></section>
+<p class="muted">Alle hier sehen gemeinsame Einträge. Private Einträge siehst nur du.</p>
+{% if invite_code %}<div class="notice" role="status"><p>Einladungscode, gültig bis {{ invite_until|date:"H:i" }} Uhr und nur einmal:</p><p><strong class="invite-code">{{ invite_code }}</strong></p>
+<p>Er wird nur jetzt angezeigt. Gib ihn nur der Person, die beitreten soll. Sie öffnet diese App auf ihrem Gerät, tippt bei der Anmeldung auf „Mit Einladung dem Haushalt beitreten“ und gibt ihn ein. Ihr Gerät braucht dafür Zugang zu eurem privaten Netz.</p></div>
+{% elif invite_until %}<p>Ein Einladungscode ist offen bis {{ invite_until|date:"H:i" }} Uhr. Ein neuer Code ersetzt ihn.</p>{% endif %}
+{% if invite_until %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="revoke_invite"><div class="actions"><button class="danger">Code widerrufen</button></div></form>{% endif %}
+<details{% if invite_failed %} open{% endif %}><summary>Mitglied einladen</summary>
+<p>Wer beitritt, sieht alle gemeinsamen Einträge und kann selbst weitere Mitglieder einladen. Entfernen lässt sich ein Mitglied nur vom Betreiber.</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="invite">
+<div class="field"><label for="invite-password">Dein Passwort zur Bestätigung:</label><input id="invite-password" type="password" name="password" autocomplete="current-password" required></div>
+<div class="actions"><button type="submit">Einladungscode erzeugen</button></div></form></details></section>
 <section class="panel settings-panel"><h2>Passwort ändern</h2>
 <p>Andere Browser und Handys werden dabei abgemeldet. Widgets und Kalenderzugänge bleiben verbunden, die widerrufst du unter <a href="{% url 'calendar_devices' household.id %}">Gerätezugänge</a>. Offline gespeicherte Daten auf diesem Gerät werden entfernt, gleiche ausstehende Änderungen vorher ab.</p>
 <form method="post">{% csrf_token %}<input type="hidden" name="action" value="password">

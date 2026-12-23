@@ -102,6 +102,7 @@ summary {cursor:pointer;font-weight:650;min-height:36px;padding:.4rem 0;color:va
 button,input,select,textarea {font:inherit;border:1px solid var(--line);border-radius:.65rem;padding:.65rem .8rem;max-width:100%}
 button,.button {background:var(--accent);color:var(--on-accent);cursor:pointer;min-height:44px;display:inline-flex;align-items:center;justify-content:center;text-decoration:none;font-weight:650;border:1px solid transparent;border-radius:.7rem;padding:.65rem 1rem}
 button:disabled {opacity:.55;cursor:not-allowed}
+.invite-code {font-family:ui-monospace,monospace;font-size:1.15rem;overflow-wrap:anywhere;user-select:all}
 button.danger {background:transparent;color:var(--danger);border-color:var(--danger)}
 button.quiet {background:transparent;color:var(--muted);border:1px solid var(--line);font-size:.85rem;padding:.5rem .75rem}
 input,select,textarea {width:100%;min-width:0;background:var(--paper);color:var(--ink);min-height:44px}
