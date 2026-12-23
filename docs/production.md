@@ -326,7 +326,8 @@ in Links aufnehmen oder in einem geteilten Terminal anzeigen.
 
 Auf dem eigenen Gerät den privaten Zugang öffnen, abgemeldet auf
 „Mit Einladung dem Haushalt beitreten“ tippen, Code eingeben und ein eigenes
-Konto mit Passwort erstellen. Bestehende Konten bleiben unverändert.
+Konto mit Namen und Passwort erstellen. Name und Passwort lassen sich später
+unter „Einstellungen“, „Mein Konto“ ändern. Bestehende Konten bleiben unverändert.
 Geräte und Benachrichtigungskanäle benötigen eigene Berechtigungen.
 Nach einem Restore vor Wiederöffnung wie oben `invalidate_restored_access`
 ausführen. Das verwirft auch offene Codes. Vor einem Rollback auf eine ältere
@@ -337,7 +338,9 @@ App ebenfalls alle offenen Codes widerrufen. Schema 0020 ist additiv.
 Der wöchentliche Workflow „Security audit“ prüft `requirements-production.lock`
 gegen bekannte Schwachstellen und schlägt bei einem Fund fehl. Dann die Version in
 `requirements-core.txt` oder `requirements-production.txt` anheben und das Lock
-mit dem dort notierten Befehl neu erzeugen. Basis-Images prüft er nicht.
+mit dem dort notierten Befehl neu erzeugen. Basis-Images
+prüft er nicht, dafür schlägt Dependabot monatlich Updates als PR vor. PostgreSQL-
+Hauptversionen sind ausgenommen, sie brauchen eine geplante Migration.
 
 ### Anmeldedauer
 

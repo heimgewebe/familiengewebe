@@ -1,0 +1,19 @@
+{% extends "planner/base.html" %}{% block title %}Mein Konto · {% endblock %}{% block content %}
+<p><a class="quiet-link" href="{% url 'dashboard' household.id %}?section=settings">← Einstellungen</a></p>
+<h1>Mein Konto</h1>
+{% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+{% if problem %}<p class="notice" role="alert">{{ problem }}</p>{% endif %}
+<section class="panel settings-panel"><h2>Name</h2>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="name">
+{% for field in name_form %}{% include "planner/field.html" %}{% endfor %}
+<div class="actions"><button type="submit">Speichern</button></div></form></section>
+<section class="panel settings-panel"><h2>Im Haushalt „{{ household.name }}“</h2>
+<ul>{% for row in members %}<li>{{ row.user.first_name|default:"Familienmitglied ohne Namen" }}{% if row.pk == member_id %} (du){% endif %}</li>{% endfor %}</ul>
+<p class="muted">Alle hier sehen gemeinsame Einträge. Private Einträge siehst nur du.</p></section>
+<section class="panel settings-panel"><h2>Passwort ändern</h2>
+<p>Andere Browser und Handys werden dabei abgemeldet. Widgets und Kalenderzugänge bleiben verbunden, die widerrufst du unter <a href="{% url 'calendar_devices' household.id %}">Gerätezugänge</a>. Offline gespeicherte Daten auf diesem Gerät werden entfernt, gleiche ausstehende Änderungen vorher ab.</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="password">
+<input type="text" name="username" value="{{ user.username }}" autocomplete="username" hidden>
+{{ password_form.non_field_errors }}{% for field in password_form %}{% include "planner/field.html" %}{% endfor %}
+<div class="actions"><button type="submit">Passwort ändern</button></div></form></section>
+{% endblock %}

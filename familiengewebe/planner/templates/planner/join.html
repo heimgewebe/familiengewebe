@@ -2,13 +2,13 @@
 {% block content %}
 <section class="panel login">
   <h1>Dem Haushalt beitreten</h1>
-  <p>Verwende den persönlich erhaltenen Code innerhalb von 30 Minuten. Lege deinen eigenen Benutzernamen und dein Passwort fest.</p>
+  <p>Verwende den persönlich erhaltenen Code innerhalb von 30 Minuten. Danach meldest du dich mit deinem Benutzernamen und Passwort an.</p>
   <p>Gemeinsame Einträge sind für alle im Haushalt sichtbar. Private Einträge bleiben beim jeweiligen Konto.</p>
-  {% if problem %}<p role="alert">{{ problem }}</p>{% endif %}
+  {% if problem %}<p class="notice" role="alert">{{ problem }}</p>{% endif %}
   <form method="post" action="{% url 'join_household' %}">
     {% csrf_token %}
-    {{ form.as_p }}
-    <button>Konto erstellen und beitreten</button>
+    {{ form.non_field_errors }}{% for field in form %}{% include "planner/field.html" %}{% endfor %}
+    <div class="actions"><button>Konto erstellen und beitreten</button></div>
   </form>
   <p><a href="{% url 'login' %}">Mit bestehendem Konto anmelden</a></p>
 </section>

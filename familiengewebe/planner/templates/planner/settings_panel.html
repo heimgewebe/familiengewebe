@@ -1,5 +1,5 @@
 <section class="panel settings-panel">
-<h2>Haushalt und Konto</h2><p>{{ household.name }}</p><p><a href="{% url 'appearance_settings' household.id %}">Farben und Aufmerksamkeit</a></p><p><a href="{% url 'home' %}?choose=1">Haushalt wechseln</a></p><form method="post" action="{% url 'logout' %}" data-offline-logout>{% csrf_token %}<button class="quiet" type="submit">Abmelden</button></form>
+<h2>Haushalt und Konto</h2><p>{{ household.name }} · angemeldet als {{ user.first_name|default:user.username }}</p><p><a href="{% url 'account' household.id %}">Mein Konto: Name, Mitglieder, Passwort</a></p>{% if not user.first_name %}<p class="notice">Du hast noch keinen Namen eingetragen. Andere sehen dich nur als „Familienmitglied“.</p>{% endif %}<p><a href="{% url 'appearance_settings' household.id %}">Farben und Aufmerksamkeit</a></p><p><a href="{% url 'home' %}?choose=1">Haushalt wechseln</a></p><form method="post" action="{% url 'logout' %}" data-offline-logout>{% csrf_token %}<button class="quiet" type="submit">Abmelden</button></form>
 </section>
 <section class="panel settings-panel"><h2>Änderungsbenachrichtigungen</h2>
 <p>Die Auswahl gilt für Änderungen anderer Familienmitglieder und für Erinnerungen an sichtbare Einträge. Auf dem Sperrbildschirm stehen keine Eintragsdetails. Push setzt ein separat eingerichtetes persönliches Gerät voraus.</p>

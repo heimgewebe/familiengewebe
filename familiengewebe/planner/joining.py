@@ -11,6 +11,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods
 
+from .account_views import NameForm, PASSWORD_HELP
 from .login import budget
 from .models import Household, Membership
 
@@ -20,10 +21,28 @@ def digest(code):
     return sha256(normalized.encode()).hexdigest()
 
 
+class CodeInput(forms.TextInput):
+    """Readable while typing, but never sent back in a response."""
+    def get_context(self, name, value, attrs):
+        return super().get_context(name, None, attrs)
+
+
 class JoinForm(UserCreationForm):
-    code = forms.CharField(label="Einladungscode", max_length=48,
-                           widget=forms.PasswordInput(attrs={"autocomplete": "one-time-code"}))
-    field_order = ["code", "username", "password1", "password2"]
+    code = forms.CharField(label="Einladungscode", max_length=48, widget=CodeInput(attrs={
+        "autocomplete": "one-time-code", "autocapitalize": "characters", "spellcheck": "false", "autofocus": True}))
+    first_name = NameForm.base_fields["first_name"]
+    field_order = ["code", "first_name", "username", "password1", "password2"]
+
+    class Meta(UserCreationForm.Meta):
+        fields = ("first_name", "username")
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["username"].widget.attrs.pop("autofocus", None)
+        self.fields["username"].widget.attrs["autocapitalize"] = "none"
+        self.fields["username"].help_text = "Zum Anmelden, ohne Leerzeichen."
+        self.fields["password1"].help_text = PASSWORD_HELP
+        self.fields["password2"].help_text = ""
 
 
 def _redeem(request, form):
@@ -69,4 +88,5 @@ def join_household(request):
             return redirect("home")
         if not message:
             form = submitted
+            message = "Noch nicht beigetreten. Bitte die markierten Angaben korrigieren und den Code erneut eingeben."
     return render(request, "planner/join.html", {"form": form, "problem": message}, status=status)

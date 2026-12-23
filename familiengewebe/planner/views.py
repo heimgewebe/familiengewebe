@@ -31,6 +31,7 @@ NOTICES = {
     "duplicate": "Der Artikel stand schon auf der Liste und ist jetzt doppelt. "
                  "Über das Stift-Symbol kannst du ihn ändern oder löschen.",
     "saved": "Gespeichert.",
+    "password": "Dein Passwort ist geändert. Andere Browser sind abgemeldet.",
     "revoked": "Der Gerätezugang ist widerrufen.",
 }
 
