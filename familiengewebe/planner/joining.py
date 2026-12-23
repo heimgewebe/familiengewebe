@@ -1,5 +1,4 @@
-"""One short-lived invitation per household, issued locally by its operator."""
-from hashlib import sha256
+"""Redeem a household invitation with a new account."""
 
 from django import forms
 from django.contrib.auth import login
@@ -12,13 +11,9 @@ from django.views.decorators.debug import sensitive_post_parameters
 from django.views.decorators.http import require_http_methods
 
 from .account_views import NameForm, PASSWORD_HELP
+from .invitations import digest
 from .login import budget
 from .models import Household, Membership
-
-
-def digest(code):
-    normalized = code.replace("-", "").replace(" ", "").upper()
-    return sha256(normalized.encode()).hexdigest()
 
 
 class CodeInput(forms.TextInput):

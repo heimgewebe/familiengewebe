@@ -309,7 +309,9 @@ Konfiguration und Kalenderbindung aktivieren; keine neuen eingehenden Ports.
 
 ### Weiteres Haushaltsmitglied
 
-Nur der Betreiber kann im privaten Terminal einen Beitritt erlauben. Die
+Jedes Mitglied kann unter „Einstellungen“, „Mein Konto“ nach Eingabe des
+eigenen Passworts einen Einladungscode erzeugen oder widerrufen. Es gibt keine
+Administratorrolle. Der Betreiber kann dasselbe im privaten Terminal. Die
 Haushalts-ID steht in der Adresse der gewünschten Haushaltsansicht hinter
 `/h/`. Im laufenden App-Container mit interaktivem Terminal ausführen.
 
