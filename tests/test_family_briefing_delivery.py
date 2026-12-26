@@ -212,8 +212,12 @@ class BriefingDeliveryTests(unittest.TestCase):
                 delivery.verify_recipients({"1": self.destination}, opener=self.opener)
             self.assertEqual(self.opener.open.call_count, 1)
 
-    def test_empty_change_queue_does_not_query_provider(self):
-        with patch.object(delivery, "change_command", return_value={"generations": []}), \
+    def test_empty_change_queue_only_checks_the_local_account(self):
+        with patch.object(delivery, "build_opener", return_value=self.opener), \
+                patch.object(delivery, "change_command", return_value={"generations": []}), \
                 patch.object(delivery, "publish") as publish:
             self.assertEqual(delivery.deliver_changes({"1": self.destination}), (0, 0))
             publish.assert_not_called()
+        request = self.opener.open.call_args.args[0]
+        self.assertEqual((self.opener.open.call_count, request.get_method(), request.full_url),
+                         (1, "GET", "http://127.0.0.1:18084/v1/account"))
