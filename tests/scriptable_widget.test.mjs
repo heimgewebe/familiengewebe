@@ -463,3 +463,23 @@ test('Codex counterexample reserves space for the date header, multiline chips a
     assert.ok(list.every(z=>z.plan.shown>0));
   } finally {ctx.Device.screenSize=old;}
 });
+
+test('compact calendar overflow reuses metadata space without erasing today',()=>{
+  const screen={width:393,height:852};
+  const today={title:'Termin heute',start:'2026-03-29',end:'2026-03-30',start_at:'2026-03-29T12:30:00Z',all_day:false};
+  const distant=allDay('Späterer Termin','2026-04-20','2026-04-21');
+  const old=ctx.Device.screenSize;ctx.Device.screenSize=()=>screen;
+  try {
+    for(const family of ['medium','small']) for(const shopping of [[],[{title:'Artikel'}]]) {
+      const tasks=[{title:'Aufgabe eins'},{title:'Aufgabe zwei'}];
+      const data=api.project({...snapshot([today,distant],tasks,shopping),to_exclusive:'2026-04-29'},now);
+      const baseline=api.project({...snapshot([today],tasks,shopping),to_exclusive:'2026-04-29'},now);
+      const result=labels(widget(data,family)), base=labels(widget(baseline,family));
+      assert.ok(base.includes('Termin heute'));
+      assert.ok(result.includes('Termin heute'),family+' retains today');
+      assert.ok(result.some(t=>t.includes('14:30')));
+      assert.ok(result.includes(family==='medium'?'+1 weitere Kalendereinträge':'+1 weitere Termine'));
+      assert.ok(!result.includes('Späterer Termin'));
+    }
+  } finally {ctx.Device.screenSize=old;}
+});

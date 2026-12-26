@@ -5,7 +5,7 @@
 // Version 12: content-driven layout and explicit overflow.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 12.2;
+const VERSION = 12.3;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -568,18 +568,19 @@ function adaptiveMetrics(data, family, screen) {
   }
   return best ? best.metrics : {...base,height:Math.min(minCalendar,Math.max(70,totalHeight-48)),taskRows:1,listStyle:{font:12,stacked:false,strictTitles:true,layout:'horizontal'}};
 }
-function addLists(parent, data, p, metrics, family, home) {
+function addLists(parent, data, p, metrics, family, home, compactCalendarOverflow = 0) {
   const compact = family === 'medium';
   const both = (data.tasks.length || data.tasksTruncated) && (data.shopping.length || data.shoppingTruncated);
   const onlyShopping = !(data.tasks.length || data.tasksTruncated) && (data.shopping.length || data.shoppingTruncated);
-  const rows = listRowBudget(data, metrics, family);
+  const rows = compactCalendarOverflow && !both && !onlyShopping ? Math.min(1,listRowBudget(data,metrics,family)) : listRowBudget(data, metrics, family);
   const specs = listPlans(data, metrics.width, rows, metrics.listStyle);
   const stamp = `${STAMP.format(new Date(data.fetchedAt))}${data.incomplete ? ' · unvollständig' : ''}`;
   const box = parent.addStack();
   if (metrics.listStyle?.layout === 'vertical') { box.layoutVertically(); box.spacing=6; }
   else { box.layoutHorizontally(); box.topAlignContent(); box.spacing=LIST_GAP; }
-  for (const spec of specs) addList(box, spec, p, compact, both || onlyShopping ? '' : stamp, home, metrics.listStyle);
-  if (both || onlyShopping) txt(parent, `${onlyShopping ? 'Keine offenen Aufgaben · ' : ''}${stamp}`, metrics.listStyle ? 11 : 10, p.muted);
+  for (const spec of specs) addList(box, spec, p, compact, both || onlyShopping || compactCalendarOverflow ? '' : stamp, home, metrics.listStyle);
+  if (compactCalendarOverflow) txt(parent, `+${compactCalendarOverflow} weitere Kalendereinträge${data.incomplete ? ' · unvollständig' : ''}`,10,p.muted);
+  else if (both || onlyShopping) txt(parent, `${onlyShopping ? 'Keine offenen Aufgaben · ' : ''}${stamp}`, metrics.listStyle ? 11 : 10, p.muted);
 }
 function nextRefresh(data, now = Date.now()) {
   let next = now + 30 * 60000;
@@ -610,14 +611,16 @@ function makeWidget(c, data, message, family) {
   if (smallShopping) metrics.height = 70;
   const cells = planDays(data.days, metrics.width);
   const hidden = hiddenCalendarEntries(data,cells);
-  if (hidden && !['large','extraLarge'].includes(family)) metrics.height=Math.max(50,metrics.height-16);
+  // On compact widgets use the existing metadata space for global overflow.
+  // Removing 16pt from a 70pt day strip can erase every visible appointment.
+  const compactOverflow = !['large','extraLarge'].includes(family) ? hidden : 0;
   const row = w.addStack(); row.layoutHorizontally(); row.topAlignContent(); row.spacing = GAP;
   cells.forEach((cell, i) => addDayCell(row, cell, p, metrics, i === 0));
-  if (hidden) txt(w, family==='small' ? `+${hidden} weitere` : `+${hidden} weitere Kalendereinträge`, 10, p.muted);
+  if (hidden && !compactOverflow) txt(w, `+${hidden} weitere Kalendereinträge`, 10, p.muted);
   if (metrics.taskRows) {
     // Keep actual content adjacent; leave any leftover flexible space at the bottom.
     w.addSpacer(6);
-    addLists(w, data, p, metrics, family, c && c.home);
+    addLists(w, data, p, metrics, family, c && c.home, compactOverflow);
     w.addSpacer();
   } else {
     w.addSpacer();
@@ -626,7 +629,7 @@ function makeWidget(c, data, message, family) {
       txt(w, `Einkäufe${more ? ' · ' + more : ''}`, 10, p.accent, true);
       if (data.shopping.length) txt(w, data.shopping[0].title, 11, p.fg, false, 1);
     }
-    txt(w, `${STAMP.format(new Date(data.fetchedAt))}${data.incomplete ? ' · unvollständig' : ''}`, 9, p.muted);
+    txt(w, `${compactOverflow ? '+'+compactOverflow+' weitere Termine' : STAMP.format(new Date(data.fetchedAt))}${data.incomplete ? ' · unvollständig' : ''}`, 9, p.muted);
   }
   return w;
 }

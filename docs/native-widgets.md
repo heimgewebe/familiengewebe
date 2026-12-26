@@ -235,3 +235,8 @@ gegebenenfalls benötigten Überlaufhinweis. Die Planung und Darstellung
 verwenden dieselbe Berechnung. Für mehrere lange Termine reserviert
 sie mehr Höhe oder zeigt weniger Chips mit korrektem Überlauf; eine
 reservierte Höhe allein gilt nicht als sichtbarer Eintrag.
+
+V12.3 zeigt den globalen Kalenderüberlauf auf kleinen und mittleren Widgets
+im vorhandenen Metadatenplatz, statt den Tagesstreifen zu verkleinern.
+Beim mittleren Widget mit reiner Aufgabenliste wird dafür bei Bedarf eine
+Listenzeile freigegeben; sichtbare Termine behalten ihren Platz.
