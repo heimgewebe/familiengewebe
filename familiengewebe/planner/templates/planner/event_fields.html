@@ -10,8 +10,11 @@
 <summary>Erinnerungen, Farbe und Wichtigkeit</summary>{% include "planner/appearance_fields.html" %}</details>{% endif %}
 <details class="advanced" {% if form.errors or form.frequency.value and form.frequency.value != "none" or form.zone.value and form.zone.value != "Europe/Berlin" %}open{% endif %}>
 <summary>Wiederholung und Zeitzone</summary>
+<div class="series-options">
 {% include "planner/field.html" with field=form.frequency %}
-{% include "planner/field.html" with field=form.repeat_count %}
-{% include "planner/field.html" with field=form.repeat_until %}
+<div class="series-end">{% include "planner/field.html" with field=form.series_ends %}
+<div class="series-until">{% include "planner/field.html" with field=form.repeat_until %}</div>
+<div class="series-count">{% include "planner/field.html" with field=form.repeat_count %}</div></div>
+</div>
 {% include "planner/field.html" with field=form.zone %}
 </details>

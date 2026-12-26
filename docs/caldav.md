@@ -17,6 +17,12 @@ Keine Passwort-/Session-Authentifizierung am DAV-Endpunkt.
   Repeatable-read-Snapshot. ETags und stabile Ressourcenidentitäten
   repräsentieren Änderungen; ein geänderter Sync-Token verlangt vollständigen
   Resync nach RFC 6578, ohne separaten Delta-Speicher.
+- Serien erscheinen als einzelne Vorkommen, nicht als RRULE. Serien mit Ende
+  werden vollständig übertragen, Serien ohne Ende von mindestens einem Jahr
+  vor bis mindestens einem Jahr nach dem laufenden Monat. Das Fenster wandert
+  monatlich weiter; ältere Vorkommen verschwinden dabei aus der Kalender-App,
+  nicht aus Familiengewebe. Eine tägliche Serie ohne Ende belegt rund 760 der
+  5.000 möglichen Vorkommen, eine wöchentliche rund 110.
 - Begrenzung auf 1.000 Terminreihen bzw. 5.000 Vorkommen pro Projektion.
   Überschreitung oder ungültiger Datenbestand führt zum Fehler, nicht zu
   scheinbar erfolgreicher Teilprojektion. Keine unbegrenzte Archivgarantie.

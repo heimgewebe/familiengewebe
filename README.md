@@ -6,7 +6,7 @@ Quellcode, nicht die Anwendung oder ihre Daten.
 
 ## Was es kann
 
-- Ganztags-, Uhrzeit- und Serientermine (bis 100 Vorkommen, Anzahl oder Enddatum)
+- Ganztags-, Uhrzeit- und Serientermine (ohne Ende, bis zu einem Datum oder mit fester Anzahl)
 - Aufgaben mit Wiederholungsregeln, Zuständigkeit und Vorbereitungen zu Terminen
 - Einkaufsliste mit Laden-Modus und Zuständigkeit
 - Tages-, Wochen- und Monatsansicht, Tagesplan, Farben und Wichtigkeit

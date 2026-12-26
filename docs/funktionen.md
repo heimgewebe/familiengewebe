@@ -53,10 +53,29 @@ eingeklappt und öffnen sich bei Eingabefehlern von selbst.
 
 ## Serientermine
 
-Eine Serie hat höchstens 100 Vorkommen. Statt einer Anzahl kann im Formular
-„Oder Serie bis einschließlich“ ein Enddatum angegeben werden; daraus wird die
-Anzahl berechnet. Längere oder unbegrenzte Serien sind nicht möglich, weil
-CalDAV- und Google-Projektion jede Serie vollständig ausrollen.
+Nach der Wahl einer Wiederholung legt „Serie endet“ das Ende fest:
+
+- **Kein Ende** (Vorgabe): Die Serie läuft weiter, bis sie geändert oder
+  entfernt wird. Gerechnet wird bis Ende 2100.
+- **An einem Datum**: letzter Tag einschließlich, höchstens 100 Termine.
+- **Nach einer Anzahl**: 2 bis 100 Termine, der erste zählt mit.
+
+„Kein Ende“ ist etwas anderes als „Ende offen“: Letzteres heißt, dass bei einem
+einzelnen Uhrzeittermin die Endzeit unbekannt ist.
+
+Einzelne Termine einer Serie lassen sich auslassen, ändern und wiederherstellen,
+auch weit in der Zukunft. Bei einer Serie ohne Ende zeigt die Detailseite dafür
+einen Abschnitt mit „Frühere“ und „Spätere“. Je Serie sind höchstens 1.000
+ausgelassene und 366 geänderte Termine möglich.
+
+Zeitumstellung: Bei Serien mit festem Ende muss jede Uhrzeit eindeutig sein,
+sonst wird die Serie abgelehnt. Eine Serie ohne Ende folgt RFC 5545: Fällt eine
+Uhrzeit im Frühjahr aus, beginnt der Termin eine Stunde später (2:30 wird 3:30).
+Gibt es sie im Herbst zweimal, gilt die erste. Alle übrigen Termine behalten
+ihre Uhrzeit, Erinnerungen richten sich nach der tatsächlichen Zeit.
+
+Kalender-Apps (CalDAV) und die Google-Projektion erhalten von einer Serie ohne
+Ende etwa ein Jahr zurück und ein Jahr voraus, siehe [caldav.md](caldav.md).
 
 ## Einladungen und Unterlagen (Schema 0019)
 

@@ -5,7 +5,7 @@ session-cookie authentication. Each request is scoped to one device.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import timezone
+from datetime import datetime, timezone
 from email.utils import format_datetime
 from hashlib import sha256
 
@@ -13,7 +13,7 @@ from django.db import connection, transaction
 from radicale import auth, config, item, rights, storage
 from radicale.app import Application
 
-from .calendar_core import expand
+from .calendar_core import HOUSEHOLD_ZONE, expand, projection_window
 from .calendar_devices import authenticate_device, device_membership
 from .ical_export import serialize_calendar
 from .models import Event
@@ -63,10 +63,11 @@ def stable_items(collection):
     if len(rows) > MAX_SERIES:
         raise ValueError("calendar projection limit")
     result = []
+    today = datetime.now(HOUSEHOLD_ZONE).date()
     for row in rows:
         # A corrupt or oversized projection must fail in its entirety, not
         # report a partial collection that would delete cached client events.
-        occurrences = list(expand(row))
+        occurrences = list(expand(row, *projection_window(row, today)))
         for occurrence in occurrences:
             if len(result) >= MAX_OCCURRENCES:
                 raise ValueError("calendar projection limit")

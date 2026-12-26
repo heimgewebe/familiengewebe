@@ -185,6 +185,7 @@ def _definition(row, member, *, appearance=False):
             "all_day": row.start_at is None,
             **({"open_end": True} if row.open_end else {}),
             "frequency": row.frequency, "repeat_count": row.repeat_count,
+            "series_ends": row.series_ends, "repeat_until": row.repeat_until,
             "cancelled_dates": row.cancelled_dates, "occurrence_overrides": row.occurrence_overrides,
             "removed": row.removed,
             **({"appearance": definition_appearance(row, member)} if appearance else {})}
@@ -351,7 +352,7 @@ def _event_changes(member, row, raw, action):
         return occurrence_changes(row, action, bounded_text(raw["occurrence_date"], 10))
     fields = raw["fields"]
     allowed = (CREATE_FIELDS["event"] | {"visibility"} if action == "update"
-               else CREATE_FIELDS["event"] - {"frequency", "repeat_count"})
+               else CREATE_FIELDS["event"] - {"frequency", "series_ends", "repeat_count", "repeat_until"})
     style_fields = (appearance_fields("event")
                     if "appearance_write" in member.capabilities and action == "update" else set())
     if not isinstance(fields, dict) or not fields or set(fields) - allowed - style_fields:

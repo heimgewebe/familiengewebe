@@ -262,6 +262,11 @@ class AdapterTests(unittest.TestCase):
                          (event, 0, {"title":"Bring"}, 3))
         tools["liste_lesen"](kind="task", responsibility="mine")
         self.assertEqual(client.list_action.call_args.kwargs["responsibility"], "mine")
+        tools["kalender_bearbeiten"](action="create", title="Piano", start="2027-01-04", frequency="weekly",
+                                     series_ends="until", repeat_until="2027-02-01", visibility="private")
+        self.assertEqual(client.calendar_action.call_args.kwargs["fields"],
+                         {"title": "Piano", "start": "2027-01-04", "frequency": "weekly",
+                          "series_ends": "until", "repeat_until": "2027-02-01"})
 
     def test_household_actions_require_current_target_and_verify_result(self):
         from familiengewebe.family_mcp import UncertainWrite
@@ -399,7 +404,8 @@ class AdapterTests(unittest.TestCase):
                                    "occurrence_date": anchor, "fields": {"start": "2027-02-01"}})
         self.assertEqual(caught.exception.result["occurrence_date"], anchor)
         self.opener.open.assert_called_once()
-        for fields in ({"visibility": "shared"}, {"frequency": "weekly"}, {}):
+        for fields in ({"visibility": "shared"}, {"frequency": "weekly"}, {"series_ends": "never"},
+                       {"repeat_until": "2027-03-01"}, {}):
             with self.assertRaises(FamilyError):
                 client.calendar_action("edit_occurrence", item_id=key,
                                        occurrence_date=anchor, fields=fields)

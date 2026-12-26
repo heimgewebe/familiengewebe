@@ -398,7 +398,7 @@ class FamilyClient:
                     raise FamilyError("Teiländerungen angeben; Einzelvorkommen separat behandeln.")
                 payload["fields"] = fields
             elif action == "edit_occurrence":
-                if not fields or visibility is not None or set(fields) & {"frequency", "repeat_count", "visibility"}:
+                if not fields or visibility is not None or set(fields) & {"frequency", "series_ends", "repeat_count", "repeat_until", "visibility"}:
                     raise FamilyError("Einzelvorkommen: Teiländerung ohne Sichtbarkeit oder Wiederholung erforderlich.")
                 payload["fields"] = fields
             elif fields or visibility is not None:
@@ -911,6 +911,8 @@ def make_server(client, gmail=None, ocr=None):
                                 end_time: str | None = None, zone: str | None = None,
                                 open_end: bool | None = None,
                                 frequency: Literal["none", "daily", "weekly", "monthly", "yearly"] | None = None,
+                                series_ends: Literal["never", "until", "count"] | None = None,
+                                repeat_until: str | None = None,
                                 repeat_count: int | None = None,
                                 color: str | None = None, important: bool | None = None,
                                 warning_minutes: int | None = None,
@@ -920,7 +922,9 @@ def make_server(client, gmail=None, ocr=None):
             """Persönlichen Kalender auf ausdrücklichen Wunsch ändern; nur eigene Termine.
             create: title, start (YYYY-MM-DD), visibility (private/shared); Ende optional,
             bei Ganztag exklusiv, sonst Uhrzeiten HH:MM. Bei unbekanntem Ende
-            start_time und open_end=true ohne end_time. Serien frequency/repeat_count.
+            start_time und open_end=true ohne end_time. Serien: frequency allein
+            läuft ohne Ende. series_ends=until mit repeat_until (letzter Tag, YYYY-MM-DD) oder
+            series_ends=count mit repeat_count (2–100). „Ohne Ende“ ist nicht open_end.
             Vollassistenz: color (#RRGGBB, leer = persönliche Farbe), important,
             warning_minutes (1–10080, 0 = Standard) bei Anlage oder Serienänderung.
             update/remove: item_id oder eindeutiges q mit Suchzeitraum und scope als Suchfilter;
@@ -935,6 +939,7 @@ def make_server(client, gmail=None, ocr=None):
             fields = {k: v for k, v in {
                 "title": title, "start": start, "end": end, "start_time": start_time,
                 "end_time": end_time, "open_end": open_end, "zone": zone, "frequency": frequency,
+                "series_ends": series_ends, "repeat_until": repeat_until,
                 "repeat_count": repeat_count, "color": color, "important": important}.items() if v is not None}
             if warning_minutes is not None:
                 fields["warning_minutes"] = None if warning_minutes == 0 else warning_minutes

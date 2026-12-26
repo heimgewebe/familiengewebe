@@ -232,6 +232,26 @@ with tempfile.TemporaryDirectory(prefix="family-dav-module-") as directory:
             assert len(files)==1 and "Unchanged synthetic anchor" in files[0]
             print("PASS independent vdirsyncer deletes stale local copy, no force-delete option",flush=True)
             s,h,x=request("GET",href,la);assert s==404
+            from familiengewebe.planner.calendar_core import HOUSEHOLD_ZONE,expand,projection_window
+            today=datetime.datetime.now(HOUSEHOLD_ZONE).date()
+            began=today-datetime.timedelta(days=3653)
+            endless=Event.objects.create(owner=ma,title="Endless synthetic series",visibility="shared",start=began,
+                end=began+datetime.timedelta(days=1),frequency="weekly",repeat_count=None)
+            window=projection_window(endless,today)
+            expected=list(expand(endless,*window))
+            assert 105<=len(expected)<=115 and expected[0].start<today-datetime.timedelta(days=350)
+            assert expected[-1].start>today+datetime.timedelta(days=350)
+            client_run("sync","family")
+            files=local_events()
+            assert len(files)==1+len(expected) and not any("RRULE" in v for v in files)
+            endless.cancelled_dates=[expected[-1].occurrence_date];endless.revision+=1
+            endless.save(update_fields=["cancelled_dates","revision"])
+            client_run("sync","family")
+            assert len(local_events())==len(expected)
+            endless.removed=True;endless.save(update_fields=["removed"])
+            client_run("sync","family")
+            assert len(local_events())==1
+            print("PASS independent vdirsyncer mirrors a bounded window of an endless series",flush=True)
             mb.active=False;mb.save(update_fields=["active"])
             s,h,x=request("REPORT",f"/{lb}/shared/",lb,query,{"Depth":"1"});assert s in (401,403,404)
             old=credentials[la]

@@ -1,0 +1,1 @@
+Serie, {{ event.get_frequency_display|lower }}, {% if event.series_ends == "never" %}ohne Ende{% elif event.series_ends == "until" %}bis {{ event.repeat_until|date:"j. F Y" }}{% else %}{{ event.repeat_count }} Termine{% endif %}

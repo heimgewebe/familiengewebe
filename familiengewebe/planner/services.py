@@ -8,7 +8,8 @@ from django.utils import timezone
 from django.core.exceptions import PermissionDenied
 from django.http import Http404
 from .models import Membership, Event, Task, ShoppingItem, Owned, CreationReceipt
-from .calendar_core import expand, MAX_CANDIDATES, series_bounds, occurrence_value, event_zone, next_task_due
+from .calendar_core import (expand, find_occurrence, next_occurrence, SeriesLimit, MAX_CANCELLED, MAX_CANDIDATES,
+                            MAX_OVERRIDES, series_bounds, occurrence_value, event_zone, next_task_due)
 from .appearance import normalize_color, MAX_WARNING_MINUTES
 from .changes import enqueue_change
 from datetime import timedelta
@@ -42,13 +43,13 @@ def reply_deadlines(member, day, *, shared_only=False, overdue=False):
     """One response per invitation, even for recurring events. No generated tasks."""
     due = Q(info__reply_due__lte=day) if overdue else Q(info__reply_due=day)
     rows = visible(Event, member, shared_only=shared_only).filter(
-        due, info__reply="open", removed=False, owner__active=True,
-        series_end__gte=day - timedelta(days=2),
+        due, Q(series_end__isnull=True) | Q(series_end__gte=day - timedelta(days=2)),
+        info__reply="open", removed=False, owner__active=True,
     ).select_related("owner", "info").order_by("-info__reply_due", "pk")
     for event in rows.iterator():
         # Use the calendar's actual exceptions and household-local dates.
         try:
-            if next(expand(event, window_start=day), None) is not None:
+            if next_occurrence(event, day) is not None:
                 yield event
         except (ValueError, OverflowError):
             # One malformed series must not suppress the entire briefing.
@@ -67,7 +68,8 @@ def calendar(member, start, end, *, shared_only=False, invalid_events=None, impo
     candidates = visible(Event, member, shared_only=shared_only).filter(
         Q(series_start__lt=end + timedelta(days=2)) |
         Q(series_start__isnull=True, start__lt=end + timedelta(days=2)),
-        removed=False, series_end__gte=start - timedelta(days=2)).select_related("owner")
+        Q(series_end__isnull=True) | Q(series_end__gte=start - timedelta(days=2)),
+        removed=False).select_related("owner")
     if important_only:
         candidates = candidates.filter(important=True)
     rows = list(candidates[:MAX_CANDIDATES + 1])
@@ -169,6 +171,8 @@ def create_entry(member, form, *, preparation=None):
         payload["due"] = row.due
     if getattr(row, "due_time", None) is not None:
         payload["due_time"] = row.due_time
+    if getattr(row, "repeat_until", None) is not None:
+        payload["repeat_until"] = row.repeat_until
     if row.reminder != "auto":
         payload["reminder"] = row.reminder
     # Preserve pre-0014 operation digests when style fields are absent/default.
@@ -260,14 +264,16 @@ def completion(member, model, item_id, revision, done, *, shared_only=False):
 def event_form_changes(form):
     return {key: getattr(form.instance, key) for key in
             ("title", "visibility", "start", "end", "start_at", "end_at",
-             "zone", "open_end", "frequency", "repeat_count", "cancelled_dates",
+             "zone", "open_end", "frequency", "repeat_count", "repeat_until", "cancelled_dates",
              *(name for name in sorted(PRESENTATION_FIELDS) if name in form.cleaned_data))}
 
 
 def occurrence_changes(row, action, day):
     if row.frequency == "none":
         raise ValueError("Not a series")
-    if action == "cancel" and day in {o.occurrence_date for o in expand(row)}:
+    if action == "cancel" and find_occurrence(row, day) is not None:
+        if len(row.cancelled_dates) >= MAX_CANCELLED:
+            raise SeriesLimit(f"Höchstens {MAX_CANCELLED} ausgelassene Termine je Serie. Bitte eine neue Serie beginnen.")
         return {"cancelled_dates": sorted(set(row.cancelled_dates) | {day})}
     if action == "restore" and day in row.cancelled_dates:
         return {"cancelled_dates": sorted(set(row.cancelled_dates) - {day})}
@@ -289,7 +295,7 @@ def occurrence_form(row, day, data=None, *, inclusive_dates=False):
     instance._state.adding = False
     form = EventForm(data, instance=instance, inclusive_dates=inclusive_dates,
                      auto_id="id_occurrence_%s")
-    for name in ("visibility", "frequency", "repeat_count"):
+    for name in ("visibility", "frequency", "series_ends", "repeat_count", "repeat_until"):
         form.fields[name].disabled = True
         form.fields[name].widget = HiddenInput()
     return form
@@ -297,6 +303,8 @@ def occurrence_form(row, day, data=None, *, inclusive_dates=False):
 
 def occurrence_form_changes(row, day, form):
     concrete = form.instance
+    if day not in row.occurrence_overrides and len(row.occurrence_overrides) >= MAX_OVERRIDES:
+        raise SeriesLimit(f"Höchstens {MAX_OVERRIDES} einzeln geänderte Termine je Serie. Bitte eine neue Serie beginnen.")
     value = {"title": concrete.title, "start": concrete.start.isoformat(),
              "end": concrete.end.isoformat(), "zone": concrete.zone,
              "start_at": concrete.start_at.isoformat() if concrete.start_at else None,
@@ -306,11 +314,19 @@ def occurrence_form_changes(row, day, form):
     return {"occurrence_overrides": {**row.occurrence_overrides, day: value}}
 
 
+def _series_end_data(row, fields):
+    """Keep the stored end of a series unless the caller chooses another one."""
+    if row.frequency == "none" or {"series_ends", "repeat_count", "repeat_until"} & set(fields):
+        return {}
+    return {"series_ends": row.series_ends, "repeat_count": row.repeat_count, "repeat_until": row.repeat_until}
+
+
 def event_update_data(row, fields):
     """Partial updates share date/time conversion for series and concrete occurrences."""
     from datetime import date, time
     from django.utils.dateparse import parse_time
-    form_data = {key: getattr(row,key) for key in ("title","visibility","start","end","zone","frequency","repeat_count")}
+    form_data = {key: getattr(row,key) for key in ("title","visibility","start","end","zone","frequency")}
+    form_data.update(_series_end_data(row, fields))
     if row.start_at is not None:
         zone = event_zone(row.zone)
         form_data.update(start_time=row.start_at.astimezone(zone).strftime("%H:%M"),
@@ -390,7 +406,8 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
     if not 1 <= revision < 2147483647:
         raise ValueError("Invalid revision")
     if set(changes) - {"title", "visibility", "start", "end", "start_at", "end_at",
-                       "zone", "open_end", "frequency", "repeat_count", "cancelled_dates", "occurrence_overrides", "removed"} - PRESENTATION_FIELDS:
+                       "zone", "open_end", "frequency", "repeat_count", "repeat_until", "cancelled_dates",
+                       "occurrence_overrides", "removed"} - PRESENTATION_FIELDS:
         raise ValueError("Invalid event change")
     changes = validated_presentation_changes(changes)
     rows = Event.objects.filter(pk=item_id, owner=member, removed=False)

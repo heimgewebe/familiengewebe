@@ -131,6 +131,13 @@ neue fachliche Zustände nicht ignorieren. Vor Rückfall die tatsächlichen
 Felder und Revisionskompatibilität auf einer isolierten Sicherung prüfen.
 Keine Entscheidungen oder Daten zum Zweck eines Downgrades löschen.
 
+Schema 0022 (Serien ohne Ende) ändert keine vorhandenen Termine. Für einen
+App-Rückfall auf eine 0021-Revision das Schema 0022 stehen lassen: Diese
+Version blendet Serien ohne Ende aus, verliert sie aber nicht, und zeigt alle
+übrigen Termine unverändert. Ändert sie die Anzahl einer Serie mit gewähltem
+Enddatum, bleibt das alte Datum als Anzeigetext stehen. Die Rückmigration wird verweigert, sobald es
+Serien ohne Ende oder mit gewähltem Enddatum gibt.
+
 Die Images und Basis-Image-Digests sind an die Revision gebunden;
 die Anwendung startet erst nach erfolgreichen Migrationen. Ein bestehender
 Datenbestand erfordert vor einem Update ein erfolgreiches logisches Backup,

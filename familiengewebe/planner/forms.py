@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 from django import forms
 from .models import Event, Task, ShoppingItem
 from .appearance import normalize_color, MAX_WARNING_MINUTES, valid_color
-from .calendar_core import MAX_COUNT, count_until, event_zone, local_instant, occurrence_days
+from .calendar_core import MAX_COUNT, count_until, event_zone, local_instant, series_contains, series_end_date
 
 
 class EntryForm(forms.ModelForm):
@@ -79,17 +79,20 @@ class EventForm(EntryForm):
     end_time = forms.TimeField(required=False, label="Ende Uhrzeit", widget=forms.TimeInput(format="%H:%M", attrs={"type": "time"}))
     zone = forms.CharField(required=False, max_length=80, initial="Europe/Berlin", label="Zeitzone (bei Uhrzeitterminen)")
     frequency = forms.ChoiceField(required=False, choices=Event._meta.get_field("frequency").choices, label="Wiederholung")
-    repeat_count = forms.IntegerField(required=False, min_value=1, max_value=MAX_COUNT, initial=1, label="Anzahl Termine")
+    series_ends = forms.ChoiceField(required=False, label="Serie endet", initial="never", choices=[
+        ("never", "Kein Ende"), ("until", "An einem Datum"), ("count", "Nach einer Anzahl")])
+    repeat_count = forms.IntegerField(required=False, min_value=1, max_value=MAX_COUNT, label="Anzahl Termine",
+                                      help_text=f"2 bis {MAX_COUNT}, der erste Termin zählt mit.")
     open_end = forms.BooleanField(required=False, label="Ende offen",
                                   help_text="Für Uhrzeittermine ohne bekannte Endzeit; Ende-Uhrzeit leer lassen.")
-    repeat_until = forms.DateField(required=False, label="Oder Serie bis einschließlich",
-                                   help_text=f"Statt einer Anzahl; höchstens {MAX_COUNT} Termine.",
+    repeat_until = forms.DateField(required=False, label="Letzter Tag der Serie",
+                                   help_text=f"Einschließlich; höchstens {MAX_COUNT} Termine.",
                                    widget=forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"))
 
     class Meta:
         model = Event
         fields = ["title", "visibility", "start", "start_time", "end", "end_time", "open_end", "zone", "frequency",
-                  "repeat_count", "color", "important", "warning_minutes", "reminder"]
+                  "series_ends", "repeat_count", "repeat_until", "color", "important", "warning_minutes", "reminder"]
         labels = {"title": "Termin", "visibility": "Sichtbarkeit", "start": "Beginn",
                   "end": "Enddatum (bei Ganztag exklusiv)"}
         widgets = {k: forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d") for k in ("start", "end")}
@@ -97,11 +100,16 @@ class EventForm(EntryForm):
     def __init__(self, *args, inclusive_dates=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.inclusive_dates = inclusive_dates
+        # clean() overwrites both; an unchanged local time keeps its instant.
+        self.stored_instants = [at for at in (self.instance.start_at, self.instance.end_at) if at is not None]
         if inclusive_dates:
             self.fields["end"].label = "Bis (einschließlich)"
             self.fields["end"].required = False
             self.fields["end"].help_text = "Leer lassen für einen Termin am selben Tag."
         if not self.instance._state.adding and not self.is_bound:
+            self.initial["series_ends"] = self.instance.series_ends or "never"
+            if self.instance.series_ends != "count":
+                self.initial["repeat_count"] = None
             if inclusive_dates and self.instance.start_at is None:
                 self.initial["end"] = self.instance.end - timedelta(days=1)
             if self.instance.start_at is not None:
@@ -112,31 +120,93 @@ class EventForm(EntryForm):
             else:
                 self.initial["zone"] = "Europe/Berlin"
 
-    def _apply_repeat_until(self, data):
-        """Translate an inclusive series end date into the stored occurrence count."""
-        start, until = data.get("start"), data["repeat_until"]
-        if data["frequency"] == "none":
-            self.add_error("repeat_until", "Ein Serienende braucht eine Wiederholung.")
-            return False
-        if start is None:
-            return False
-        if self.data.get(self.add_prefix("repeat_count")) not in (None, "", "1") and self.instance._state.adding:
-            self.add_error("repeat_until", "Entweder Anzahl oder Serienende angeben.")
-            return False
+    def _series_ends(self, data):
+        """The chosen end; older clients omit it and send only a count or a date."""
+        if data.get("series_ends"):
+            return data["series_ends"]
+        count = self.data.get(self.add_prefix("repeat_count"))
+        if data.get("repeat_until") is not None or self.has_error("repeat_until"):
+            if count not in (None, "", "1", 1):
+                self.add_error("repeat_until", "Entweder Anzahl oder Serienende angeben.")
+            return "until"
+        return "never" if count in (None, "") else "count"
+
+    def _clean_single(self, data):
+        """Without recurrence. An explicit but hidden choice in the web form has no effect."""
+        if not data.get("series_ends"):
+            if data.get("repeat_until") is not None:
+                self.add_error("repeat_until", "Ein Serienende braucht eine Wiederholung.")
+            elif (data.get("repeat_count") or 1) != 1:
+                self.add_error("repeat_count", "Mehrere Termine brauchen eine Wiederholung.")
+        else:
+            self._forget_errors("repeat_count", "repeat_until")
+        return 1, None
+
+    def _forget_errors(self, *names):
+        # Values of alternatives that were not chosen are ignored, valid or not.
+        for name in names:
+            self._errors.pop(name, None)
+
+    def _clean_series(self, data):
+        """Return the stored (count, until) pair; errors go to the field that can fix them.
+
+        After an error the shortest valid series stands in, so that one mistake
+        does not produce further messages about the same choice.
+        """
+        frequency, start, until = data["frequency"], data.get("start"), data.get("repeat_until")
+        if frequency == "none":
+            return self._clean_single(data)
+        ends = self._series_ends(data)
+        if ends == "never":
+            self._forget_errors("repeat_count", "repeat_until")
+            return None, None
+        if ends == "count":
+            self._forget_errors("repeat_until")
+            count = data.get("repeat_count")
+            if not self.has_error("repeat_count") and (count is None or count < 2):
+                self.add_error("repeat_count", f"Bitte 2 bis {MAX_COUNT} Termine angeben oder „Kein Ende“ wählen.")
+            return (2 if self.has_error("repeat_count") else count), None
+        self._forget_errors("repeat_count")
+        if until is None and not self.has_error("repeat_until"):
+            self.add_error("repeat_until", "Bitte den letzten Tag angeben oder „Kein Ende“ wählen.")
+        if until is None or start is None or self.has_error("repeat_until"):
+            return 2, None
         try:
-            count = count_until(start, data["frequency"], until)
+            return count_until(start, frequency, until), until
         except (ValueError, OverflowError) as error:
             self.add_error("repeat_until", str(error))
-            return False
-        data["repeat_count"] = count
-        return True
+            return 2, None
+
+    def _keep_exceptions(self, start, end, data):
+        """Skipped dates outside the new rule vanish; edited occurrences must not."""
+        row = self.instance
+        rule = Event(start=start, frequency=data["frequency"], repeat_count=data["repeat_count"])
+        try:
+            series_end_date(start, end, rule.frequency, rule.repeat_count)
+        except (ValueError, OverflowError) as error:
+            self.add_error("start", str(error))
+            return
+        repeats = rule.frequency != "none"
+        row.cancelled_dates = sorted(day for day in set(row.cancelled_dates)
+                                     if series_contains(rule, [day])) if repeats else []
+        if row.occurrence_overrides and not (repeats and series_contains(rule, row.occurrence_overrides)):
+            self.add_error(None, "Geänderte Vorkommen zuerst auf die Serie zurücksetzen; "
+                                 "die Serienänderung würde sie verlieren.")
+
+    def _instant(self, day, clock, zone):
+        """New times must be unambiguous. An occurrence of a series without end may
+        already lie in the repeated hour; editing its title must not fail on that."""
+        for at in self.stored_instants:
+            if at.astimezone(zone).replace(tzinfo=None) == datetime.combine(day, clock):
+                return at
+        return local_instant(day, clock, zone)
 
     def clean(self):
         data = super().clean()
         data["frequency"] = data.get("frequency") or "none"
-        data["repeat_count"] = data.get("repeat_count") or 1
-        if data.get("repeat_until") is not None and not self._apply_repeat_until(data):
-            return data
+        data["repeat_count"], data["repeat_until"] = self._clean_series(data)
+        # An omitted form value would otherwise fall back to the model default.
+        self.instance.repeat_count, self.instance.repeat_until = data["repeat_count"], data["repeat_until"]
         self.instance.start_at = self.instance.end_at = None
         start, end = data.get("start"), data.get("end")
         first, last = data.get("start_time"), data.get("end_time")
@@ -164,14 +234,8 @@ class EventForm(EntryForm):
             data["end"] = end
         if start is None or end is None:
             return data
-        try:
-            days = {d.isoformat() for d in occurrence_days(start, data["frequency"], data["repeat_count"])}
-            self.instance.cancelled_dates = sorted(set(self.instance.cancelled_dates) & days) if data["frequency"] != "none" else []
-            if self.instance.occurrence_overrides and (data["frequency"] == "none" or
-                    not set(self.instance.occurrence_overrides).issubset(days)):
-                self.add_error(None, "Geänderte Vorkommen zuerst auf die Serie zurücksetzen; die Serienänderung würde sie verlieren.")
-        except (ValueError, OverflowError) as error:
-            self.add_error(None, str(error))
+        if not (self.has_error("repeat_count") or self.has_error("repeat_until")):
+            self._keep_exceptions(start, end, data)
         if first is None and last is None:
             data["zone"] = ""
             if end <= start:
@@ -183,8 +247,8 @@ class EventForm(EntryForm):
                 zone = event_zone(data.get("zone"))
                 if any(t.second or t.microsecond for t in (first, last)):
                     raise ValueError("Uhrzeiten bitte minutengenau eingeben.")
-                self.instance.start_at = local_instant(start, first, zone)
-                self.instance.end_at = local_instant(end, last, zone)
+                self.instance.start_at = self._instant(start, first, zone)
+                self.instance.end_at = self._instant(end, last, zone)
             except (ValueError, OverflowError) as error:
                 self.add_error(None, str(error))
         return data
