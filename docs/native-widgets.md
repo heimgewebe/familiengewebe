@@ -201,3 +201,47 @@ die Kalenderfläche zugunsten der Listen verkleinert werden. Die Vorschau
 Die Größenwahl auf dem Home-Bildschirm bleibt beim Nutzer. Kein erneutes
 Enrollment, kein Serverupdate, keine veränderte Sichtbarkeitsregel.
 Die visuelle Abnahme erfolgt auf den tatsächlich verwendeten Geräten.
+
+### Scriptable V12 – Inhalt bestimmt die Fläche
+
+Auf großen und extragroßen Widgets beanspruchen leere Kalendertage nur
+eine kompakte Zeile. Tage mit Terminen oder Fälligkeiten erhalten je nach
+sichtbarer Dichte zusätzliche Höhe. Die Listen konkurrieren nicht mit
+leeren Kalenderflächen: Breite und Zeilenbudget werden nach tatsächlich
+darstellbaren Titeln verteilt. Je nach Inhalt stehen Aufgaben und Einkauf
+nebeneinander oder untereinander. Die Breite wird konservativ geschätzt;
+längere Titel können bis zu drei Zeilen einnehmen. Ein Titel, für den
+auch dann kein Platz reicht, wird als weiterer Eintrag gezählt, statt
+ihn absichtlich auf wenige Buchstaben zu verkürzen. Passende folgende
+Titel dürfen weiterhin erscheinen. Sowohl die Kalenderchips als auch
+die Listen verwenden die vorhandene Überlaufanzeige; eine serverseitig
+gekürzte Liste bleibt als Untergrenze gekennzeichnet.
+Ungenutzter Platz bleibt nach dem Inhalt, nicht als große Lücke
+zwischen Kalender und Listen. Kleinere Widget-Familien behalten ihren
+kompakten Überblick. Kein Zugriff oder Serververtrag ändert sich.
+Die V11-Regel, einen leeren Kalender bei vollständigen Listen bewusst
+aufzublähen, ist damit überholt. Die echte Größen- und Textmessung
+obliegt weiterhin Scriptable/iOS; die sichtbare Abnahme erfolgt auf
+iPhone und iPad.
+V12.1 zeigt zusätzlich `+X weitere Kalendereinträge`, wenn außerhalb
+der sichtbaren Tagesleiste noch projizierte Termine oder Aufgabenfristen
+liegen. Diese Zahl zählt Kalendereinträge je Tag, nicht eindeutige
+mehrtägige Termine; leere Tage werden nicht gezählt. Der Hinweis erhält
+einen eigenen konservativen Höhenanteil. Die globalen
+Unvollständigkeitskennzeichen des Server-Snapshots bleiben erhalten.
+V12.2 berechnet die Zahl sichtbarer Tageschips aus dem konservativen
+Höhenbedarf von Datumskopf, ein- oder zweizeiligen Chips und einem
+gegebenenfalls benötigten Überlaufhinweis. Die Planung und Darstellung
+verwenden dieselbe Berechnung. Für mehrere lange Termine reserviert
+sie mehr Höhe oder zeigt weniger Chips mit korrektem Überlauf; eine
+reservierte Höhe allein gilt nicht als sichtbarer Eintrag.
+
+V12.3 zeigt den globalen Kalenderüberlauf auf kleinen und mittleren Widgets
+im vorhandenen Metadatenplatz, statt den Tagesstreifen zu verkleinern.
+Beim mittleren Widget mit reiner Aufgabenliste wird dafür bei Bedarf eine
+Listenzeile freigegeben; sichtbare Termine behalten ihren Platz.
+
+V12.4 nutzt bei Tageszellen unter 110 Punkten durchgehend den kompakten
+Datumsheader. Bei mehreren Einträgen bekommt der 70-Punkte-Streifen 74
+Punkte (vier Punkte aus dem Abstand zur Liste), damit ein Titel samt
+Restanzahl erhalten bleibt.
