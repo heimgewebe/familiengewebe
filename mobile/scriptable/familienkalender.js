@@ -5,7 +5,7 @@
 // Version 12: content-driven layout and explicit overflow.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 12.1;
+const VERSION = 12.2;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -315,8 +315,24 @@ function formatShoppingLine(item) {
   // Put the title first so a long quantity cannot hide the article name.
   return item.quantity && item.quantity.length <= 24 ? `${item.title} · ${item.quantity}` : item.title;
 }
-function dayEntryLimit(height) {
-  return height >= 260 ? 4 : height >= 205 ? 3 : height >= 150 ? 2 : 1;
+// Conservative vertical estimates, including text leading, chip padding,
+// inter-stack gaps and the date header. A hidden-entry line consumes space
+// before an entry is counted as visible, not after layout is decided.
+const DAY_HEADER = 64, DAY_COMPACT_HEADER = 24;
+const DAY_CHIP_ONE_LINE = 34, DAY_CHIP_TWO_LINES = 48, DAY_OVERFLOW = 16;
+function dayCellPlan(height,entryCount) {
+  if (!entryCount) return {limit:0,titleLines:1,requiredHeight:0};
+  const header=height<100 ? DAY_COMPACT_HEADER : DAY_HEADER;
+  const titleLines=height>=110 ? 2 : 1;
+  const chip=titleLines===2 ? DAY_CHIP_TWO_LINES : DAY_CHIP_ONE_LINE;
+  for(let limit=Math.min(4,entryCount);limit>=0;limit--) {
+    const requiredHeight=header+limit*chip+(limit<entryCount?DAY_OVERFLOW:0);
+    if(requiredHeight<=height) return {limit,titleLines,requiredHeight};
+  }
+  return {limit:0,titleLines,requiredHeight:header+DAY_OVERFLOW};
+}
+function dayHeightFor(visible,entryCount) {
+  return Math.max(118,DAY_HEADER+visible*DAY_CHIP_TWO_LINES+(visible<entryCount?DAY_OVERFLOW:0));
 }
 function addDayCell(parent, cell, p, metrics, isFirst) {
   const d = cell.day, entries = dayEntries(d), occupied = entries.length > 0;
@@ -343,7 +359,8 @@ function addDayCell(parent, cell, p, metrics, isFirst) {
     txt(col, `${d.date.getUTCMonth()+1}.`, 10, p.muted);
   }
   if (!occupied) { col.addSpacer(); return; }
-  const limit = dayEntryLimit(metrics.height);
+  const plan=dayCellPlan(metrics.height,entries.length);
+  const limit=plan.limit;
   // When both types occur, keep one appointment and one explicitly labelled
   // task deadline visible on larger families. No event records are created.
   const firstEvent=entries[0], firstDeadline=d.deadlines[0];
@@ -364,7 +381,7 @@ function addDayCell(parent, cell, p, metrics, isFirst) {
     const mark = attention ? '! ' : e.appearance && e.appearance.important ? '★ ' : '';
     txt(chip, mark + (e.next ? `→ ${e.time}` : e.time), 9,
       look ? look.fg : e.past ? p.muted : p.accent, true);
-    txt(chip, e.title, 11, look ? look.fg : e.past ? p.muted : p.fg, !e.past, metrics.height >= 110 ? 2 : 1);
+    txt(chip, e.title, 11, look ? look.fg : e.past ? p.muted : p.fg, !e.past, plan.titleLines);
   }
   if (entries.length > visible.length) txt(col, `+${entries.length - visible.length} weitere`, 10, p.muted);
   col.addSpacer();
@@ -517,15 +534,15 @@ function adaptiveMetrics(data, family, screen) {
   const tasksPresent=!!(data.tasks.length||data.tasksTruncated);
   const shoppingPresent=!!(data.shopping.length||data.shoppingTruncated);
   const both=tasksPresent&&shoppingPresent;
-  const minCalendar=density===0 ? 70 : density===1 ? 118 : Math.min(base.height,150);
+  const minCalendar=density===0 ? 70 : dayHeightFor(1,density);
   // Calendar grows only for real additional entries. Empty dates never
   // compete with readable task or shopping titles for vertical space.
-  const heights=[minCalendar,...(density>=3?[205]:[]),...(density>=4?[260]:[])]
+  const heights=(density===0?[70]:Array.from({length:Math.min(4,density)},(_,i)=>dayHeightFor(i+1,density)))
     .filter(h=>h<=totalHeight-28);
-  if (!heights.length) heights.push(Math.min(base.height,Math.max(70,totalHeight-28)));
+  if (!heights.length) heights.push(Math.max(70,totalHeight-48));
   let best=null;
   for(const height of heights) {
-    const calendarShown=cells.reduce((n,c)=>n+Math.min(dayEntries(c.day).length,dayEntryLimit(height)),0);
+    const calendarShown=cells.reduce((n,c)=>n+dayCellPlan(height,dayEntries(c.day).length).limit,0);
     for(const layout of (both?['horizontal','vertical']:['horizontal'])) {
       for(const font of [14,13,12]) {
         const listStyle={font,stacked:false,strictTitles:true,layout};
@@ -549,7 +566,7 @@ function adaptiveMetrics(data, family, screen) {
       }
     }
   }
-  return best ? best.metrics : {...base,height:minCalendar,taskRows:1,listStyle:{font:12,stacked:false,strictTitles:true,layout:'horizontal'}};
+  return best ? best.metrics : {...base,height:Math.min(minCalendar,Math.max(70,totalHeight-48)),taskRows:1,listStyle:{font:12,stacked:false,strictTitles:true,layout:'horizontal'}};
 }
 function addLists(parent, data, p, metrics, family, home) {
   const compact = family === 'medium';

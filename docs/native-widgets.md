@@ -229,3 +229,9 @@ liegen. Diese Zahl zählt Kalendereinträge je Tag, nicht eindeutige
 mehrtägige Termine; leere Tage werden nicht gezählt. Der Hinweis erhält
 einen eigenen konservativen Höhenanteil. Die globalen
 Unvollständigkeitskennzeichen des Server-Snapshots bleiben erhalten.
+V12.2 berechnet die Zahl sichtbarer Tageschips aus dem konservativen
+Höhenbedarf von Datumskopf, ein- oder zweizeiligen Chips und einem
+gegebenenfalls benötigten Überlaufhinweis. Die Planung und Darstellung
+verwenden dieselbe Berechnung. Für mehrere lange Termine reserviert
+sie mehr Höhe oder zeigt weniger Chips mit korrektem Überlauf; eine
+reservierte Höhe allein gilt nicht als sichtbarer Eintrag.

@@ -26,7 +26,7 @@ const ctx = vm.createContext({
   Device: { screenSize: () => ({width:820,height:1180}) },
   Keychain: { contains: k => keychain.has(k), get: k => keychain.get(k) }
 });
-vm.runInContext(body + '\nthis.api={nextRefresh, project, planDays, planTasks, listPlans, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, hiddenCalendarEntries, adaptiveMetrics, listRowBudget, orderedEvents, formatTaskLine, fetchSnapshot, berlinDate};', ctx);
+vm.runInContext(body + '\nthis.api={nextRefresh, project, planDays, planTasks, listPlans, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, hiddenCalendarEntries, dayCellPlan, adaptiveMetrics, listRowBudget, orderedEvents, formatTaskLine, fetchSnapshot, berlinDate};', ctx);
 const api = ctx.api;
 const now = new Date('2026-03-29T10:00:00Z'); // Berlin DST transition
 const group = (items = [], truncated = false) => ({items,truncated});
@@ -166,7 +166,8 @@ test('sparse calendar yields space to lists only within the existing height budg
     assert.ok(api.listPlans(data,chosen.width,chosen.taskRows,chosen.listStyle)[0].plan.shown>api.listPlans(data,base.width,4,chosen.listStyle)[0].plan.shown);
     const dense=api.project(snapshot([allDay('Erster','2026-03-29','2026-03-30'),allDay('Zweiter','2026-03-29','2026-03-30')],tasks),now);
     const full=api.adaptiveMetrics(dense,family,screen);
-    assert.ok(full.height>=150 && full.height<=base.height);
+    assert.ok(api.dayCellPlan(full.height,2).limit>=1);
+    assert.ok(api.dayCellPlan(full.height,2).requiredHeight<=full.height);
     assert.ok(full.height+full.taskRows*Math.ceil(full.listStyle.font*1.5+10)+8<=base.height+28*4);
   }
   const sparse=api.project(snapshot([],[]),now);
@@ -257,7 +258,10 @@ test('demand layout keeps actual entries readable, bounds height and reports ove
         assert.ok(m.height+m.taskRows*rowHeight+extra<=b.height+28*4);
         if (density===0) assert.equal(m.height,70);
         if (density===1) assert.equal(m.height,118);
-        if (density>1) assert.ok(m.height>=150);
+        if (density>1) {
+          const dayPlan=api.dayCellPlan(m.height,density);
+          assert.ok(dayPlan.limit>=1 && dayPlan.requiredHeight<=m.height);
+        }
         const rowUnits=chosen.map(s=>s.plan.rows.reduce((n,row)=>n+row.lines,0));
         if(m.listStyle.layout==='vertical') assert.ok(rowUnits.reduce((a,b)=>a+b,0)<=m.taskRows);
         else assert.ok(rowUnits.every(n=>n<=m.taskRows));
@@ -439,5 +443,23 @@ test('calendar entries outside visible iPhone days have an explicit overflow lab
     assert.ok(m.height+m.taskRows*Math.ceil(m.listStyle.font*1.5+10)+extra+16<=base.height+28*4);
     const empty=api.project({...snapshot(),to_exclusive:'2026-04-29'},now);
     assert.ok(!labels(widget(empty,'large')).some(x=>x.includes('Kalendereinträge')));
+  } finally {ctx.Device.screenSize=old;}
+});
+test('Codex counterexample reserves space for the date header, multiline chips and overflow',()=>{
+  const screen={width:393,height:852};
+  const events=Array.from({length:3},(_,i)=>allDay('Langer Kalendertermin mit mehreren Worten '+i,'2026-03-29','2026-03-30'));
+  const d=api.project({...snapshot(events,Array.from({length:6},(_,i)=>({title:'Aufgabe '+i})),
+    Array.from({length:4},(_,i)=>({title:'Artikel '+i}))),to_exclusive:'2026-04-29'},now);
+  const old=ctx.Device.screenSize;ctx.Device.screenSize=()=>screen;
+  try {
+    assert.equal(api.dayCellPlan(150,3).limit,1,'150 points cannot fit two multiline chips plus overflow');
+    assert.equal(api.dayCellPlan(176,3).limit,2);
+    const m=api.adaptiveMetrics(d,'large',screen), plan=api.dayCellPlan(m.height,3);
+    const shown=labels(widget(d,'large'));
+    assert.ok(plan.requiredHeight<=m.height);
+    assert.equal(shown.filter(t=>t.startsWith('Langer Kalendertermin')).length,plan.limit);
+    if(plan.limit<3) assert.ok(shown.includes(`+${3-plan.limit} weitere`));
+    const list=api.listPlans(d,m.width,m.taskRows,m.listStyle);
+    assert.ok(list.every(z=>z.plan.shown>0));
   } finally {ctx.Device.screenSize=old;}
 });
