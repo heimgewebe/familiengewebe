@@ -24,7 +24,7 @@ Einträgen und Versionsprüfung beim Abhaken. Gemeinsame Widget-Sicht als Standa
 |---|---|---|
 | 00 | Eigenständige Produktentscheidung, vorhandene Referenz bewahren | begonnen |
 | 01 | Authentifizierter eigener Haushaltskern, Migrationen, Zugriffstests, lokale Recovery; vor Produktion PostgreSQL/TLS/Bruteforce-Schutz und externe Recovery | in Arbeit |
-| 02 | Kalender inkl. Zeit, Serien, Ausnahmen, DST, ICS, editierbare Einträge | Uhrzeit/Ganztag, begrenzte Serien und Ausnahmen, revisionsgebundene Bearbeitung |
+| 02 | Kalender inkl. Zeit, Serien, Ausnahmen, DST, ICS, editierbare Einträge | Uhrzeit/Ganztag, Serien mit und ohne Ende und Ausnahmen, revisionsgebundene Bearbeitung |
 | 03 | Responsive Bedienung, PWA, bewusst begrenzter Offlinezugriff | Tag/Woche/Monat, Zeitüberschneidungen |
 | 04 | Aufgaben, Einkauf, Verantwortung, Fristen, Verknüpfungen, zuverlässige Änderungen | Listen mit Revisionen, Fristen, wiederkehrenden Aufgaben und geprüfter Folgeerzeugung |
 | 05 | NABU mit authentifiziertem HA-Kontext, eng begrenzten Fachoperationen, Sprach-E2E | offen |
@@ -79,12 +79,16 @@ nix shell github:NixOS/nixpkgs/fa1373130d5a21c040a47c5dbe1913d59ed91808#postgres
 - Ganztagsdaten bleiben reine lokale Daten mit exklusivem Ende; Uhrzeittermine
   besitzen UTC-Zeitpunkte und eine IANA-Zeitzone. Die Darstellung erfolgt
   vorerst fest in Europe/Berlin; individuelle Anzeigezonen sind noch offen.
-- Serien daily/weekly/monthly/yearly mit 2 bis 100 Vorkommen; dateutil
-  berechnet die lokalen Vorkommen. Monatliche Serien am 31. überspringen
-  Monate ohne diesen Tag. Die gesamte Serie wird beim Schreiben auf gültige
-  lokale Zeiten geprüft; eine DST-Lücke oder Mehrdeutigkeit wird abgewiesen.
-  Keine stille Verschiebung. Auflösung solcher Zeitpunkte, komplexe RRULEs
-  und individuelle Verschiebung eines Vorkommens sind noch offen.
+- Serien daily/weekly/monthly/yearly ohne Ende oder mit 2 bis 100 Vorkommen.
+  Monatliche Serien am 31. überspringen Monate ohne diesen Tag. `repeat_count`
+  NULL heißt ausdrücklich „ohne Ende“, dann ist auch `series_end` NULL;
+  `repeat_until` hält ein gewähltes Enddatum fest, maßgeblich bleibt die Anzahl.
+  Endliche Serien werden beim Schreiben vollständig auf gültige lokale Zeiten
+  geprüft; eine DST-Lücke oder Mehrdeutigkeit wird abgewiesen. Serien ohne Ende
+  werden nur für ein Zeitfenster berechnet, der Aufwand hängt vom Fenster und
+  nicht vom Alter ab. Sie folgen an Umstellungstagen RFC 5545, 3.3.5 (Lücke:
+  Zeit nach dem alten Versatz, Mehrdeutigkeit: erster Zeitpunkt). Komplexe
+  RRULEs sind nicht vorgesehen.
 - Eigentümer bearbeiten die Definition, lassen einzelne Vorkommen aus oder stellen sie wieder her und
   können die Reihe nach Bestätigung ausblenden. Jede Änderung verwendet
   eine erwartete Revision am UPDATE-Ziel. Keine physische Löschung.

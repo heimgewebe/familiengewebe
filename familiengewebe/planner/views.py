@@ -16,7 +16,7 @@ from .services import has_open_duplicate, shopping_suggestions
 from .services import (set_responsibility, membership, visible, ordered_tasks, calendar, task_deadlines,
                        create_entry, completion, update_event, update_item, remove_item, OperationConflict,
                        occurrence_form, occurrence_form_changes, occurrence_changes, event_form_changes)
-from .calendar_core import expand, local_instant, HOUSEHOLD_ZONE
+from .calendar_core import expand, local_instant, HOUSEHOLD_ZONE, SERIES_HORIZON, SeriesLimit
 from .ical_export import serialize_calendar
 from .pwa_views import offline_binding
 from .appearance import appearance_requested, attach_plan_list_appearance
@@ -607,11 +607,14 @@ def event_detail(request, household_id, item_id):
     row = get_object_or_404(Event.objects.select_related("owner"), pk=item_id, removed=False)
     if row.owner_id != member.pk:
         # Household members read a shared event with its shared documents; nothing else.
-        if request.method != "GET" or not can_view_event(member, row) or _expanded(row)[1]:
+        if request.method != "GET" or not can_view_event(member, row):
             raise Http404
-        occurrences = [(schedule_text(o), o.title) for o in _expanded(row)[0]] if row.frequency != "none" else []
+        series = _series_context(request, row)
+        if series["invalid_series"]:
+            raise Http404
+        occurrences = [(schedule_text(o), o.title) for o in series["occurrences"]] if row.frequency != "none" else []
         return render(request, "planner/event_view.html", {"household": member.household, "event": row,
-                      "nav_query": nav, "occurrences": occurrences, "schedule": schedule_text(row),
+                      "nav_query": nav, **series, "occurrences": occurrences, "schedule": schedule_text(row),
                       **event_context(member, row)})
     if request.method == "GET":
         return _event_detail_page(request, member, row, nav)
@@ -633,15 +636,46 @@ def event_detail(request, household_id, item_id):
         return stale_page(request, member, request.get_full_path())
     if action == "remove":
         return redirect(_dashboard_url(household_id, start, mode, section))
-    return redirect(reverse("event_detail", kwargs={"household_id": household_id, "item_id": item_id}) + "?" + nav)
+    return redirect(reverse("event_detail", kwargs={"household_id": household_id, "item_id": item_id})
+                    + "?" + nav + _series_position(request))
 
 
-def _expanded(row):
-    """Occurrences for display, and whether the stored series is invalid."""
+# Days per page in the occurrence list of a series without end.
+SERIES_PAGE = {"daily": 14, "weekly": 84, "monthly": 366, "yearly": 3653}
+
+
+def _series_from(request, name="series_from"):
     try:
-        return list(expand(row)), False
+        return date.fromisoformat(request.GET.get(name, ""))
+    except ValueError:
+        return None
+
+
+def _series_position(request):
+    """Stay on the same page of an endless series after changing one occurrence."""
+    chosen = _series_from(request)
+    return f"&series_from={chosen.isoformat()}" if chosen else ""
+
+
+def _series_context(request, row):
+    """Occurrences for display. Finite series are listed completely, endless ones page by page."""
+    context = {"occurrences": [], "skipped": row.cancelled_dates, "invalid_series": False}
+    try:
+        if row.repeat_count is not None:
+            return {**context, "occurrences": list(expand(row))}
+        span = timedelta(days=SERIES_PAGE[row.frequency])
+        earliest = row.series_start or row.start
+        # Without a chosen page, begin with the calendar period the user came from.
+        chosen = _series_from(request) or _series_from(request, "from") or timezone.localdate()
+        start = min(max(chosen, earliest), SERIES_HORIZON - span)
+        end = start + span
+        return {**context, "occurrences": list(expand(row, start, end)),
+                "skipped": [day for day in row.cancelled_dates if start.isoformat() <= day < end.isoformat()],
+                "series_page": {"start": start, "last": end - timedelta(days=1),
+                                "previous": max(start - span, earliest) if start > earliest else None,
+                                "next": end if end < SERIES_HORIZON else None}}
     except (ValueError, OverflowError):
-        return [], True
+        return {**context, "invalid_series": True}
 
 
 def _event_heading(row, invalid):
@@ -658,14 +692,14 @@ def _event_detail_page(request, member, row, nav):
     except (ValueError, OverflowError):
         form = None
         invalid = True
-    occurrences, invalid_series = _expanded(row)
+    series = _series_context(request, row)
     if selected is not None:
         try:
             selected_form = occurrence_form(row, selected, inclusive_dates=True)
         except (ValueError, OverflowError):
             return HttpResponse("Ungültiges Serienvorkommen", status=400)
     return render(request, "planner/event.html", {"household": member.household, "event": row, "nav_query": nav,
-                  "form": form, "occurrences": occurrences, **_event_heading(row, invalid or invalid_series),
+                  "form": form, **series, **_event_heading(row, invalid or series["invalid_series"]),
                   "preparation": PreparationForm(auto_id="prep_%s", initial={"revision": row.revision}),
                   "linked": row.preparations.filter(owner=member, done=False),
                   "selected_occurrence": selected, "occurrence_form": selected_form,
@@ -682,6 +716,8 @@ def _event_detail_changes(request, member, row, nav, action):
     if action in ("cancel", "restore", "reset_occurrence"):
         try:
             return occurrence_changes(row, action, request.POST.get("occurrence_date"))
+        except SeriesLimit as error:
+            return HttpResponse(str(error), status=400)
         except (ValueError, OverflowError):
             return HttpResponse("Ungültiges Serienvorkommen", status=400)
     if action == "edit_occurrence":
@@ -693,9 +729,11 @@ def _event_detail_changes(request, member, row, nav, action):
                     "event": row, "nav_query": nav,
                     "form": EventForm(instance=row, inclusive_dates=True, appearance_member=member,
                                       edit_appearance=True),
-                    "occurrences": list(expand(row)), "selected_occurrence": selected,
+                    **_series_context(request, row), "selected_occurrence": selected,
                     "occurrence_form": selected_form, **_event_heading(row, False)}, status=400)
             return occurrence_form_changes(row, selected, selected_form)
+        except SeriesLimit as error:
+            return HttpResponse(str(error), status=400)
         except (ValueError, OverflowError):
             return HttpResponse("Ungültiges Serienvorkommen", status=400)
     if action == "edit":
@@ -704,10 +742,10 @@ def _event_detail_changes(request, member, row, nav, action):
         if not form.is_valid():
             # ModelForm mutates its instance; render occurrence list from persisted row.
             persisted = get_object_or_404(Event, pk=row.pk, owner=member, removed=False)
-            occurrences, invalid = _expanded(persisted)
+            series = _series_context(request, persisted)
             return render(request, "planner/event.html", {"household": member.household,
-                "event": persisted, "nav_query": nav, "form": form, "occurrences": occurrences,
-                **_event_heading(persisted, invalid)}, status=400)
+                "event": persisted, "nav_query": nav, "form": form, **series,
+                **_event_heading(persisted, series["invalid_series"])}, status=400)
         return event_form_changes(form)
     return HttpResponse("Ungültige Aktion", status=400)
 

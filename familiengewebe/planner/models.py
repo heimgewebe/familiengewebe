@@ -1,5 +1,6 @@
 """Family-owned domain, with explicit membership and visibility."""
 import uuid
+from datetime import timedelta
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, MaxValueValidator
 from .appearance import validate_color, validate_themes, presentation, MAX_WARNING_MINUTES
@@ -76,13 +77,26 @@ class Event(Owned):
     frequency = models.CharField(max_length=7, choices=[
         ("none", "Keine"), ("daily", "Täglich"), ("weekly", "Wöchentlich"),
         ("monthly", "Monatlich"), ("yearly", "Jährlich")], default="none")
-    repeat_count = models.PositiveSmallIntegerField(default=1)
+    # NULL means: the series has no end. Finite series keep their exact count.
+    repeat_count = models.PositiveSmallIntegerField(default=1, null=True, blank=True)
+    # The chosen inclusive end date; repeat_count stays authoritative for expansion.
+    repeat_until = models.DateField(null=True, blank=True)
     cancelled_dates = models.JSONField(default=list, blank=True)
     removed = models.BooleanField(default=False)
     occurrence_overrides = models.JSONField(default=dict, blank=True)
     series_start = models.DateField(editable=False, db_index=True, null=True)
-    series_end = models.DateField(editable=False, db_index=True)
+    # NULL only for a series without end: it never leaves a query window.
+    series_end = models.DateField(editable=False, db_index=True, null=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+    @property
+    def series_ends(self):
+        """How the series ends: "" for a single event, else never, until or count."""
+        if self.frequency == "none":
+            return ""
+        if self.repeat_count is None:
+            return "never"
+        return "until" if self.repeat_until else "count"
 
     def calculate_series_bounds(self):
         from .calendar_core import series_bounds
@@ -112,7 +126,10 @@ class Event(Owned):
         try:
             if not isinstance(self.cancelled_dates, list) or not all(isinstance(d, str) for d in self.cancelled_dates):
                 raise ValueError("Ungültige Serienausnahmen.")
-            list(expand(self))
+            # Finite series are checked completely. An endless one has a rule for
+            # every future day, so one day plus all its exceptions suffices.
+            window = (self.start, self.start + timedelta(days=1)) if self.repeat_count is None else ()
+            list(expand(self, *window))
             self.series_start, self.series_end = self.calculate_series_bounds()
         except (ValueError, OverflowError) as error:
             raise ValidationError(str(error)) from None
@@ -123,18 +140,29 @@ class Event(Owned):
                 Q(start_at__isnull=True, end_at__isnull=True, end__gt=F("start"), zone="") |
                 (Q(start_at__isnull=False, end_at__isnull=False, end__gte=F("start"),
                    end_at__gt=F("start_at")) & ~Q(zone=""))
-            ), name="event_valid_interval"),
-            models.CheckConstraint(condition=Q(series_end__gte=F("end")),
-                                   name="event_series_end_bound"),
+            ), name="event_valid_interval",
+                violation_error_message="Das Ende muss nach dem Beginn liegen."),
+            models.CheckConstraint(condition=(
+                Q(series_end__isnull=False, repeat_count__isnull=False, series_end__gte=F("end")) |
+                Q(series_end__isnull=True, repeat_count__isnull=True)),
+                name="event_series_end_bound",
+                violation_error_message="Das Serienende passt nicht zur Wiederholung."),
             models.CheckConstraint(condition=Q(open_end=False) | Q(start_at__isnull=False),
                                    name="event_open_end_timed"),
             models.CheckConstraint(condition=Q(series_start__isnull=True) | Q(series_start__lte=F("start")),
                                    name="event_series_start_bound"),
-            models.CheckConstraint(condition=Q(repeat_count__gte=1, repeat_count__lte=100),
-                                   name="event_bounded_count"),
-            models.CheckConstraint(condition=(Q(frequency="none", repeat_count=1) |
-                Q(frequency__in=["daily", "weekly", "monthly", "yearly"], repeat_count__gte=2)),
-                name="event_valid_frequency"),
+            models.CheckConstraint(condition=Q(repeat_count__isnull=True) |
+                                   Q(repeat_count__gte=1, repeat_count__lte=100),
+                                   name="event_bounded_count",
+                                   violation_error_message="Eine Serie umfasst höchstens 100 Termine oder hat kein Ende."),
+            models.CheckConstraint(condition=(
+                Q(frequency="none", repeat_count__isnull=False, repeat_count=1, repeat_until__isnull=True) |
+                Q(frequency__in=["daily", "weekly", "monthly", "yearly"],
+                  repeat_count__isnull=False, repeat_count__gte=2) |
+                Q(frequency__in=["daily", "weekly", "monthly", "yearly"],
+                  repeat_count__isnull=True, repeat_until__isnull=True)),
+                name="event_valid_frequency",
+                violation_error_message="Wiederholung und Serienende passen nicht zusammen."),
         ]
         ordering = ["start", "end", "id"]
 

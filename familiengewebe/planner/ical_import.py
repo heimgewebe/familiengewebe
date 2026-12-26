@@ -7,7 +7,7 @@ from django.db import transaction
 from django.http import Http404
 from icalendar import Calendar
 
-from .calendar_core import event_zone, local_instant, expand
+from .calendar_core import event_zone, local_instant, expand, find_occurrence
 from .forms import EventForm
 from .models import Event, Membership
 from .services import create_entry, OperationConflict
@@ -213,6 +213,13 @@ def parse_calendar(raw, visibility):
     return result
 
 
+def _exported_occurrence(event, day):
+    """Exports name single events by id alone and series occurrences by original date."""
+    if event.removed or (day is None) != (event.frequency == "none"):
+        return None
+    return next(expand(event), None) if day is None else find_occurrence(event, day)
+
+
 @transaction.atomic
 def import_events(member, items, visibility):
     # Serialize import batches for this member and recheck active membership.
@@ -237,19 +244,15 @@ def import_events(member, items, visibility):
                 # A roundtrip into the same owner's calendar must not clone
                 # an existing occurrence or resurrect a removed/cancelled one.
                 candidate = form.instance
-                occurrence_id = match[1] + (":" + match[2] if match[2] else "")
-                for occurrence in expand(original) if not original.removed else ():
-                    if occurrence.id != occurrence_id:
-                        continue
-                    if (occurrence.title, occurrence.visibility, occurrence.start_at,
-                            occurrence.end_at) != (candidate.title, visibility,
-                                                  candidate.start_at, candidate.end_at):
-                        raise OperationConflict
-                    if occurrence.all_day and (occurrence.start, occurrence.end) != (
-                            candidate.start, candidate.end):
-                        raise OperationConflict
-                    break
-                else:
+                occurrence = _exported_occurrence(original, match[2])
+                if occurrence is None:
+                    raise OperationConflict
+                if (occurrence.title, occurrence.visibility, occurrence.start_at,
+                        occurrence.end_at) != (candidate.title, visibility,
+                                              candidate.start_at, candidate.end_at):
+                    raise OperationConflict
+                if occurrence.all_day and (occurrence.start, occurrence.end) != (
+                        candidate.start, candidate.end):
                     raise OperationConflict
                 continue
         create_entry(member, form)

@@ -209,6 +209,18 @@ Payload einschließlich Ziel/Revision verwenden. Andere Änderungen erhalten
 eine neue ID. Alte gemeinsame Assistenten behalten ihre bisherige Schnittstelle.
 
 
+### Ende einer Serie
+
+`frequency` allein legt eine Serie ohne Ende an. `series_ends` macht die Wahl
+ausdrücklich: `never`, `until` mit `repeat_until` (letzter Tag, einschließlich)
+oder `count` mit `repeat_count` (2–100). Ohne `series_ends` genügt genau eines
+der beiden Felder. Widersprüchliche Kombinationen ergeben 400, auch wenn sich
+ein Feld ignorieren ließe. Eine Teiländerung ohne diese Felder behält das Ende.
+Die Definition enthält `series_ends` (leer bei Einzelterminen), `repeat_count`
+(null = ohne Ende) und `repeat_until`. „Ohne Ende“ ist nicht `open_end`.
+
+Bis Schema 0021 wurde `frequency` ohne Anzahl oder Datum mit 400 abgewiesen.
+
 ### Einzelne Serienvorkommen
 
 Kalender-POST und `kalender_bearbeiten` unterstützen `edit_occurrence`

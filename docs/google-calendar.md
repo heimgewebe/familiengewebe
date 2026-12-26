@@ -50,7 +50,8 @@ Google-Hauptkalender. Kein bestehender Assistenten-/Widget-Zugang wird erweitert
   innerhalb jeder Projektionsgeneration dieselbe Google-Ereignis-ID.
   Ganztag: exklusives Ende; Uhrzeit: derselbe absolute Zeitpunkt.
   Serien sind wie im bestehenden DAV-Vertrag einzelne Vorkommen, keine
-  zweite Google-Serienautorität.
+  zweite Google-Serienautorität. Von Serien ohne Ende wird das wandernde
+  DAV-Fenster übernommen; ältere Vorkommen werden bei Google gelöscht.
 - Der private Google-Marker enthält nur Verbindungskennung, logische
   Vorkommensidentität und Digest der projizierten Felder. Kein zweiter
   lokaler Terminbestand und keine lokale Kopie von Titeln. Beim Abgleich vollständige paginierte

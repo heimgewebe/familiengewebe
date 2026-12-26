@@ -114,6 +114,12 @@ input[type=hidden] {display:none}
 .form-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.7rem}
 .form-note {font-size:.85rem;margin:.3rem 0}
 .advanced {margin:.3rem 0 .7rem}
+/* Show only the series end that applies. Without :has() all fields stay visible; the server ignores the others. */
+.series-options:has(select[name="frequency"] option[value="none"]:checked) .series-end,
+.series-end:not(:has(select[name="series_ends"] option[value="until"]:checked)) .series-until,
+.series-end:not(:has(select[name="series_ends"] option[value="count"]:checked)) .series-count {display:none}
+.series-pages {display:flex;flex-wrap:wrap;align-items:baseline;gap:.2rem 1rem}
+.series-pages p {flex-basis:100%;margin:.2rem 0}
 .advanced > summary {font-size:.86rem;color:var(--muted)}
 .quick-entry {display:flex;align-items:flex-end;gap:.5rem;margin-top:.5rem}
 .quick-field {flex:1;min-width:0}

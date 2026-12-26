@@ -6,7 +6,7 @@ from itertools import islice
 from django.db import transaction
 from django.db.models import Q
 
-from .calendar_core import HOUSEHOLD_ZONE, expand, local_instant
+from .calendar_core import HOUSEHOLD_ZONE, expand, local_instant, next_occurrence
 from .models import Event, Membership, ShoppingItem, Task
 from .services import visible
 
@@ -34,7 +34,7 @@ def targets(row, start, end):
         for occurrence in occurrences:
             yield occurrence.start_at or local_instant(occurrence.start, time(9), HOUSEHOLD_ZONE), "Termin", occurrence.title
         if (hasattr(row, "info") and row.info.reply == "open" and row.info.reply_due
-                and start <= row.info.reply_due < end and next(expand(row, start), None)):
+                and start <= row.info.reply_due < end and next_occurrence(row, start)):
             yield local_instant(row.info.reply_due, time(9), HOUSEHOLD_ZONE), "Antwort", row.title
     else:
         yield local_instant(row.due, row.due_time or time(9), HOUSEHOLD_ZONE), (
@@ -53,7 +53,8 @@ def matching(member, categories, after, now):
         if model is Event:
             rows = rows.filter(Q(series_start__lt=end + timedelta(days=2)) |
                                Q(series_start__isnull=True) | Q(info__reply_due__lt=end),
-                               removed=False, series_end__gte=start - timedelta(days=2)).select_related("info")
+                               Q(series_end__isnull=True) | Q(series_end__gte=start - timedelta(days=2)),
+                               removed=False).select_related("info")
         else:
             rows = rows.filter(done=False, due__gte=start, due__lt=end)
         for row in rows.iterator():

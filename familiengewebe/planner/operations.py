@@ -20,7 +20,8 @@ from .services import (OperationConflict, completion, create_entry, update_event
 MODELS = {"event": Event, "task": Task, "shopping": ShoppingItem}
 FORMS = {"event": EventForm, "task": TaskForm, "shopping": ShoppingForm}
 CREATE_FIELDS = {
-    "event": {"title", "start", "end", "start_time", "end_time", "open_end", "zone", "frequency", "repeat_count"},
+    "event": {"title", "start", "end", "start_time", "end_time", "open_end", "zone", "frequency",
+              "series_ends", "repeat_count", "repeat_until"},
     "task": {"title", "due", "frequency"},
     "shopping": {"title", "quantity"},
 }
@@ -92,6 +93,18 @@ def check_field_values(fields, *, skip=()):
                 raise InvalidOperation
         else:
             bounded_text(value, 200)
+    check_series_end(fields)
+
+
+def check_series_end(fields):
+    """Machine clients must not send alternatives that would silently be ignored."""
+    given = {"repeat_count", "repeat_until"} & set(fields)
+    if "series_ends" in fields:
+        expected = {"never": set(), "until": {"repeat_until"}, "count": {"repeat_count"}}
+        if given != expected.get(fields["series_ends"]) or fields.get("frequency") == "none":
+            raise InvalidOperation
+    elif len(given) == 2:
+        raise InvalidOperation
 
 
 def split_presentation(fields, style_fields):
