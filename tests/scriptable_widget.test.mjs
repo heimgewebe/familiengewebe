@@ -483,3 +483,21 @@ test('compact calendar overflow reuses metadata space without erasing today',()=
     }
   } finally {ctx.Device.screenSize=old;}
 });
+
+test('compact busy days preserve at least one entry and exact local overflow',()=>{
+  const screen={width:393,height:852};
+  const events=[{title:'Erster Termin',start:'2026-03-29',end:'2026-03-30',start_at:'2026-03-29T12:30:00Z',all_day:false},
+    allDay('Zweiter Termin','2026-03-29','2026-03-30'),allDay('Dritter Termin','2026-03-29','2026-03-30')];
+  const old=ctx.Device.screenSize;ctx.Device.screenSize=()=>screen;
+  try {
+    assert.equal(api.dayCellPlan(74,3).limit,1);
+    assert.ok(api.dayCellPlan(105,3).limit>=1);
+    for(const family of ['medium','small']) for(const shopping of [[],[{title:'Artikel'}]]) {
+      const data=api.project({...snapshot(events,[{title:'Aufgabe'}],shopping),to_exclusive:'2026-04-29'},now);
+      const result=labels(widget(data,family));
+      const shown=result.filter(t=>events.some(e=>e.title===t));
+      assert.ok(shown.length>=1,family+' retains a visible appointment');
+      if(shown.length<events.length) assert.ok(result.includes('+'+(events.length-shown.length)+' weitere'));
+    }
+  } finally {ctx.Device.screenSize=old;}
+});

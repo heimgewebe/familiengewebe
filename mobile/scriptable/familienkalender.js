@@ -5,7 +5,7 @@
 // Version 12: content-driven layout and explicit overflow.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 12.3;
+const VERSION = 12.4;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -319,11 +319,12 @@ function formatShoppingLine(item) {
 // inter-stack gaps and the date header. A hidden-entry line consumes space
 // before an entry is counted as visible, not after layout is decided.
 const DAY_HEADER = 64, DAY_COMPACT_HEADER = 24;
+const DAY_COMPACT_THRESHOLD = 110;
 const DAY_CHIP_ONE_LINE = 34, DAY_CHIP_TWO_LINES = 48, DAY_OVERFLOW = 16;
 function dayCellPlan(height,entryCount) {
   if (!entryCount) return {limit:0,titleLines:1,requiredHeight:0};
-  const header=height<100 ? DAY_COMPACT_HEADER : DAY_HEADER;
-  const titleLines=height>=110 ? 2 : 1;
+  const header=height<DAY_COMPACT_THRESHOLD ? DAY_COMPACT_HEADER : DAY_HEADER;
+  const titleLines=height>=DAY_COMPACT_THRESHOLD ? 2 : 1;
   const chip=titleLines===2 ? DAY_CHIP_TWO_LINES : DAY_CHIP_ONE_LINE;
   for(let limit=Math.min(4,entryCount);limit>=0;limit--) {
     const requiredHeight=header+limit*chip+(limit<entryCount?DAY_OVERFLOW:0);
@@ -342,7 +343,7 @@ function addDayCell(parent, cell, p, metrics, isFirst) {
   const weekend = d.date.getUTCDay() === 0 || d.date.getUTCDay() === 6;
   col.backgroundColor = isFirst ? p.accentSoft : weekend ? p.weekend : p.card2;
   col.cornerRadius = 9;
-  const compact = metrics.height < 100;
+  const compact = metrics.height < DAY_COMPACT_THRESHOLD;
   col.setPadding(compact ? 4 : 6, occupied ? 5 : 3, compact ? 3 : 5, occupied ? 5 : 3);
   col.spacing = compact ? 1 : 2;
   const weekday = WEEKDAY.format(d.date).replace(/\.$/, '');
@@ -610,6 +611,11 @@ function makeWidget(c, data, message, family) {
   const smallShopping = !metrics.taskRows && (data.shopping.length || data.shoppingTruncated);
   if (smallShopping) metrics.height = 70;
   const cells = planDays(data.days, metrics.width);
+  // The compact header + one chip + local overflow require 74pt.
+  // Reclaim four points from the flexible calendar/list gap, not an entry.
+  const compactMulti = metrics.height === 70 && cells.some(c => dayEntries(c.day).length > 1)
+    && !['large','extraLarge'].includes(family);
+  if (compactMulti) metrics.height=DAY_COMPACT_HEADER+DAY_CHIP_ONE_LINE+DAY_OVERFLOW;
   const hidden = hiddenCalendarEntries(data,cells);
   // On compact widgets use the existing metadata space for global overflow.
   // Removing 16pt from a 70pt day strip can erase every visible appointment.
@@ -619,7 +625,7 @@ function makeWidget(c, data, message, family) {
   if (hidden && !compactOverflow) txt(w, `+${hidden} weitere Kalendereinträge`, 10, p.muted);
   if (metrics.taskRows) {
     // Keep actual content adjacent; leave any leftover flexible space at the bottom.
-    w.addSpacer(6);
+    w.addSpacer(compactMulti ? 2 : 6);
     addLists(w, data, p, metrics, family, c && c.home, compactOverflow);
     w.addSpacer();
   } else {

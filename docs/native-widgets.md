@@ -240,3 +240,8 @@ V12.3 zeigt den globalen Kalenderüberlauf auf kleinen und mittleren Widgets
 im vorhandenen Metadatenplatz, statt den Tagesstreifen zu verkleinern.
 Beim mittleren Widget mit reiner Aufgabenliste wird dafür bei Bedarf eine
 Listenzeile freigegeben; sichtbare Termine behalten ihren Platz.
+
+V12.4 nutzt bei Tageszellen unter 110 Punkten durchgehend den kompakten
+Datumsheader. Bei mehreren Einträgen bekommt der 70-Punkte-Streifen 74
+Punkte (vier Punkte aus dem Abstand zur Liste), damit ein Titel samt
+Restanzahl erhalten bleibt.
