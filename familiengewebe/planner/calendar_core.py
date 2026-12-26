@@ -278,8 +278,11 @@ def _instants(event, day, zone):
     """Begin and end of one occurrence.
 
     Series with a fixed number of dates were validated as a whole and stay
-    strict. An endless series must survive every future clock change.
+    strict. An endless series must survive every future clock change. A single
+    event or edited occurrence already stores definite instants.
     """
+    if event.frequency == "none":
+        return event.start_at.astimezone(UTC), event.end_at.astimezone(UTC)
     first, last = event.start_at.astimezone(zone), event.end_at.astimezone(zone)
     end_day = day + (event.end - event.start)
     if event.repeat_count is not None:

@@ -100,6 +100,8 @@ class EventForm(EntryForm):
     def __init__(self, *args, inclusive_dates=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.inclusive_dates = inclusive_dates
+        # clean() overwrites both; an unchanged local time keeps its instant.
+        self.stored_instants = [at for at in (self.instance.start_at, self.instance.end_at) if at is not None]
         if inclusive_dates:
             self.fields["end"].label = "Bis (einschließlich)"
             self.fields["end"].required = False
@@ -191,6 +193,14 @@ class EventForm(EntryForm):
             self.add_error(None, "Geänderte Vorkommen zuerst auf die Serie zurücksetzen; "
                                  "die Serienänderung würde sie verlieren.")
 
+    def _instant(self, day, clock, zone):
+        """New times must be unambiguous. An occurrence of a series without end may
+        already lie in the repeated hour; editing its title must not fail on that."""
+        for at in self.stored_instants:
+            if at.astimezone(zone).replace(tzinfo=None) == datetime.combine(day, clock):
+                return at
+        return local_instant(day, clock, zone)
+
     def clean(self):
         data = super().clean()
         data["frequency"] = data.get("frequency") or "none"
@@ -237,8 +247,8 @@ class EventForm(EntryForm):
                 zone = event_zone(data.get("zone"))
                 if any(t.second or t.microsecond for t in (first, last)):
                     raise ValueError("Uhrzeiten bitte minutengenau eingeben.")
-                self.instance.start_at = local_instant(start, first, zone)
-                self.instance.end_at = local_instant(end, last, zone)
+                self.instance.start_at = self._instant(start, first, zone)
+                self.instance.end_at = self._instant(end, last, zone)
             except (ValueError, OverflowError) as error:
                 self.add_error(None, str(error))
         return data

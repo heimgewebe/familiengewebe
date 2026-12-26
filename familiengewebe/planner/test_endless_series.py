@@ -224,6 +224,26 @@ class EndlessSeriesTests(TestCase):
         row.refresh_from_db()
         self.assertEqual(list(row.occurrence_overrides), ["2027-03-28"])
 
+    def test_occurrence_in_the_repeated_hour_can_be_renamed(self):
+        clock = {"start": "2027-10-24", "end": "2027-10-24", "start_time": "02:30", "zone": "Europe/Berlin"}
+        auth = self.auth(self.ma, self.a, "personal_full")
+        for ending in ({"end_time": "02:45"}, {"end_time": "", "open_end": "on"}):
+            with self.subTest(ending=ending):
+                row = self.create(**clock, **ending)
+                day = "2027-10-31"
+                before = core.find_occurrence(row, day)
+                form = {**clock, **ending, "start": day, "end": day, "visibility": "shared", "frequency": "none"}
+                edit = {"action": "edit_occurrence", "revision": 1, "occurrence_date": day, **form, "title": "Web"}
+                self.assertEqual(self.client.post(self.detail(row, occurrence_date=day), edit).status_code, 302)
+                call = dict(action="edit_occurrence", kind="event", item_id=str(row.pk), occurrence_date=day)
+                self.assertEqual(self.call(auth, revision=2, fields={"title": "Assistant"}, **call).status_code, 200)
+                row.refresh_from_db()
+                after = core.find_occurrence(row, day)
+                self.assertEqual((after.title, after.start_at, after.end_at), ("Assistant", before.start_at, before.end_at))
+                # A newly entered ambiguous time stays forbidden.
+                self.assertEqual(self.call(auth, revision=3, fields={"start_time": "02:20"}, **call).status_code, 400)
+                row.delete()
+
     def test_edit_switches_between_all_ends_and_keeps_far_exceptions(self):
         row = self.create()
         self.assertEqual(self.client.post(self.detail(row), {"action": "cancel", "revision": 1,
