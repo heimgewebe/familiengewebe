@@ -123,7 +123,9 @@ class ClearDueTests(TestCase):
         event = Event.objects.create(owner=self.a, title="Synthetisch", start=date(2031, 5, 16), end=date(2031, 5, 17))
         create_preparation(self.a, event, {"title": "Packen", "lead_days": 1, "revision": 1, "operation_id": uuid4()})
         row = Task.objects.get()
+        self.assertContains(self.client.get(self.url(row)), "wird aber vom Termin gelöst")
         self.assertEqual(self.post(row, clear_due="1").status_code, 302)
+        self.assertNotContains(self.client.get(self.url(row)), "vom Termin gelöst")
         row.refresh_from_db()
         self.assertEqual((row.due, row.preparation_for_id, row.lead_days), (None, None, None))
 

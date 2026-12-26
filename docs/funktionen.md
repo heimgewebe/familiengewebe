@@ -31,7 +31,8 @@ Freitag, erster Sonntag und sieben Tage ab tatsächlichem Abschluss zur Wahl.
 Beim Bearbeiten einer Aufgabe entfernt „Frist entfernen“ Datum und Uhrzeit und
 speichert sofort, bei Artikeln heißt es „Datum entfernen“. Der Eintrag und alle
 übrigen Angaben bleiben. Eine wiederkehrende Aufgabe braucht eine Frist, dort
-heißt die Aktion deshalb „Frist und Wiederholung entfernen“. Erledigte
+heißt die Aktion deshalb „Frist und Wiederholung entfernen“. Eine Vorbereitung
+wird dabei von ihrem Termin gelöst, der Hinweis am Knopf sagt das. Erledigte
 Vorkommen behalten ihr Datum.
 
 Einzeltermine erlauben Vorbereitungen mit 0 bis 365 Tagen Vorlauf. Die Frist
