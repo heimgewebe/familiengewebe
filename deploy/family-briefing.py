@@ -44,8 +44,9 @@ CHANGE_ORIGIN = "http://127.0.0.1:18084"
 
 
 def validate_destination(destination):
-    if (not isinstance(destination, dict) or set(destination) != {"topic", "username", "token"}
-            or not all(isinstance(value, str) for value in destination.values())
+    if (not isinstance(destination, dict) or set(destination) - {"briefing"} != {"topic", "username", "token"}
+            or type(destination.get("briefing", False)) is not bool
+            or not all(isinstance(destination[key], str) for key in ("topic", "username", "token"))
             or not re.fullmatch(r"[-_A-Za-z0-9]{32,64}", destination["topic"])
             or not re.fullmatch(r"[-_.A-Za-z0-9]{1,64}", destination["username"])
             or not re.fullmatch(r"tk_[A-Za-z0-9]{29}", destination["token"])):
@@ -120,9 +121,11 @@ def publish(topic, message, *, opener=None, destination=None):
                "Content-Type": "text/plain; charset=utf-8"}
     opener = opener or build_opener(ProxyHandler({}), NoRedirect())
     origin = BRIEFING_ORIGIN
-    if "sequence_id" in message:
-        if not re.fullmatch(r"fg-[a-f0-9]{32}", message["sequence_id"]):
-            raise ValueError("Invalid change sequence.")
+    if "sequence_id" in message or destination is not None:
+        if "sequence_id" in message:
+            if not re.fullmatch(r"fg-[a-f0-9]{32}", message["sequence_id"]):
+                raise ValueError("Invalid change sequence.")
+            headers["X-Sequence-ID"] = message["sequence_id"]
         validate_destination(destination)
         if destination["topic"] != topic:
             raise ValueError("Notification destination mismatch.")
@@ -130,9 +133,6 @@ def publish(topic, message, *, opener=None, destination=None):
         # Never send these credentials to the public briefing provider.
         origin = CHANGE_ORIGIN
         headers["Authorization"] = "Bearer " + destination["token"]
-        headers["X-Sequence-ID"] = message["sequence_id"]
-    elif destination is not None:
-        raise ValueError("Unexpected change destination for briefing.")
     request = Request(origin + "/" + topic,
                       data=message["body"].encode("utf-8"), method="POST", headers=headers)
     with opener.open(request, timeout=15) as response:
@@ -160,8 +160,13 @@ def deliver_changes(config, *, dry_run=False):
     validate_destinations(config)
     failures = 0
     delivered = 0
+    opener = build_opener(ProxyHandler({}), NoRedirect())
     for member_id, destination in config.items():
         try:
+            if not dry_run:
+                # Claiming reserves a reminder and tells the member that the sender
+                # works. Do neither while the broker is down or rejects the token.
+                require_sender_account(destination, opener)
             message = change_command(member_id) if dry_run else change_command(member_id, "--claim-reminders")
             if message == {"generations": []}:
                 continue
@@ -190,6 +195,41 @@ def deliver_changes(config, *, dry_run=False):
     return delivered, failures
 
 
+def deliver_private_briefings(config, period, first_member, *, dry_run=False):
+    """Members who chose the overview get it only through the private broker."""
+    if not config:
+        return 0, 0
+    validate_destinations(config)
+    delivered = failures = 0
+    for member_id, destination in config.items():
+        # The first recipient keeps the existing transport and gets no second copy.
+        if not destination.get("briefing") or member_id == first_member:
+            continue
+        try:
+            message = render(member_id, period)
+            if not dry_run:
+                publish(destination["topic"], message, destination=destination)
+                delivered += 1
+        except Exception:
+            failures += 1
+    return delivered, failures
+
+
+def deliver_first_briefing(credentials, member, period, *, dry_run=False):
+    message = render(member, period)
+    if dry_run:
+        print(message["title"] + "\n" + message["body"])
+        return
+    topic = (credentials / "ntfy-topic").read_text(encoding="utf-8").strip()
+    status = publish(topic, message)
+    print(f"Familiengewebe briefing accepted by ntfy: HTTP {status}")
+
+
+def read_recipients(credentials):
+    return json.loads((credentials / "recipients").read_text(encoding="utf-8"),
+                      object_pairs_hook=unique_object)
+
+
 def unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -210,8 +250,7 @@ def main():
         if args.verify_recipients and (args.period != "changes" or args.dry_run):
             raise ValueError("Invalid recipient verification mode.")
         if args.period == "changes":
-            config = json.loads((credentials / "recipients").read_text(encoding="utf-8"),
-                                object_pairs_hook=unique_object)
+            config = read_recipients(credentials)
             if args.verify_recipients:
                 verify_recipients(config)
                 print("Familiengewebe local sender identities and denied reads verified; no messages sent")
@@ -221,14 +260,19 @@ def main():
                 print(f"Familiengewebe change delivery: accepted={delivered}, failed={failures}")
             return int(bool(failures))
         member = (credentials / "member-id").read_text(encoding="utf-8").strip()
-        message = render(member, args.period)
-        if args.dry_run:
-            print(message["title"] + "\n" + message["body"])
-            return 0
-        topic = (credentials / "ntfy-topic").read_text(encoding="utf-8").strip()
-        status = publish(topic, message)
-        print(f"Familiengewebe briefing accepted by ntfy: HTTP {status}")
-        return 0
+        first_failed = False
+        try:
+            deliver_first_briefing(credentials, member, args.period, dry_run=args.dry_run)
+        except Exception:
+            first_failed = True
+        # Independent recipients: neither failure may silence the other one.
+        config = read_recipients(credentials) if (credentials / "recipients").exists() else {}
+        delivered, failures = deliver_private_briefings(config, args.period, member, dry_run=args.dry_run)
+        if delivered or failures:
+            print(f"Familiengewebe private briefing delivery: accepted={delivered}, failed={failures}")
+        if first_failed:
+            raise RuntimeError("Briefing delivery failed.")
+        return int(bool(failures))
     except Exception:
         # In particular, HTTP/URL errors may include the private topic.
         print("Familiengewebe briefing failed; inspect local configuration and service status.",

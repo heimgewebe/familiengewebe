@@ -27,6 +27,28 @@ class ReminderTests(TestCase):
         self.a, self.b = [Membership.objects.create(household=home,
             user=get_user_model().objects.create_user(username=n)) for n in ("one", "two")]
 
+    def test_settings_tell_each_member_whether_the_sender_serves_them(self):
+        def panel(member):
+            self.client.force_login(member.user)
+            return self.client.get(reverse("dashboard", args=[member.household_id]) + "?section=settings", secure=True)
+
+        self.assertContains(panel(self.b), "noch kein Versand eingerichtet")
+        with override_settings(ALLOWED_HOSTS=["family.example.invalid"]):
+            call_command("family_changes", member_id=self.b.pk, stdout=StringIO())
+            self.b.refresh_from_db()
+            self.assertIsNone(self.b.push_checked_at)
+            call_command("family_changes", member_id=self.b.pk, claim_reminders=True, stdout=StringIO())
+            self.b.refresh_from_db()
+            first = self.b.push_checked_at
+            call_command("family_changes", member_id=self.b.pk, claim_reminders=True, stdout=StringIO())
+            self.b.refresh_from_db()
+            self.assertEqual(self.b.push_checked_at, first)
+        self.assertContains(panel(self.b), f"family-recv-{self.b.pk}")
+        self.assertContains(panel(self.a), "noch kein Versand eingerichtet")
+        self.assertNotContains(panel(self.a), "family-recv-")
+        Membership.objects.filter(pk=self.b.pk).update(push_checked_at=first - timedelta(hours=4))
+        self.assertContains(panel(self.b), "Uhr nicht mehr")
+
     def entry(self, model, clock=None, **extra):
         fields = dict(owner=self.a, title="Personal", **extra)
         if model is Event:

@@ -204,6 +204,44 @@ Wiederherstellung und neue persönliche Gerätebindung getrennt bestätigen.
 Erst anschließend Änderungstimer regulär aktivieren und eine natürliche
 tatsächliche Benachrichtigung auf dem autorisierten iPad nachweisen.
 
+### Weiteres Mitglied einschreiben
+
+Der Helfer oben gilt nur für den leeren Broker. Jedes weitere aktive Mitglied
+des Haushalts kommt mit `deploy/familiengewebe-ntfy-mitglied.py` dazu. Er läuft
+direkt aus dem root-eigenen Checkout und lässt vorhandene Konten, Topics,
+Rechte, Tokens und Timer unverändert. Der nicht schreibende Vorabtest gibt nur
+Anzahlen aus:
+
+```sh
+sudo python3 -I /opt/familiengewebe/deploy/familiengewebe-ntfy-mitglied.py --check
+```
+
+Die Einschreibung braucht ein nicht protokolliertes interaktives Terminal auf
+dem Commonserver. Das neue Mitglied tippt sein Lesepasswort selbst verdeckt ein:
+
+```sh
+sudo python3 -I /opt/familiengewebe/deploy/familiengewebe-ntfy-mitglied.py
+```
+
+Der Broker startet dabei einmal neu, und zwar in der Pause zwischen zwei
+Zustellungen. Danach prüft der Helfer alle nativen Konten und Rechte, die neue
+und die bestehenden Identitäten und die gegenseitig verweigerten Topics. Erst
+dann kommt das Mitglied in die Empfängermap. Bei einem Fehler stellt er beide
+Dateien bytegleich wieder her. Nach einem harten Abbruch nimmt der nächste
+Aufruf den offenen Vorgang zurück und schreibt noch niemanden ein. Eine
+Testnachricht sendet er nicht. Bereits vorgemerkte Änderungen können aber
+sofort als allgemeine Meldung ankommen.
+
+`--entfernen` zieht einen zusätzlichen Zugang wieder ein, auch bei einem
+verlorenen Gerät oder vergessenen Passwort; danach neu einschreiben. Der erste
+Empfänger ist davor geschützt. Vor einem Rückfall auf eine Revision ohne diesen
+Helfer die Zugänge mit Tagesüberblick entfernen: Der ältere Sender lehnt eine
+Empfängermap mit dem Feld `briefing` insgesamt ab.
+
+Schema 0023 ergänzt nur einen leeren Zeitstempel am Mitglied. Daran zeigen die
+Einstellungen jedem Mitglied, ob der Versand an es läuft. Ältere Revisionen
+ignorieren das Feld; bei einem App-Rückfall das Schema stehen lassen.
+
 ## Backup und Wiederherstellung
 
 Die vorhandene verschlüsselte Restic-Infrastruktur ist die Backup-Autorität.

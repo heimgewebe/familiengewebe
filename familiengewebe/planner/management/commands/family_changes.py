@@ -6,6 +6,7 @@ from datetime import timedelta
 from uuid import UUID
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
+from django.db.models import Q
 from django.utils import timezone
 from ...models import ChangeNotice, Membership
 
@@ -34,6 +35,12 @@ class Command(BaseCommand):
         if member is None:
             self.stdout.write('{"generations":[]}')
             return
+        if options["claim_reminders"]:
+            # Only the host sender claims. Hourly is enough to tell the member it is alive.
+            now = timezone.now()
+            Membership.objects.filter(pk=member_id).filter(
+                Q(push_checked_at__isnull=True) | Q(push_checked_at__lt=now - timedelta(hours=1))
+            ).update(push_checked_at=now)
         categories = [key for key in ("events", "tasks", "shopping") if getattr(member, "notify_" + key)]
         rows = ChangeNotice.objects.filter(member=member, category__in=categories,
             queued_at__gte=timezone.now() - timedelta(hours=24)).order_by("category")

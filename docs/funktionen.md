@@ -124,7 +124,8 @@ ersetzen. Eine eigene Vorwarnzeit hat Vorrang. Die optische Markierung in der
 Liste bleibt unabhängig. Die Vorgabe gilt auch für spätere Wiederholungen.
 
 Die Empfänger brauchen einen bestehenden persönlichen Push-Zugang für
-Änderungen und die jeweilige aktivierte Kategorie. Eine Sammelmeldung
+Änderungen und die jeweilige aktivierte Kategorie. Ob er eingerichtet ist und
+läuft, steht in den Einstellungen unter „Änderungsbenachrichtigungen“. Eine Sammelmeldung
 enthält keine Eintragsdaten. Nach der Anmeldung zeigt Heute bis zu 20 noch
 aktuelle Hinweise der letzten vier Stunden anhand der jetzigen Sichtrechte.
 
