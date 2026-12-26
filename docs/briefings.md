@@ -159,7 +159,9 @@ Identität; keine zweite Backup-Infrastruktur. Ohne Empfängermap bleibt
 Versand deaktiviert.
 
 Nach `systemctl daemon-reload` und `systemd-analyze verify` den Timer nur
-bei nachgewiesener Empfängerzuordnung aktivieren. Der Versand bestätigt nach
+bei nachgewiesener Empfängerzuordnung aktivieren. Vor jedem Lauf prüft der
+Sender den eigenen Zugang am Broker; ist dieser nicht erreichbar, reserviert er
+keine Erinnerung und meldet dem Mitglied keinen laufenden Versand. Der Versand bestätigt nach
 HTTP-Erfolg ausschließlich die exakt gelesenen Generationen; neuere Marker
 bleiben bestehen. Bei Fehlern bleibt der Marker zur erneuten Zustellung erhalten.
 Bei unklarem Netzausgang ist eine Doppelzustellung nicht auszuschließen;

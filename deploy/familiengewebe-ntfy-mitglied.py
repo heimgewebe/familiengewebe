@@ -217,7 +217,7 @@ def commit(before, cfg, recipients, verify):
 
 
 def active_members():
-    """Active members of the household of the existing briefing recipient."""
+    """First recipient and the active members of that household."""
     anchor = base.checked_file(base.ROOT / 'briefing-member', base.ROOT_GID, 0o600).decode().strip()
     require(re.fullmatch(r'[1-9][0-9]{0,18}', anchor), 'Ungültige bestehende Mitgliedschafts-ID.')
     query = ('import json; from familiengewebe.planner.models import Membership; '
@@ -231,7 +231,8 @@ def active_members():
     lines = [line for line in result.stdout.splitlines() if line.startswith('MEMBERS=')]
     require(len(lines) == 1, 'Mitglieder nicht lesbar.')
     members = dict(json.loads(lines[0].removeprefix('MEMBERS=')))
-    require(anchor in members and all(re.fullmatch(r'[1-9][0-9]{0,18}', pk) for pk in members),
+    # An inactive first recipient must not block withdrawing someone else's access.
+    require(all(re.fullmatch(r'[1-9][0-9]{0,18}', pk) for pk in members),
             'Mitglieder nicht bestätigt.')
     return anchor, members
 

@@ -278,6 +278,12 @@ class MemberTests(unittest.TestCase):
         self.assertIn(self.broker.get('/v1/account', 'Bearer ' + token)[0], (401, 403))
         self.assertIn('Nichts geändert', self.call('--entfernen'))
 
+    def test_withdrawal_works_when_the_first_recipient_is_inactive(self):
+        self.enroll()
+        self.members = self.members[1:]
+        self.call('--entfernen', answers=['1', 'ja'])
+        self.unchanged()
+
     def test_failed_verification_rolls_back(self):
         self.fail_get = lambda path, auth: path.endswith('/auth')
         with self.assertRaises(b.EnrollmentError):

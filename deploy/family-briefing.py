@@ -160,8 +160,13 @@ def deliver_changes(config, *, dry_run=False):
     validate_destinations(config)
     failures = 0
     delivered = 0
+    opener = build_opener(ProxyHandler({}), NoRedirect())
     for member_id, destination in config.items():
         try:
+            if not dry_run:
+                # Claiming reserves a reminder and tells the member that the sender
+                # works. Do neither while the broker is down or rejects the token.
+                require_sender_account(destination, opener)
             message = change_command(member_id) if dry_run else change_command(member_id, "--claim-reminders")
             if message == {"generations": []}:
                 continue

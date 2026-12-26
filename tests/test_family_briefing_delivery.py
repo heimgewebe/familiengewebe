@@ -4,7 +4,7 @@ import json
 from urllib.error import HTTPError
 from pathlib import Path
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 spec = importlib.util.spec_from_file_location(
     "family_briefing_delivery",
@@ -46,8 +46,8 @@ class BriefingDeliveryTests(unittest.TestCase):
                     delivery.publish(topic, self.message, opener=self.opener)
         self.opener.open.assert_not_called()
 
+    @patch.object(delivery, "require_sender_account", new=lambda *_: None)
     def test_change_delivery_acks_only_accepted_generations(self):
-        from unittest.mock import patch
         from uuid import uuid4
         generation = str(uuid4())
         message = {"generations": [generation], "sequence_id": "fg-" + "a" * 32,
@@ -73,8 +73,8 @@ class BriefingDeliveryTests(unittest.TestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer " + self.destination["token"])
         self.assertEqual(request.get_header("X-sequence-id"), message["sequence_id"])
 
+    @patch.object(delivery, "require_sender_account", new=lambda *_: None)
     def test_claimed_reminder_without_change_ack(self):
-        from unittest.mock import patch
         message = {"title": "Familiengewebe", "body": "Erinnerung. Familiengewebe öffnen.",
                    "sequence_id": "fg-" + "a" * 32, "generations": [],
                    "click": "https://family.example.invalid/"}
@@ -92,8 +92,18 @@ class BriefingDeliveryTests(unittest.TestCase):
             self.assertEqual(delivery.deliver_changes({"1": self.destination}), (0, 1))
             publish.assert_not_called()
 
+    def test_unreachable_or_rejected_sender_claims_nothing(self):
+        other = {"topic": "d" * 32, "username": "family-send-2", "token": "tk_" + "e" * 29}
+        rejected = HTTPError("http://127.0.0.1:18084/", 401, "synthetic", {}, None)
+        self.opener.open.side_effect = [rejected, self.opener.open.return_value]
+        self.opener.open.return_value.__enter__.return_value.read.return_value = json.dumps(
+            {"username": "family-send-2", "role": "user"}).encode()
+        with patch.object(delivery, "build_opener", return_value=self.opener), \
+                patch.object(delivery, "change_command", return_value={"generations": []}) as command:
+            self.assertEqual(delivery.deliver_changes({"1": self.destination, "2": other}), (0, 1))
+        command.assert_called_once_with("2", "--claim-reminders")
+
     def test_private_briefing_only_for_members_who_chose_it(self):
-        from unittest.mock import patch
         config = {str(n): {"topic": letter * 32, "username": f"family-send-{n}", "token": "tk_" + letter * 29,
                            "briefing": chosen} for n, letter, chosen in
                   ((1, "a", True), (2, "b", True), (3, "c", False), (4, "d", True))}
@@ -113,7 +123,6 @@ class BriefingDeliveryTests(unittest.TestCase):
 
     def test_first_and_private_briefings_do_not_silence_each_other(self):
         import tempfile
-        from unittest.mock import patch
         second = {"topic": "d" * 32, "username": "family-send-2", "token": "tk_" + "e" * 29, "briefing": True}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -158,7 +167,6 @@ class BriefingDeliveryTests(unittest.TestCase):
         self.assertIsNone(request.get_header("Authorization"))
 
     def test_recipient_bindings_reject_legacy_or_shared_credentials(self):
-        from unittest.mock import patch
         other = {"topic": "d" * 32, "username": "family-send-2", "token": "tk_" + "e" * 29}
         for config in ({"1": "a" * 32},
                        {"01": self.destination},
@@ -205,7 +213,6 @@ class BriefingDeliveryTests(unittest.TestCase):
             self.assertEqual(self.opener.open.call_count, 1)
 
     def test_empty_change_queue_does_not_query_provider(self):
-        from unittest.mock import patch
         with patch.object(delivery, "change_command", return_value={"generations": []}), \
                 patch.object(delivery, "publish") as publish:
             self.assertEqual(delivery.deliver_changes({"1": self.destination}), (0, 0))
