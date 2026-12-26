@@ -252,6 +252,8 @@ benötigt eine Fälligkeit. Erledigung erzeugt atomar genau eine offene
 Folgeaufgabe mit gleicher Eigentümerschaft, Sichtbarkeit, Titel und Regel.
 Der erledigte Eintrag bleibt als tatsächliches Vorkommen mit `completed_at`
 erhalten; alte erledigte Aufgaben haben keinen erfundenen Zeitstempel.
+Ein leeres `due` entfernt Frist und Uhrzeit. Bei einer wiederkehrenden Aufgabe
+muss dieselbe Änderung `frequency` auf `none` setzen, sonst wird sie abgelehnt.
 Die Folgefrist liegt strikt nach der bisherigen Frist und dem heutigen
 lokalen Datum. Ausgelassene Fristen gelten nicht als erledigt. Monats- und
 Jahresregeln überspringen ungültige Kalendertage wie die Terminserien.

@@ -28,6 +28,12 @@ Eine gemeinsame Aufgabe kann für das aktuelle Vorkommen übernommen und vom
 Zuständigen oder Ersteller wieder freigegeben werden. Ein Wechsel zu Privat
 entfernt die Zusage. Als weitere Regeln stehen alle zwei Wochen, Montag bis
 Freitag, erster Sonntag und sieben Tage ab tatsächlichem Abschluss zur Wahl.
+Beim Bearbeiten einer Aufgabe entfernt „Frist entfernen“ Datum und Uhrzeit und
+speichert sofort, bei Artikeln heißt es „Datum entfernen“. Der Eintrag und alle
+übrigen Angaben bleiben. Eine wiederkehrende Aufgabe braucht eine Frist, dort
+heißt die Aktion deshalb „Frist und Wiederholung entfernen“. Erledigte
+Vorkommen behalten ihr Datum.
+
 Einzeltermine erlauben Vorbereitungen mit 0 bis 365 Tagen Vorlauf. Die Frist
 folgt dem Startdatum, solange die Aufgabe offen und nicht separat bearbeitet
 ist. Sichtbarkeitswechsel lösen die Bindung ohne private Inhalte zu veröffentlichen.
