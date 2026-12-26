@@ -2,7 +2,16 @@
 <h2>Haushalt und Konto</h2><p>{{ household.name }} · angemeldet als {{ user.first_name|default:user.username }}</p><p><a href="{% url 'account' household.id %}">Mein Konto: Name, Mitglieder, Passwort</a></p>{% if not user.first_name %}<p class="notice">Du hast noch keinen Namen eingetragen. Andere sehen dich nur als „Familienmitglied“.</p>{% endif %}<p><a href="{% url 'appearance_settings' household.id %}">Farben und Aufmerksamkeit</a></p><p><a href="{% url 'home' %}?choose=1">Haushalt wechseln</a></p><form method="post" action="{% url 'logout' %}" data-offline-logout>{% csrf_token %}<button class="quiet" type="submit">Abmelden</button></form>
 </section>
 <section class="panel settings-panel"><h2>Änderungsbenachrichtigungen</h2>
-<p>Die Auswahl gilt für Änderungen anderer Familienmitglieder und für Erinnerungen an sichtbare Einträge. Auf dem Sperrbildschirm stehen keine Eintragsdetails. Push setzt ein separat eingerichtetes persönliches Gerät voraus.</p>
+<p>Die Auswahl gilt für Änderungen anderer Familienmitglieder und für Erinnerungen an sichtbare Einträge. Auf dem Sperrbildschirm stehen keine Eintragsdetails.</p>
+{% if notification_member.push_state == "active" %}<p class="notice">Der Versand an dich ist eingerichtet und läuft. Ob dein Handy die Meldungen anzeigt, siehst du nur dort.</p>
+<details><summary>Handy oder iPad einrichten</summary><p>Das Gerät braucht Zugang zu eurem privaten Netz, wie für diese App.</p><ol>
+<li>Installiere die App „ntfy“ und erlaube ihr Mitteilungen.</li>
+<li>Trage in den ntfy-Einstellungen als Standardserver genau <code>https://{{ push_host }}:8452</code> ein.</li>
+<li>Lege dort unter Benutzer für diesen Server <code>family-recv-{{ notification_member.pk }}</code> an, mit dem ntfy-Passwort, das du beim Einrichten selbst gewählt hast.</li>
+<li>Abonniere das Topic, das dir beim Einrichten angezeigt wurde. Ein weiteres eigenes Gerät nutzt dieselben Angaben.</li></ol>
+<p>Kommt nur „New message“ an, erreicht das Gerät euer privates Netz gerade nicht.</p></details>
+{% elif notification_member.push_state == "stale" %}<p class="notice" role="alert">Der Versand an dich läuft seit {{ notification_member.push_checked_at|date:"d.m.Y, H:i" }} Uhr nicht mehr. Du bekommst gerade keine Meldungen aufs Handy. Gib dem Betreiber Bescheid.</p>
+{% else %}<p class="notice">Für dich ist noch kein Versand eingerichtet: Du bekommst keine Meldungen aufs Handy, auch keine Erinnerungen. Der Betreiber startet die Einrichtung, du wählst dabei selbst ein Passwort.</p>{% endif %}
 <form method="post" action="{% url 'notification_preferences' household.id %}">{% csrf_token %}
 <label><input type="checkbox" name="notify_events" value="yes" {% if notification_member.notify_events %}checked{% endif %}> Termine</label>
 <label><input type="checkbox" name="notify_tasks" value="yes" {% if notification_member.notify_tasks %}checked{% endif %}> Aufgaben</label>

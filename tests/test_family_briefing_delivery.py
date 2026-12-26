@@ -92,6 +92,55 @@ class BriefingDeliveryTests(unittest.TestCase):
             self.assertEqual(delivery.deliver_changes({"1": self.destination}), (0, 1))
             publish.assert_not_called()
 
+    def test_private_briefing_only_for_members_who_chose_it(self):
+        from unittest.mock import patch
+        config = {str(n): {"topic": letter * 32, "username": f"family-send-{n}", "token": "tk_" + letter * 29,
+                           "briefing": chosen} for n, letter, chosen in
+                  ((1, "a", True), (2, "b", True), (3, "c", False), (4, "d", True))}
+        with patch.object(delivery, "render", side_effect=[RuntimeError("synthetic"), self.message]) as render, \
+                patch.object(delivery, "build_opener", return_value=self.opener):
+            self.assertEqual(delivery.deliver_private_briefings(config, "morning", "1"), (1, 1))
+        self.assertEqual([call.args for call in render.call_args_list], [("2", "morning"), ("4", "morning")])
+        self.assertEqual(self.opener.open.call_count, 1)
+        request = self.opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, "http://127.0.0.1:18084/" + "d" * 32)
+        self.assertEqual(request.get_header("Authorization"), "Bearer tk_" + "d" * 29)
+        with patch.object(delivery, "render") as render:
+            self.assertEqual(delivery.deliver_private_briefings({}, "morning", "1"), (0, 0))
+            with self.assertRaises(ValueError):
+                delivery.deliver_private_briefings({"2": config["2"] | {"briefing": "yes"}}, "morning", "1")
+            render.assert_not_called()
+
+    def test_first_and_private_briefings_do_not_silence_each_other(self):
+        import tempfile
+        from unittest.mock import patch
+        second = {"topic": "d" * 32, "username": "family-send-2", "token": "tk_" + "e" * 29, "briefing": True}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "member-id").write_text("1")
+            (root / "ntfy-topic").write_text("p" * 32)
+            for recipients, public_fails, posts, code in (
+                    (None, False, 1, 0), ("{}", False, 1, 0),
+                    (json.dumps({"1": self.destination, "2": second}), False, 2, 0),
+                    (json.dumps({"1": self.destination, "2": second}), True, 2, 1), ("broken", False, 1, 1)):
+                if recipients is not None:
+                    (root / "recipients").write_text(recipients)
+                seen = []
+
+                def publish(topic, message, *, destination=None, seen=seen, fails=public_fails):
+                    seen.append((topic, destination))
+                    if fails and destination is None:
+                        raise TimeoutError
+                    return 200
+                with self.subTest(recipients=recipients, public_fails=public_fails), \
+                        patch.dict("os.environ", CREDENTIALS_DIRECTORY=directory), \
+                        patch("sys.argv", ["family-briefing.py", "morning"]), patch("builtins.print"), \
+                        patch.object(delivery, "render", return_value=self.message), \
+                        patch.object(delivery, "publish", publish):
+                    self.assertEqual(delivery.main(), code)
+                    self.assertEqual(len(seen), posts)
+                    self.assertEqual(seen[0], ("p" * 32, None))
+
     def test_invalid_change_never_reaches_network(self):
         message = {**self.message, "sequence_id": "fg-" + "c" * 32}
         for destination in (None, {**self.destination, "token": "invalid"},

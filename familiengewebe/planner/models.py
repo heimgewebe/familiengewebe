@@ -7,6 +7,7 @@ from .appearance import validate_color, validate_themes, presentation, MAX_WARNI
 from django.conf import settings
 from django.db import models
 from django.db.models import Q, F
+from django.utils import timezone
 
 
 class Household(models.Model):
@@ -23,12 +24,20 @@ class Membership(models.Model):
     display_color = models.CharField(max_length=7, blank=True, default="", validators=[validate_color])
     theme_colors = models.JSONField(default=dict, blank=True, validators=[validate_themes])
     reminded_through = models.DateTimeField(null=True, editable=False)
+    push_checked_at = models.DateTimeField(null=True, editable=False)
     notify_events = models.BooleanField(default=True, db_default=True)
     notify_tasks = models.BooleanField(default=True, db_default=True)
     notify_shopping = models.BooleanField(default=True, db_default=True)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["household", "user"], name="one_membership")]
+
+    @property
+    def push_state(self):
+        """Whether the host sender serves this member; says nothing about the phone."""
+        if self.push_checked_at is None:
+            return "missing"
+        return "active" if timezone.now() - self.push_checked_at < timedelta(hours=3) else "stale"
 
 
 class Owned(models.Model):

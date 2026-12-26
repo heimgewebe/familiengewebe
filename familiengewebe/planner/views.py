@@ -1,6 +1,7 @@
 from dataclasses import replace
 from datetime import date, time, timedelta
 from urllib.parse import urlencode
+from django.conf import settings
 from django.urls import reverse
 from django.db import transaction
 from django.db.models import F, Case, When, Value
@@ -174,7 +175,7 @@ def _context(member, start, end, forms=None, mode="week", section="", create="",
     today = timezone.localdate()
     calendar_focus = today if section == "calendar" and start <= today < end else start
     return {"household": member.household, "member_id": member.pk, "start": start, "end": end,
-            "notification_member": member,
+            "notification_member": member, "push_host": settings.ALLOWED_HOSTS[0],
             "previous": previous, "next": end, "last": end - timedelta(days=1), "days": days,
             "mode": mode, "heading": {"day":"Unser Tag","week":"Unsere Woche","month":"Unser Monat"}[mode],
             "nav_query": _navigation(start, mode, section, query), "list_query": search,

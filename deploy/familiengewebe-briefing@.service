@@ -9,5 +9,8 @@ Type=oneshot
 UMask=0077
 LoadCredential=member-id:/etc/familiengewebe/briefing-member
 LoadCredential=ntfy-topic:/etc/familiengewebe/briefing-ntfy-topic
+# Without a recipient map the empty default applies.
+LoadCredential=recipients:/etc/familiengewebe/changes-recipients.json
+SetCredential=recipients:{}
 ExecStart=/usr/bin/python3 /opt/familiengewebe/deploy/family-briefing.py %i
-TimeoutStartSec=90
+TimeoutStartSec=300

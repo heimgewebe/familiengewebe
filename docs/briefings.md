@@ -75,6 +75,9 @@ Die drei Kategorien lassen sich in den persönlichen Einstellungen abschalten.
 Die Änderungs-Pushs nutzen einen eigenen nativen ntfy-Dienst auf dem bestehenden
 Commonserver. Keine kostenpflichtigen Reservierungen und keine öffentliche
 Freigabe. Die beiden bisherigen Briefings bleiben beim bisherigen Transport.
+Weitere Mitglieder bekommen die Tagesübersicht nur auf eigenen Wunsch
+(`"briefing": true` in der Empfängermap) und nur über den privaten Broker,
+nie über ntfy.sh. Fehler bei einem Empfänger halten die anderen nicht auf.
 Die Meldung enthält ausschließlich einen generischen Änderungshinweis und
 den Link zur authentifizierten App, keine Eintragstitel oder Mitgliedschafts-IDs.
 
@@ -130,7 +133,7 @@ nachweisen; keine private Zuordnung aus bloßer Gerätebezeichnung ableiten.
 
 Die Datei `/etc/familiengewebe/changes-recipients.json` (root:root, 0600)
 enthält nur autorisierte numerische Mitgliedschafts-IDs als Schlüssel und
-Objekte mit genau `topic`, `username` (= family-send-N) und `token`.
+Objekte mit `topic`, `username` (= family-send-N), `token` und wahlweise `briefing`.
 Topic 32–64 ASCII-Zeichen, Token 32 Zeichen einschließlich tk_. Keine
 gemeinsamen Zugangsdaten, keine Geheimnisse in Git, Chat, argv oder Logs.
 Nur der Host-Sender erhält den Schreibtoken; das Mobilgerät erhält
