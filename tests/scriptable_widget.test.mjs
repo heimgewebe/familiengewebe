@@ -26,7 +26,7 @@ const ctx = vm.createContext({
   Device: { screenSize: () => ({width:820,height:1180}) },
   Keychain: { contains: k => keychain.has(k), get: k => keychain.get(k) }
 });
-vm.runInContext(body + '\nthis.api={nextRefresh, project, planDays, planTasks, listPlans, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, adaptiveMetrics, listRowBudget, orderedEvents, formatTaskLine, fetchSnapshot, berlinDate};', ctx);
+vm.runInContext(body + '\nthis.api={nextRefresh, project, planDays, planTasks, listPlans, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, hiddenCalendarEntries, adaptiveMetrics, listRowBudget, orderedEvents, formatTaskLine, fetchSnapshot, berlinDate};', ctx);
 const api = ctx.api;
 const now = new Date('2026-03-29T10:00:00Z'); // Berlin DST transition
 const group = (items = [], truncated = false) => ({items,truncated});
@@ -418,4 +418,26 @@ test('asymmetric demand can choose stacked sections or allocate wider shopping s
   assert.equal(p[0].plan.shown,1);
   assert.ok(p[1].plan.shown>=4);
   assert.ok(m.listStyle.layout==='vertical'||p[1].width>=p[0].width);
+});
+test('calendar entries outside visible iPhone days have an explicit overflow label',()=>{
+  const screen={width:393,height:852};
+  const d=api.project({...snapshot([
+    allDay('Langer Kalendereintrag Nummer eins','2026-03-29','2026-03-30'),
+    allDay('Langer Kalendereintrag Nummer zwei','2026-03-30','2026-03-31'),
+    allDay('Langer Kalendereintrag Nummer sieben','2026-04-04','2026-04-05')
+  ],[{title:'Aufgabe'}],[{title:'Einkauf'}]),to_exclusive:'2026-04-29'},now);
+  const old=ctx.Device.screenSize;ctx.Device.screenSize=()=>screen;
+  try {
+    const m=api.adaptiveMetrics(d,'large',screen),cells=api.planDays(d.days,m.width);
+    assert.equal(cells.length,4);
+    assert.equal(api.hiddenCalendarEntries(d,cells),1);
+    const labelsShown=labels(widget(d,'large'));
+    assert.ok(labelsShown.includes('+1 weitere Kalendereinträge'));
+    assert.ok(!labelsShown.includes('Langer Kalendereintrag Nummer sieben'));
+    const base=api.widgetMetrics('large',screen);
+    const extra=m.listStyle.layout==='vertical'?24:16;
+    assert.ok(m.height+m.taskRows*Math.ceil(m.listStyle.font*1.5+10)+extra+16<=base.height+28*4);
+    const empty=api.project({...snapshot(),to_exclusive:'2026-04-29'},now);
+    assert.ok(!labels(widget(empty,'large')).some(x=>x.includes('Kalendereinträge')));
+  } finally {ctx.Device.screenSize=old;}
 });

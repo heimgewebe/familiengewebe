@@ -5,7 +5,7 @@
 // Version 12: content-driven layout and explicit overflow.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 12;
+const VERSION = 12.1;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -298,6 +298,11 @@ function planDays(days, budget) {
   }
   return cells;
 }
+// Count projected entries beyond the visible day strip; empty dates do not
+// count. A multi-day event can have more than one projected day entry.
+function hiddenCalendarEntries(data,cells) {
+  return data.days.slice(cells.length).reduce((n,d)=>n+dayEntries(d).length,0);
+}
 function formatTaskLine(item) {
   if (item.urgency === 'today') return `Heute · ${item.title}`;
   if (item.date) {
@@ -508,7 +513,7 @@ function adaptiveMetrics(data, family, screen) {
   const cells=planDays(data.days,base.width);
   const density=Math.max(0,...cells.map(c=>dayEntries(c.day).length));
   const calendarTotal=cells.reduce((n,c)=>n+dayEntries(c.day).length,0);
-  const totalHeight=base.height+28*Math.min(base.taskRows,4);
+  const totalHeight=base.height+28*Math.min(base.taskRows,4)-(hiddenCalendarEntries(data,cells)>0?16:0);
   const tasksPresent=!!(data.tasks.length||data.tasksTruncated);
   const shoppingPresent=!!(data.shopping.length||data.shoppingTruncated);
   const both=tasksPresent&&shoppingPresent;
@@ -586,9 +591,12 @@ function makeWidget(c, data, message, family) {
   const metrics = adaptiveMetrics(data, family, Device.screenSize());
   const smallShopping = !metrics.taskRows && (data.shopping.length || data.shoppingTruncated);
   if (smallShopping) metrics.height = 70;
-  const row = w.addStack(); row.layoutHorizontally(); row.topAlignContent(); row.spacing = GAP;
   const cells = planDays(data.days, metrics.width);
+  const hidden = hiddenCalendarEntries(data,cells);
+  if (hidden && !['large','extraLarge'].includes(family)) metrics.height=Math.max(50,metrics.height-16);
+  const row = w.addStack(); row.layoutHorizontally(); row.topAlignContent(); row.spacing = GAP;
   cells.forEach((cell, i) => addDayCell(row, cell, p, metrics, i === 0));
+  if (hidden) txt(w, family==='small' ? `+${hidden} weitere` : `+${hidden} weitere Kalendereinträge`, 10, p.muted);
   if (metrics.taskRows) {
     // Keep actual content adjacent; leave any leftover flexible space at the bottom.
     w.addSpacer(6);

@@ -223,3 +223,9 @@ Die V11-Regel, einen leeren Kalender bei vollständigen Listen bewusst
 aufzublähen, ist damit überholt. Die echte Größen- und Textmessung
 obliegt weiterhin Scriptable/iOS; die sichtbare Abnahme erfolgt auf
 iPhone und iPad.
+V12.1 zeigt zusätzlich `+X weitere Kalendereinträge`, wenn außerhalb
+der sichtbaren Tagesleiste noch projizierte Termine oder Aufgabenfristen
+liegen. Diese Zahl zählt Kalendereinträge je Tag, nicht eindeutige
+mehrtägige Termine; leere Tage werden nicht gezählt. Der Hinweis erhält
+einen eigenen konservativen Höhenanteil. Die globalen
+Unvollständigkeitskennzeichen des Server-Snapshots bleiben erhalten.
