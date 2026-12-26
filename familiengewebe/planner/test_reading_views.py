@@ -27,6 +27,18 @@ class ReadingViewTests(TestCase):
             self.assertContains(page, f"planner/{name}?v={asset_version()}")
         self.assertNotContains(self.client.get("/offline/"), "?v=")
 
+    def test_live_views_offer_a_refresh_that_keeps_the_current_view(self):
+        for query in ("section=today", "section=calendar", "section=tasks", "section=wohnungssuche", "section=shopping&q=Milch"):
+            page = self.client.get(f"{self.dashboard}?{query}")
+            self.assertContains(page, "data-refresh>Aktualisieren</a>")
+            self.assertContains(page, "data-stand>Stand ")
+            self.assertContains(page, 'data-live="heading"')
+            link = f"?{page.context['nav_query']}"
+            self.assertEqual(self.client.get(self.dashboard + link).context["section"], page.context["section"])
+        self.assertIn("q=Milch", link)
+        self.assertContains(self.client.get(self.dashboard + "?section=wohnungssuche"), 'data-live="housing"')
+        self.assertNotContains(self.client.get(self.dashboard + "?section=settings"), "data-refresh")
+
     def test_shopping_shows_the_latest_completed_and_search_finds_older(self):
         start = datetime(2026, 1, 1, tzinfo=tz.utc)
         ShoppingItem.objects.bulk_create([ShoppingItem(owner=self.member, title=f"Artikel {n:02}", done=True,

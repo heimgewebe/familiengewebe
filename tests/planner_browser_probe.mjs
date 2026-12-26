@@ -64,6 +64,14 @@ await wait("document.querySelector('h1').innerText==='Einkauf'");
 await ev("(()=>{const f=document.querySelector('form[action*=\"/add/shopping/\"]');f.querySelector('[name=title]').value='Browser quick shopping';f.elements.due.value='2031-02-13';f.elements.due_time.value='15:45';f.elements.reminder.value='off';f.requestSubmit()})()");
 await wait("!!document.querySelector('[aria-label=\"Erledigen: Browser quick shopping\"]')");
 assert(await ev("document.querySelector('.entry-list').innerText.includes('15:45 Uhr')"));
+// Another device adds an article while this page stays open. Returning shows it without a reload.
+await ev("(async()=>{window.sameDocument=true;const f=document.querySelector('form[action*=\"/add/shopping/\"]');const body=new URLSearchParams(new FormData(f));body.set('title','Browser other device');await fetch(f.getAttribute('action'),{method:'POST',body})})()");
+await wait("!!document.querySelector('.offline-footer [data-refresh]')");
+assert(!(await ev("document.querySelector('.entry-list').innerText.includes('Browser other device')")));
+await ev("document.dispatchEvent(new Event('visibilitychange'))");
+await wait("document.querySelector('.entry-list').innerText.includes('Browser other device')");
+assert(await ev("window.sameDocument===true"));
+console.log("PASS returning to an open list shows changes from another device");
 await cdp("Page.navigate",{url:base+"/?section=shopping"});
 await wait("location.pathname==="+JSON.stringify(home)+" && document.querySelector('h1')?.innerText==='Einkauf' && !!document.querySelector('.list-search')");
 for (const [width,height,mobile] of [[320,740,true],[390,844,true],[820,1180,true]]) {

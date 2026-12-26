@@ -5,6 +5,7 @@
     <button type="submit">Filtern</button>
     {% if list_query %}<a href="?section=wohnungssuche">Alle zeigen</a>{% endif %}
   </form>
+  <div class="housing-results" data-live="housing">
   <p>{{ housing_open }} offen · {{ housing_page.paginator.count }} insgesamt · Offene zuerst, neueste oben</p>
   <div class="housing-grid">
     {% for row, label, link, domain in housing_cards %}
@@ -29,4 +30,5 @@
       {% if housing_page.has_next %}<a href="?{{ nav_query }}&amp;page={{ housing_page.next_page_number }}">Weiter →</a>{% endif %}
     </nav>
   {% endif %}
+  </div>
 </section>
