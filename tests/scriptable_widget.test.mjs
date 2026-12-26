@@ -68,7 +68,7 @@ test('task deadlines projected on their day; events preserved, no extra event re
   assert.ok(texts.includes('Fällig'));
   assert.ok(texts.includes('Fälligkeit'));
   assert.ok(texts.includes('28.03. · Überfällig'));
-  assert.ok(texts.includes('+1 weitere'));
+  assert.ok(texts.includes('Uhrzeitprobe') || texts.includes('+1 weitere'));
 });
 test('empty shopping consumes no column; keep existing tasks and widget identity behavior', () => {
   const d=api.project(snapshot([], [{title:'Testaufgabe',due:null}]),now);
@@ -107,7 +107,7 @@ test('large, medium, small and extraLarge retain visible labels, bounded row uni
       }
       const texts=labels(widget(d,family));
       assert.ok(texts.some(x=>x.startsWith('Einkäufe')));
-      assert.ok(texts.some(x=>x.startsWith('Artikel 0')));
+      assert.ok(texts.some(x=>x.startsWith('Artikel ')));
       assert.ok(texts.some(x=>x.includes('≥')));
       assert.ok(texts.some(x=>x.includes('unvollständig')));
       assert.ok(!texts.some(x=>x.includes('M'.repeat(25))));
@@ -163,14 +163,14 @@ test('sparse calendar yields space to lists only within the existing height budg
     assert.ok(chosen.taskRows>4);
     const rowHeight=chosen.listStyle ? Math.ceil(chosen.listStyle.font*1.5+10) : 28;
     assert.ok(chosen.height+rowHeight*chosen.taskRows+(chosen.listStyle?8:0)<=base.height+28*4);
-    assert.ok(api.listPlans(data,chosen.width,chosen.taskRows,chosen.listStyle)[0].plan.shown>api.listPlans(data,base.width,4)[0].plan.shown);
+    assert.ok(api.listPlans(data,chosen.width,chosen.taskRows,chosen.listStyle)[0].plan.shown>api.listPlans(data,base.width,4,chosen.listStyle)[0].plan.shown);
     const dense=api.project(snapshot([allDay('Erster','2026-03-29','2026-03-30'),allDay('Zweiter','2026-03-29','2026-03-30')],tasks),now);
     const full=api.adaptiveMetrics(dense,family,screen);
-    assert.equal(full.height,base.height);
-    assert.ok(full.taskRows<=4);
+    assert.ok(full.height>=150 && full.height<=base.height);
+    assert.ok(full.height+full.taskRows*Math.ceil(full.listStyle.font*1.5+10)+8<=base.height+28*4);
   }
   const sparse=api.project(snapshot([],[]),now);
-  assert.equal(api.adaptiveMetrics(sparse,'extraLarge',screen).height,api.widgetMetrics('extraLarge',screen).height);
+  assert.equal(api.adaptiveMetrics(sparse,'extraLarge',screen).height,70);
 });
 
 test('open end shows ab and never expires early',()=>{
@@ -219,7 +219,7 @@ test('sparse real-world shape uses compact readable lists without changing calen
   const base=api.widgetMetrics('extraLarge',screen);
   assert.ok(m.listStyle.font>=13 && m.listStyle.font<=14);
   assert.equal(m.listStyle.stacked,false);
-  assert.ok(m.height>=150 && m.height<=base.height);
+  assert.equal(m.height,118);
   assert.ok(m.height+Math.ceil(m.listStyle.font*1.5+10)*m.taskRows+8<=base.height+28*4);
   assert.deepEqual(json(api.planDays(d.days,m.width)),json(api.planDays(d.days,base.width)));
   const specs=api.listPlans(d,m.width,m.taskRows,m.listStyle);
@@ -240,7 +240,7 @@ test('sparse real-world shape uses compact readable lists without changing calen
   assert.ok(all.some(n=>n.url==='https://example.invalid/?section=shopping'));
 });
 
-test('enlargement never trades either list visibility for typography on sparse or busy calendars',()=>{
+test('demand layout keeps actual entries readable, bounds height and reports overflow across sparse and busy calendars',()=>{
   const screen={width:820,height:1180};
   for (const family of ['extraLarge','large']) {
     for (const eventCount of [0,1,3]) {
@@ -250,20 +250,21 @@ test('enlargement never trades either list visibility for typography on sparse o
         const shopping=Array.from({length:size},(_,i)=>({title:'Artikel '+i+' '+ 'Ä'.repeat(i%3?5:70)}));
         const d=api.project(snapshot(events,tasks,shopping,size===50),now);
         const b=api.widgetMetrics(family,screen),m=api.adaptiveMetrics(d,family,screen);
-        const standard=api.listPlans(d,b.width,Math.min(4,b.taskRows));
         const density=Math.max(...api.planDays(d.days,b.width).map(c=>api.dayEntries(c.day).length));
-        const h=density===0?70:118;
-        const oldSparse=density<=1?api.listPlans(d,b.width,Math.min(7,4+Math.floor((b.height-h)/28))):standard;
-        const sum=ss=>ss.reduce((n,s)=>n+s.plan.shown,0);
-        const floor=sum(oldSparse)>sum(standard)?oldSparse:standard;
         const chosen=api.listPlans(d,m.width,m.taskRows,m.listStyle);
-        assert.ok(chosen.every((s,i)=>s.plan.shown>=floor[i].plan.shown), JSON.stringify({family,eventCount,size,chosen:chosen.map(s=>s.plan.shown),floor:floor.map(s=>s.plan.shown)}));
-        const rowHeight=m.listStyle?Math.ceil(m.listStyle.font*1.5+10):28;
-        assert.ok(m.height+m.taskRows*rowHeight+(m.listStyle?8:0)<=b.height+28*4);
-        if (density>1) assert.equal(m.height,b.height);
+        const rowHeight=Math.ceil(m.listStyle.font*1.5+10);
+        const extra=m.listStyle.layout==='vertical'?24:(b.width<360?16:8);
+        assert.ok(m.height+m.taskRows*rowHeight+extra<=b.height+28*4);
+        if (density===0) assert.equal(m.height,70);
+        if (density===1) assert.equal(m.height,118);
+        if (density>1) assert.ok(m.height>=150);
+        const rowUnits=chosen.map(s=>s.plan.rows.reduce((n,row)=>n+row.lines,0));
+        if(m.listStyle.layout==='vertical') assert.ok(rowUnits.reduce((a,b)=>a+b,0)<=m.taskRows);
+        else assert.ok(rowUnits.every(n=>n<=m.taskRows));
         for (const spec of chosen) {
-          assert.ok(spec.plan.rows.reduce((n,row)=>n+row.lines,0)<=m.taskRows);
           assert.ok(spec.plan.rows.every(row=>row.used<=spec.width));
+          assert.ok(spec.plan.rows.flatMap(row=>row.items).every(item=>item.lines<=3));
+          if(spec.plan.shown<spec.items.length) assert.ok(api.overflowText(spec.items.length-spec.plan.shown,spec.truncated).includes('weitere'));
         }
       }
     }
@@ -343,7 +344,7 @@ test('request redraw at the nearest important edge without postponing the regula
   assert.equal(+api.nextRefresh(null,+now),+now+30*60000);
 });
 
-test('V11 scales the iPad calendar and lists to the known canvas, including landscape',()=>{
+test('V12 scales the iPad calendar and lists to the known canvas, including landscape',()=>{
   const sizes=[
     [768,1024,604],[810,1080,639],[820,1180,685],[834,1194,685],
     [1024,1366,765],[1192,1590,830]
@@ -355,16 +356,17 @@ test('V11 scales the iPad calendar and lists to the known canvas, including land
     assert.equal(base.width,expected);
     assert.deepEqual(json(base),json(api.widgetMetrics('extraLarge',{width:height,height:width})));
     const m=api.adaptiveMetrics(d,'extraLarge',{width,height});
-    assert.equal(m.height,base.height,'small, complete lists must not collapse the calendar');
+    assert.equal(m.height,70,'empty dates do not reserve height needed for lists');
     const cells=api.planDays(d.days,m.width);
     assert.equal(cells.reduce((sum,c)=>sum+c.width,0)+4*(cells.length-1),m.width);
     const specs=api.listPlans(d,m.width,m.taskRows,m.listStyle);
-    assert.equal(specs.reduce((sum,s)=>sum+s.width,0)+8,m.width);
+    if(m.listStyle.layout==='vertical') assert.ok(specs.every(s=>s.width===m.width));
+    else assert.equal(specs.reduce((sum,s)=>sum+s.width,0)+8,m.width);
     assert.ok(specs.every(s=>s.plan.shown===s.items.length));
   }
 });
 
-test('V11 preserves bounded iPhone widgets and gives larger phones usable width',()=>{
+test('V12 preserves bounded iPhone widgets and gives larger phones usable width',()=>{
   for(const [width,height,small,medium,largeHeight] of [
     [320,568,141,292,311],[375,812,155,329,345],
     [390,844,158,338,354],[414,896,169,360,379],[430,932,170,364,382]
@@ -382,4 +384,38 @@ test('V11 preserves bounded iPhone widgets and gives larger phones usable width'
   }
   assert.equal(api.widgetMetrics('extraLarge',{width:999,height:1234}).width,600);
   assert.match(source,/else await w\.presentLarge\(\)/);
+});
+test('iPhone sparse calendar gives six task and four shopping titles readable space',()=>{
+  const screen={width:393,height:852};
+  const titles=['kurze Aufgabe','Termin koordinieren','Lange Aufgabenbezeichnung','Eintrag B','Nächste erledigen','Rest'];
+  const shopping=['Lange Einkaufsliste','Milch kaufen','Ein Produkt mit längerem Namen','Lampe'];
+  const d=api.project({...snapshot([],titles.map(title=>({title})),shopping.map(title=>({title}))),to_exclusive:'2026-04-29'},now);
+  const m=api.adaptiveMetrics(d,'large',screen);
+  assert.equal(m.height,70);
+  const p=api.listPlans(d,m.width,m.taskRows,m.listStyle);
+  assert.deepEqual(json(p.map(x=>x.plan.shown)),[6,4]);
+  assert.deepEqual(json(p.flatMap(x=>x.plan.rows.flatMap(row=>row.items.map(i=>i.label)))),[...titles,...shopping]);
+});
+
+test('overflow counts omitted titles rather than pretending truncated labels are complete',()=>{
+  const style={font:14,strictTitles:true,layout:'vertical',stacked:false};
+  const impossible={title:'W'.repeat(150),date:null};
+  const d=api.project(snapshot([],[impossible,{title:'Kurzer Eintrag'},{title:'Noch ein kurzer Eintrag'}],
+    [{title:'Einkauf'}]),now);
+  const plans=api.listPlans(d,280,3,style);
+  const tasks=plans[0];
+  assert.ok(!tasks.plan.rows.flatMap(row=>row.items).some(i=>i.label===impossible.title));
+  assert.ok(tasks.plan.shown>0);
+  assert.ok(api.overflowText(tasks.items.length-tasks.plan.shown,tasks.truncated).includes('weitere'));
+  assert.ok(plans.every(p=>p.plan.rows.every(row=>row.used<=p.width)));
+});
+
+test('asymmetric demand can choose stacked sections or allocate wider shopping space',()=>{
+  const screen={width:393,height:852};
+  const d=api.project(snapshot([],[{title:'Kurz'}],
+    Array.from({length:7},(_,i)=>({title:'Lange Einkaufsbezeichnung '+i}))),now);
+  const m=api.adaptiveMetrics(d,'large',screen), p=api.listPlans(d,m.width,m.taskRows,m.listStyle);
+  assert.equal(p[0].plan.shown,1);
+  assert.ok(p[1].plan.shown>=4);
+  assert.ok(m.listStyle.layout==='vertical'||p[1].width>=p[0].width);
 });

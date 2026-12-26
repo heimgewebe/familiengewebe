@@ -201,3 +201,25 @@ die Kalenderfläche zugunsten der Listen verkleinert werden. Die Vorschau
 Die Größenwahl auf dem Home-Bildschirm bleibt beim Nutzer. Kein erneutes
 Enrollment, kein Serverupdate, keine veränderte Sichtbarkeitsregel.
 Die visuelle Abnahme erfolgt auf den tatsächlich verwendeten Geräten.
+
+### Scriptable V12 – Inhalt bestimmt die Fläche
+
+Auf großen und extragroßen Widgets beanspruchen leere Kalendertage nur
+eine kompakte Zeile. Tage mit Terminen oder Fälligkeiten erhalten je nach
+sichtbarer Dichte zusätzliche Höhe. Die Listen konkurrieren nicht mit
+leeren Kalenderflächen: Breite und Zeilenbudget werden nach tatsächlich
+darstellbaren Titeln verteilt. Je nach Inhalt stehen Aufgaben und Einkauf
+nebeneinander oder untereinander. Die Breite wird konservativ geschätzt;
+längere Titel können bis zu drei Zeilen einnehmen. Ein Titel, für den
+auch dann kein Platz reicht, wird als weiterer Eintrag gezählt, statt
+ihn absichtlich auf wenige Buchstaben zu verkürzen. Passende folgende
+Titel dürfen weiterhin erscheinen. Sowohl die Kalenderchips als auch
+die Listen verwenden die vorhandene Überlaufanzeige; eine serverseitig
+gekürzte Liste bleibt als Untergrenze gekennzeichnet.
+Ungenutzter Platz bleibt nach dem Inhalt, nicht als große Lücke
+zwischen Kalender und Listen. Kleinere Widget-Familien behalten ihren
+kompakten Überblick. Kein Zugriff oder Serververtrag ändert sich.
+Die V11-Regel, einen leeren Kalender bei vollständigen Listen bewusst
+aufzublähen, ist damit überholt. Die echte Größen- und Textmessung
+obliegt weiterhin Scriptable/iOS; die sichtbare Abnahme erfolgt auf
+iPhone und iPad.
