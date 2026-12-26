@@ -187,3 +187,17 @@ serverseitige Titelsuche vor der Anzeigegrenze und bewahrt die Suchnavigation
 beim Abhaken bzw. Bearbeiten. Eine Neuanlage wechselt zur vollständigen
 Liste. Suchbegriffe bleiben im privaten Browser-Nutzerweg. Die vorhandenen
 Sichtbarkeitsregeln und Offline-Datenverträge werden nicht erweitert.
+
+### Scriptable V11 – geräteabhängige Flächennutzung
+
+Dieselbe bestehende Skriptdatei funktioniert auf iPhone und iPad. V11
+verwendet die dokumentierten [Apple-Widgetgrößen](https://developer.apple.com/design/human-interface-guidelines/widgets)
+als Referenz für Breite und Höhe, mit konservativem Innenabstand. Bei
+unbekannten Bildschirmgrößen bleibt die V10-Schätzung erhalten. Sind die
+Listen bereits vollständig sichtbar, bleibt der Kalender auch bei wenigen
+Terminen groß; nur wenn echte zusätzliche Einträge Platz gewinnen, darf
+die Kalenderfläche zugunsten der Listen verkleinert werden. Die Vorschau
+öffnet auf dem iPhone das große und auf dem iPad das extragroße Widget.
+Die Größenwahl auf dem Home-Bildschirm bleibt beim Nutzer. Kein erneutes
+Enrollment, kein Serverupdate, keine veränderte Sichtbarkeitsregel.
+Die visuelle Abnahme erfolgt auf den tatsächlich verwendeten Geräten.
