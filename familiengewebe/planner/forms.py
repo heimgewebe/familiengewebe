@@ -218,7 +218,7 @@ class ShoppingForm(EntryForm):
         fields = ["title", "visibility", "quantity", "due", "due_time", "color", "important", "warning_minutes", "reminder"]
         labels = {"title": "Artikel", "visibility": "Sichtbarkeit", "quantity": "Menge"}
         widgets = {"due": forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d"),
-                   "title": forms.TextInput(attrs={"placeholder": "Artikel hinzufügen …"})}
+                   "title": forms.TextInput(attrs={"placeholder": "Artikel hinzufügen …", "list": "shopping-suggestions"})}
 
 
 class PreparationForm(forms.Form):

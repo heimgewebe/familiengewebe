@@ -7,6 +7,7 @@ from django.views.decorators.http import require_http_methods
 from .calendar_devices import issue_device, revoke_device
 from .models import CalendarDevice, WidgetPrivateEvents
 from .services import membership
+from .views import NOTICES
 
 
 @login_required
@@ -29,7 +30,7 @@ def calendar_devices(request, household_id):
             is_assistant = personal_assistant or calendar_assistant or scope == CalendarDevice.Scope.ASSISTANT
             is_widget = scope in (CalendarDevice.Scope.WIDGET, CalendarDevice.Scope.PERSONAL_WIDGET)
             return render(request, "planner/device_issued.html", {
-                "household": member.household, "device_login": login, "device_password": secret,
+                "household": member.household, "section": "settings", "device_login": login, "device_password": secret,
                 "calendar_assistant": calendar_assistant, "full_assistant": full_assistant, "is_widget": is_widget, "is_assistant": is_assistant, "personal_assistant": personal_assistant, "personal_widget": scope == CalendarDevice.Scope.PERSONAL_WIDGET,
                 "dav_url": request.build_absolute_uri("/api/v1/calendar-assistant/" if calendar_assistant else "/api/v1/personal-assistant/" if personal_assistant else "/api/v1/assistant/" if is_assistant else "/api/v1/widget/snapshot/" if is_widget else "/dav/" + login + "/shared/"),
             })
@@ -53,15 +54,18 @@ def calendar_devices(request, household_id):
                         WidgetPrivateEvents.objects.get_or_create(device=device)
                     else:
                         WidgetPrivateEvents.objects.filter(device=device).delete()
-                return redirect("calendar_devices", household_id=household_id)
+                return redirect(request.path + "?notice=saved")
+            if request.POST.get("confirm") != "yes":
+                return HttpResponse("Bestätigung erforderlich", status=400)
             row = get_object_or_404(CalendarDevice, pk=device_id, member=member)
             try:
                 revoke_device(request.user, "device-" + row.pk.hex)
             except PermissionError:
                 raise Http404 from None
-            return redirect("calendar_devices", household_id=household_id)
+            return redirect(request.path + "?notice=revoked")
         return HttpResponse("Ungültige Aktion", status=400)
     return render(request, "planner/devices.html", {
-        "household": member.household,
+        "household": member.household, "section": "settings",
+        "notice": NOTICES.get(request.GET.get("notice")),
         "devices": CalendarDevice.objects.filter(member=member).select_related("private_events_grant").order_by("-created_at"),
     })

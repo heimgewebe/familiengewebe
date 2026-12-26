@@ -1,4 +1,5 @@
 """Fixed, non-personalized PWA assets and session-cache binding."""
+from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
 
@@ -22,8 +23,21 @@ def offline_binding(request):
                        algorithm="sha256").hexdigest()
 
 
+@lru_cache(maxsize=1)
+def asset_version():
+    """One version for all stylesheets and scripts of online pages.
+
+    The service worker serves only URLs without a query from its cache, so a
+    versioned page never mixes new HTML with the previous release's assets.
+    """
+    digest = sha256()
+    for path in sorted([*ASSETS.glob("*.css"), *ASSETS.glob("*.js")]):
+        digest.update(path.name.encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()[:16]
+
+
 def offline_context(request):
-    return {"offline_binding": offline_binding(request)}
+    return {"offline_binding": offline_binding(request), "asset_version": asset_version()}
 
 
 class PrivateLogoutView(LogoutView):

@@ -1,6 +1,7 @@
-{% extends "planner/base.html" %}{% block content %}
+{% extends "planner/base.html" %}{% block title %}Farben und Aufmerksamkeit · {% endblock %}{% block content %}
 <p><a class="quiet-link" href="{% url 'dashboard' household.id %}?section=settings">← Einstellungen</a></p>
 <h1>Farben und Aufmerksamkeit</h1>
+{% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
 {% if appearance_error %}<p class="notice" role="alert">{{ appearance_error }}</p>{% endif %}
 {% if entry %}
 <section class="panel settings-panel">
@@ -27,7 +28,7 @@
     <div class="color-choice"><input id="personal-color" name="color" maxlength="7" pattern="#[0-9a-fA-F]{6}" value="{{ member.display_color }}" placeholder="#RRGGBB" data-color-field></div>
     <div class="actions"><button type="submit">Speichern</button></div>
   </form>
-  <form method="post">{% csrf_token %}<input type="hidden" name="action" value="personal"><input type="hidden" name="color" value=""><button class="quiet">Keine persönliche Farbe</button></form>
+  <form class="actions" method="post">{% csrf_token %}<input type="hidden" name="action" value="personal"><input type="hidden" name="color" value=""><button class="quiet">Keine persönliche Farbe</button></form>
 </section>
 <section class="panel settings-panel">
   <h2>Meine Themenfarben</h2><p>Wiederverwendbare Farbauswahl. Bereits ausdrücklich eingefärbte Einträge behalten ihre Farbe, wenn eine Vorlage geändert wird.</p>

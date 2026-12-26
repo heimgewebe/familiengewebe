@@ -39,10 +39,10 @@ class DeviceViewTests(TestCase):
         row = CalendarDevice.objects.get()
         self.client.force_login(self.b)
         self.assertNotContains(self.client.get(self.path, secure=True), "Tablet")
-        self.assertEqual(self.client.post(self.path, {"action": "revoke", "device_id": row.pk},
+        self.assertEqual(self.client.post(self.path, {"action": "revoke", "device_id": row.pk, "confirm": "yes"},
                                           secure=True).status_code, 404)
         self.assertIsNotNone(authenticate_device(login, secret))
-        self.assertEqual(client.post(self.path, {"action": "revoke", "device_id": row.pk,
+        self.assertEqual(client.post(self.path, {"action": "revoke", "device_id": row.pk, "confirm": "yes",
                                                 "csrfmiddlewaretoken": csrf},
                                      secure=True, HTTP_REFERER="https://testserver" + self.path).status_code, 302)
         self.assertIsNone(authenticate_device(login, secret))

@@ -2,7 +2,7 @@
 from django.contrib.auth.decorators import login_required
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.http import Http404, HttpResponse
+from django.http import Http404
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from uuid import UUID
@@ -11,6 +11,8 @@ from django.views.decorators.http import require_http_methods
 from .appearance import normalize_color, validate_themes, MAX_WARNING_MINUTES
 from .models import Membership, Event, Task, ShoppingItem
 from .services import membership, update_event, update_item
+from .stale import stale_page
+from .views import NOTICES
 
 
 ENTRY_MODELS = {"event": Event, "task": Task, "shopping": ShoppingItem}
@@ -77,7 +79,7 @@ def appearance_settings(request, household_id):
                     else:
                         changed = update_item(row, ENTRY_MODELS[kind], entry.pk, revision, changes)
                     if not changed:
-                        return HttpResponse("Eintrag wurde geändert. Bitte neu laden.", status=409)
+                        return stale_page(request, member, request.get_full_path())
                     return redirect(detail)
                 elif entry is not None:
                     raise ValidationError("Ungültige Eintragsänderung.")
@@ -98,7 +100,7 @@ def appearance_settings(request, household_id):
                     row.save(update_fields=["theme_colors"])
                 else:
                     raise ValidationError("Ungültige Änderung.")
-            return redirect("appearance_settings", household_id=household_id)
+            return redirect(reverse("appearance_settings", args=[household_id]) + "?notice=saved")
         except Membership.DoesNotExist:
             raise Http404 from None
         except ValidationError as exc:
@@ -106,5 +108,6 @@ def appearance_settings(request, household_id):
             member.refresh_from_db()
     return render(request, "planner/appearance_settings.html",
                   {"household": member.household, "member": member, "section": "settings",
+                   "notice": NOTICES.get(request.GET.get("notice")),
                    "appearance_error": error, "theme_items": sorted(member.theme_colors.items()),
                    "entry": entry, "entry_kind": kind, "detail_url": detail}, status=400 if error else 200)

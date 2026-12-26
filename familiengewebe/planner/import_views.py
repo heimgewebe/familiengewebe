@@ -42,7 +42,7 @@ def bound_import_body(get_response):
 @require_http_methods(["GET", "POST"])
 def calendar_import(request, household_id):
     member = membership(request.user, household_id)
-    context = {"household": member.household}
+    context = {"household": member.household, "section": "settings"}
     if request.method == "GET":
         return render(request, "planner/import.html", context)
     action = request.POST.get("action")
