@@ -342,3 +342,44 @@ test('request redraw at the nearest important edge without postponing the regula
   assert.equal(+api.nextRefresh(api.project(snapshot([],[t]),now),+now),+now+30*60000);
   assert.equal(+api.nextRefresh(null,+now),+now+30*60000);
 });
+
+test('V11 scales the iPad calendar and lists to the known canvas, including landscape',()=>{
+  const sizes=[
+    [768,1024,604],[810,1080,639],[820,1180,685],[834,1194,685],
+    [1024,1366,765],[1192,1590,830]
+  ];
+  const d=api.project({...snapshot([],Array.from({length:6},(_,i)=>({title:'Aufgabe '+i})),
+    Array.from({length:3},(_,i)=>({title:'Artikel '+i}))),to_exclusive:'2026-04-29'},now);
+  for(const [width,height,expected] of sizes){
+    const base=api.widgetMetrics('extraLarge',{width,height});
+    assert.equal(base.width,expected);
+    assert.deepEqual(json(base),json(api.widgetMetrics('extraLarge',{width:height,height:width})));
+    const m=api.adaptiveMetrics(d,'extraLarge',{width,height});
+    assert.equal(m.height,base.height,'small, complete lists must not collapse the calendar');
+    const cells=api.planDays(d.days,m.width);
+    assert.equal(cells.reduce((sum,c)=>sum+c.width,0)+4*(cells.length-1),m.width);
+    const specs=api.listPlans(d,m.width,m.taskRows,m.listStyle);
+    assert.equal(specs.reduce((sum,s)=>sum+s.width,0)+8,m.width);
+    assert.ok(specs.every(s=>s.plan.shown===s.items.length));
+  }
+});
+
+test('V11 preserves bounded iPhone widgets and gives larger phones usable width',()=>{
+  for(const [width,height,small,medium,largeHeight] of [
+    [320,568,141,292,311],[375,812,155,329,345],
+    [390,844,158,338,354],[414,896,169,360,379],[430,932,170,364,382]
+  ]) {
+    const screen={width,height}, s=api.widgetMetrics('small',screen),
+      m=api.widgetMetrics('medium',screen), l=api.widgetMetrics('large',screen);
+    assert.equal(s.width,small-28); assert.equal(m.width,medium-28);
+    assert.equal(l.width,medium-28);
+    assert.ok(l.height+28*4+16<=largeHeight);
+    const d=api.project(snapshot([],Array.from({length:20},(_,i)=>({title:'Lange Aufgabe '+i})),
+      [{title:'Artikel'}]),now);
+    const chosen=api.adaptiveMetrics(d,'large',screen);
+    const spec=api.listPlans(d,chosen.width,chosen.taskRows,chosen.listStyle);
+    assert.ok(spec.every(x=>x.plan.rows.every(row=>row.used<=x.width)));
+  }
+  assert.equal(api.widgetMetrics('extraLarge',{width:999,height:1234}).width,600);
+  assert.match(source,/else await w\.presentLarge\(\)/);
+});

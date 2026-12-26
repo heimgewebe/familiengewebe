@@ -2,10 +2,10 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-green; icon-glyph: calendar-alt;
 // Familiengewebe: read-only presentation of the existing shared widget API.
-// Version 10: dark slate surfaces, mint highlights and colored entry chips.
+// Version 11: device-aware width and balanced sparse/dense layout.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 10;
+const VERSION = 11;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -229,16 +229,43 @@ function txt(parent, s, size, color, bold = false, lines = 1, opacity = 1) {
   t.leftAlignText();
   return t;
 }
-// Scriptable exposes widget family, not the measured layout rectangle.
-// Keep the conservative iPad size estimates; redistribute only their budget.
+// Scriptable exposes screen size and widget family, not the measured widget.
+// Apple HIG canvas dimensions (iPad) and widget dimensions (iPhone), in pt:
+// https://developer.apple.com/design/human-interface-guidelines/widgets
+// Preserve the real-device 820x1180 reference with 24 pt padding plus a
+// conservative rounding/layout allowance. Unknown screens keep V10 limits.
+const IPAD_CANVAS = {
+  '768x1024':[141,305.5,634.5], '744x1133':[141,305.5,634.5],
+  '810x1080':[146,320.5,669], '820x1180':[155,342,715.5],
+  '834x1112':[150,327.5,682], '834x1194':[155,342,715.5],
+  '954x1373':[162,350,726], '970x1389':[162,350,726],
+  '1024x1366':[170,378.5,795], '1192x1590':[188,412,860],
+};
+const IPHONE_CANVAS = {
+  '320x568':[141,292,311], '360x780':[155,329,345],
+  '375x667':[148,321,324], '375x812':[155,329,345],
+  '390x844':[158,338,354], '393x852':[158,338,354],
+  '414x736':[159,348,357], '414x896':[169,360,379],
+  '428x926':[170,364,382], '430x932':[170,364,382],
+};
+function screenKey(screen) {
+  return `${Math.round(Math.min(screen.width,screen.height))}x${Math.round(Math.max(screen.width,screen.height))}`;
+}
 function widgetMetrics(family, screen) {
-  const short = Math.min(screen.width, screen.height);
-  const long = Math.max(screen.width, screen.height);
-  const knownIPad = short === 820 && long === 1180;
-  if (family === 'extraLarge') return {width: knownIPad ? 685 : 600, height: 184, taskRows: 4, columns: 2};
-  if (family === 'large') return {width: knownIPad ? 314 : 270, height: 178, taskRows: 5, columns: 1};
-  if (family === 'medium') return {width: knownIPad ? 314 : 270, height: 70, taskRows: 2, columns: 1};
-  return {width: knownIPad ? 127 : 110, height: 105, taskRows: 0, columns: 1};
+  const key = screenKey(screen), ipad = IPAD_CANVAS[key], iphone = IPHONE_CANVAS[key];
+  const canvas = ipad || iphone;
+  if (family === 'extraLarge') return {
+    width: ipad ? Math.floor(ipad[2]-30) : 600,
+    height: ipad ? Math.floor(184+ipad[1]-342) : 184, taskRows:4, columns:2
+  };
+  if (family === 'large') return {
+    width: canvas ? Math.floor(canvas[1]-28) : 270,
+    height: canvas ? Math.floor(178+(ipad ? ipad[1] : iphone[2])-342) : 178, taskRows:5, columns:1
+  };
+  if (family === 'medium') return {
+    width: canvas ? Math.floor(canvas[1]-28) : 270, height:70, taskRows:2, columns:1
+  };
+  return {width:canvas ? Math.floor(canvas[0]-28) : 110, height:105, taskRows:0, columns:1};
 }
 const GAP = 4;
 function orderedEvents(d) {
@@ -471,6 +498,7 @@ function adaptiveMetrics(data, family, screen) {
   }
   if (!data.tasks.length && !data.shopping.length) return fallback;
   const minimum = counts(fallback);
+  const baselineComplete = plans(baseline).every(s => !s.truncated && s.plan.shown === s.items.length);
   // Keep the normal day header and two-line calendar chips on enlarged
   // layouts. At most one entry per day may trade unused height for the lists.
   const compactHeight = density === 0 ? 105 : density === 1 ? 150 : base.height;
@@ -481,7 +509,10 @@ function adaptiveMetrics(data, family, screen) {
     // extra header allowance. Never exceed V7's estimated combined budget.
     const rowHeight = Math.ceil(font * 1.5 + 10);
     for (const stacked of [false]) {
-      for (const height of [...new Set([base.height, compactHeight])]) {
+      for (const height of [...new Set([base.height, Math.min(base.height, compactHeight)])]) {
+        // If every list entry already fits, keep the day strip substantial.
+        // Do not collapse it simply to increase a font by one or two points.
+        if (baselineComplete && height < base.height) continue;
         const taskRows = Math.min(7, Math.floor((totalHeight - height - 8) / rowHeight));
         if (taskRows < 1) continue;
         const candidate = {...baseline, height, taskRows, listStyle:{font, stacked}};
@@ -578,8 +609,14 @@ async function main() {
     message = typeof e.message === 'string' && /^(Bitte die|Ungültig|Unbekannter|Kalender|Keine |Gerätezugang)/.test(e.message) ? e.message : 'Einrichtung oder Abruf fehlgeschlagen.';
     data = null;
   }
-  const w = makeWidget(c, data, message, config.widgetFamily || 'extraLarge');
-  if (config.runsInWidget) Script.setWidget(w); else if (config.runsInApp) await w.presentExtraLarge();
+  const screen = Device.screenSize();
+  const previewFamily = Math.min(screen.width,screen.height) >= 700 ? 'extraLarge' : 'large';
+  const w = makeWidget(c, data, message, config.widgetFamily || previewFamily);
+  if (config.runsInWidget) Script.setWidget(w);
+  else if (config.runsInApp) {
+    if (previewFamily === 'extraLarge') await w.presentExtraLarge();
+    else await w.presentLarge();
+  }
 }
 await main();
 Script.complete();
