@@ -49,6 +49,10 @@ class EntryForm(forms.ModelForm):
 
     def clean(self):
         data = super().clean()
+        if ("due" in data and data["due"] is None and self.instance.due is not None
+                and data.get("due_time") == self.instance.due_time):
+            # The time belongs to the date just removed. A changed time is a mistake.
+            data["due_time"] = None
         if "due_time" in self.fields and data.get("due_time") is not None:
             from .calendar_core import HOUSEHOLD_ZONE
             due = data.get("due", self.instance.due)

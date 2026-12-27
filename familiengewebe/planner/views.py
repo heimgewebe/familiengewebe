@@ -405,6 +405,9 @@ def item_detail(request, household_id, kind, item_id):
     nav = _navigation(start, mode, section, query)
     context = {"household": member.household, "member_id": member.pk, "item": row, "kind": kind,
                "nav_query": nav, "section": section,
+               # Finished repetitions are history and keep their date.
+               "can_clear_due": row.due is not None and not (
+                   kind == "task" and row.done and row.frequency != "none"),
                "back_url": _dashboard_url(household_id, start, mode, section, query)}
     if request.method == "GET":
         context["form"] = form_class(instance=row, appearance_member=member, edit_appearance=True)
@@ -428,7 +431,14 @@ def item_detail(request, household_id, kind, item_id):
         return redirect(context["back_url"])
     if action != "edit":
         return HttpResponse("Ungültige Aktion", status=400)
-    form = form_class(request.POST, instance=row, appearance_member=member,
+    data = request.POST
+    if data.get("clear_due") == "1":
+        # The button names both, see item_detail.html. Everything else is an ordinary edit.
+        data = data.copy()
+        data["due"] = data["due_time"] = ""
+        if kind == "task" and row.frequency != "none":
+            data["frequency"] = "none"
+    form = form_class(data, instance=row, appearance_member=member,
                       edit_appearance=request.POST.get("appearance_edit") == "1")
     if not form.is_valid():
         context["form"] = form
