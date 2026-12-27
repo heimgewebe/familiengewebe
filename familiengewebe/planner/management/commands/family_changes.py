@@ -9,10 +9,11 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Q
 from django.utils import timezone
 from ...models import ChangeNotice, Membership
+from ...changes import render_changes
 
 
 class Command(BaseCommand):
-    help = "Render a generic change notification or acknowledge exact accepted markers."
+    help = "Render private change details or acknowledge exact accepted markers."
 
     def add_arguments(self, parser):
         parser.add_argument("--member-id", required=True, type=int)
@@ -42,9 +43,9 @@ class Command(BaseCommand):
                 Q(push_checked_at__isnull=True) | Q(push_checked_at__lt=now - timedelta(hours=1))
             ).update(push_checked_at=now)
         categories = [key for key in ("events", "tasks", "shopping") if getattr(member, "notify_" + key)]
-        rows = ChangeNotice.objects.filter(member=member, category__in=categories,
-            queued_at__gte=timezone.now() - timedelta(hours=24)).order_by("category")
-        generations = [str(generation) for generation in rows.values_list("generation", flat=True)]
+        rows = list(ChangeNotice.objects.filter(member=member, category__in=categories,
+            queued_at__gte=timezone.now() - timedelta(hours=24)).order_by("category"))
+        generations = [str(row.generation) for row in rows]
         if not generations and not options["claim_reminders"]:
             self.stdout.write('{"generations":[]}')
             return
@@ -67,6 +68,6 @@ class Command(BaseCommand):
         # Stable across retries of the same snapshot; no membership or entry ID.
         sequence = "fg-" + hashlib.sha256(":".join(generations).encode()).hexdigest()[:32]
         result = {"generations": generations, "sequence_id": sequence,
-                  "title": "Familiengewebe", "body": "Es gibt neue Änderungen. Familiengewebe öffnen.",
+                  "title": "Familiengewebe", "body": render_changes(member, rows),
                   "click": f"https://{hosts[0]}/"}
         self.stdout.write(json.dumps(result, ensure_ascii=False))

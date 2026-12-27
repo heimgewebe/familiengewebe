@@ -156,3 +156,77 @@ class ListEditChangesTests(TestCase):
         self.assertTrue(self.a.notify_tasks)
         self.assertFalse(self.b.notify_tasks)
         self.assertFalse(ChangeNotice.objects.filter(member=self.b, category="tasks").exists())
+
+    def render_notice(self, member):
+        out = StringIO()
+        with self.settings(ALLOWED_HOSTS=["family.example.invalid"]):
+            call_command("family_changes", member_id=member.pk, stdout=out)
+        return json.loads(out.getvalue())
+
+    def test_change_details_are_personal_opt_in_and_currently_shared(self):
+        item = ShoppingItem.objects.create(owner=self.a, title="Milch")
+        self.assertTrue(completion(self.a, ShoppingItem, item.pk, 1, True))
+        generic = self.render_notice(self.b)
+        self.assertIn("Einkaufsartikel erledigt", generic["body"])
+        self.assertNotIn("Milch", generic["body"])
+
+        self.client.force_login(self.b.user)
+        self.assertEqual(self.client.post(reverse("notification_preferences", args=[self.home]),
+            {"notify_events":"yes", "notify_tasks":"yes", "notify_shopping":"yes",
+             "notify_entry_titles":"yes", "member":self.a.pk}).status_code, 302)
+        self.a.refresh_from_db()
+        self.b.refresh_from_db()
+        self.assertFalse(self.a.notify_entry_titles)
+        self.assertTrue(self.b.notify_entry_titles)
+        detailed = self.render_notice(self.b)
+        self.assertIn("Einkaufsartikel erledigt: Milch", detailed["body"])
+        self.assertNotIn(str(item.pk), detailed["body"])
+        self.assertNotIn("Milch", json.dumps(ChangeNotice.objects.get(member=self.b).details))
+
+        # A previously shared item can change its title while becoming private.
+        self.assertTrue(update_item(self.a, ShoppingItem, item.pk, 2,
+            dict(title="Nur privat", visibility="private", quantity="")))
+        after = self.render_notice(self.b)
+        self.assertIn("Einkaufsartikel nicht mehr geteilt", after["body"])
+        self.assertNotIn("Milch", after["body"])
+        self.assertNotIn("Nur privat", after["body"])
+
+        self.assertEqual(self.client.post(reverse("notification_preferences", args=[self.home]),
+            {"notify_events":"yes", "notify_tasks":"yes", "notify_shopping":"yes"}).status_code, 302)
+        self.b.refresh_from_db()
+        self.assertFalse(self.b.notify_entry_titles)
+
+    def test_change_details_bound_multiple_changes_and_withdrawals(self):
+        self.b.notify_entry_titles = True
+        self.b.save(update_fields=["notify_entry_titles"])
+        for i in range(7):
+            form = ShoppingForm(dict(title=f"Artikel {i}", visibility="shared", operation_id=uuid4()))
+            self.assertTrue(form.is_valid(), form.errors)
+            create_entry(self.a, form)
+        marker = ChangeNotice.objects.get(member=self.b, category="shopping")
+        self.assertEqual(len(marker.details), 5)
+        self.assertEqual(marker.overflow, 2)
+        message = self.render_notice(self.b)
+        self.assertIn("Einkaufsartikel hinzugefügt: Artikel 0", message["body"])
+        self.assertIn("+ 2 weitere Änderungen (Einkaufsartikel)", message["body"])
+        self.assertNotIn("Artikel 6", message["body"])
+        self.assertLessEqual(len(message["body"].encode("utf-8")), 2048)
+
+    def test_no_title_for_deleted_or_foreign_reference_and_no_control_characters(self):
+        from .changes import enqueue_change
+        self.b.notify_entry_titles = True
+        self.b.save(update_fields=["notify_entry_titles"])
+        foreign = ShoppingItem.objects.create(owner=self.outside, title="Foreign secret")
+        shared = ShoppingItem.objects.create(owner=self.a, title="Private after delete")
+        self.assertTrue(completion(self.a, ShoppingItem, shared.pk, 1, True))
+        self.assertTrue(remove_item(self.a, ShoppingItem, shared.pk, 2))
+        enqueue_change(self.a, ShoppingItem, action="updated", entry_id=foreign.pk, is_shared=True)
+        other = ShoppingItem.objects.create(owner=self.a, title="Mehr\nZeilen\x1b " + "🍎" * 100)
+        self.assertTrue(completion(self.a, ShoppingItem, other.pk, 1, True))
+        message = self.render_notice(self.b)
+        self.assertIn("Einkaufsartikel gelöscht", message["body"])
+        self.assertNotIn("Private after delete", message["body"])
+        self.assertNotIn("Foreign secret", message["body"])
+        self.assertIn("Mehr Zeilen", message["body"])
+        self.assertNotIn("\x1b", message["body"])
+        self.assertLessEqual(len(message["body"].encode("utf-8")), 2048)

@@ -354,12 +354,13 @@ def notification_preferences(request, household_id):
     member = membership(request.user, household_id)
     row = get_object_or_404(Membership.objects.select_for_update(no_key=True),
                            pk=member.pk, active=True, user=request.user)
-    fields = ("notify_events", "notify_tasks", "notify_shopping")
+    categories = ("notify_events", "notify_tasks", "notify_shopping")
+    fields = (*categories, "notify_entry_titles")
     for field in fields:
         setattr(row, field, request.POST.get(field) == "yes")
     row.save(update_fields=fields)
     ChangeNotice.objects.filter(member=row, category__in=[
-        field.removeprefix("notify_") for field in fields if not getattr(row, field)]).delete()
+        field.removeprefix("notify_") for field in categories if not getattr(row, field)]).delete()
     return redirect(reverse("dashboard", args=[household_id]) + "?section=settings&notice=saved")
 
 

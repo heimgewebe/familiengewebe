@@ -74,6 +74,27 @@ class BriefingDeliveryTests(unittest.TestCase):
         self.assertEqual(request.get_header("X-sequence-id"), message["sequence_id"])
 
     @patch.object(delivery, "require_sender_account", new=lambda *_: None)
+    def test_detailed_changes_are_only_delivered_to_private_broker(self):
+        from uuid import uuid4
+        gen = str(uuid4())
+        message = {"title": "Familiengewebe", "sequence_id": "fg-" + "a" * 32,
+                   "generations": [gen], "click": "https://family.example.invalid/",
+                   "body": "Änderungen:\nEinkaufsartikel hinzugefügt: Milch\nFamiliengewebe öffnen."}
+        with patch.object(delivery, "change_command", side_effect=[message, {"acknowledged": True}]) as command, \
+                patch.object(delivery, "build_opener", return_value=self.opener):
+            self.assertEqual(delivery.deliver_changes({"1": self.destination}), (1, 0))
+            self.assertEqual(command.call_args.args, ("1", "--ack", gen))
+        request = self.opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, "http://127.0.0.1:18084/" + self.destination["topic"])
+        self.assertIn("Milch", request.data.decode())
+        for invalid in ("Private", "Änderungen:\n" + "x" * 2048 + "\nFamiliengewebe öffnen.",
+                        "Änderungen:\nZ\x00\nFamiliengewebe öffnen."):
+            with patch.object(delivery, "change_command", return_value=message | {"body": invalid}), \
+                    patch.object(delivery, "publish") as publish:
+                self.assertEqual(delivery.deliver_changes({"1": self.destination}), (0, 1))
+                publish.assert_not_called()
+
+    @patch.object(delivery, "require_sender_account", new=lambda *_: None)
     def test_claimed_reminder_without_change_ack(self):
         message = {"title": "Familiengewebe", "body": "Erinnerung. Familiengewebe öffnen.",
                    "sequence_id": "fg-" + "a" * 32, "generations": [],
