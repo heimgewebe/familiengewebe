@@ -279,3 +279,16 @@ input[type=hidden] {display:none}
 .housing-source {margin-top:auto;align-self:start;padding:.55rem 0}
 .housing-card.housing-done {border-color:var(--line);background:var(--paper)}
 .housing nav {display:flex;justify-content:center;gap:1rem;margin:1.2rem 0}
+/* Strategy colors supplement plain language; all chips remain readable without color. */
+.housing .housing-strategies {justify-content:flex-start;flex-wrap:wrap;gap:.45rem;margin:.75rem 0}
+.housing-profile.panel {margin:.75rem 0;padding:.85rem 1rem}
+.housing-profile h2,.housing-profile p {margin:.15rem 0}
+.housing-profile a {color:var(--ink);text-decoration:underline;text-underline-offset:.18em}
+.housing-chip {--chip-color:var(--line);display:inline-flex;align-self:start;align-items:center;max-width:100%;padding:.28rem .66rem;border:1px solid var(--chip-color);border-radius:999px;background:var(--paper);color:var(--ink);font-size:.84rem;line-height:1.35;overflow-wrap:anywhere;text-decoration:none}
+.housing-chip[aria-current="true"] {border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent);font-weight:700}
+.housing-chip-short {--chip-color:#4285bd}
+.housing-chip-long {--chip-color:#519079}
+.housing-chip-participate {--chip-color:#288a97}
+.housing-chip-initiative {--chip-color:#a177c8}
+.housing-chip-unknown {--chip-color:var(--muted)}
+.housing-chip[class*="housing-chip-"] {background:color-mix(in srgb,var(--chip-color) 20%,var(--paper))}
