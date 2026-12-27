@@ -155,6 +155,21 @@ def change_command(member_id, *args):
     return json.loads(result.stdout)
 
 
+def valid_change_body(body):
+    # Old app images can still supply the generic form during an update or
+    # rollback. Details are accepted only in the authenticated private path.
+    if not isinstance(body, str) or not 1 <= len(body.encode("utf-8")) <= 2048:
+        return False
+    if body == "Es gibt neue Änderungen. Familiengewebe öffnen.":
+        return True
+    if not body.startswith("Änderungen:\n") or not body.endswith("\nFamiliengewebe öffnen."):
+        return False
+    lines = body.split("\n")
+    return (3 <= len(lines) <= 23
+            and all(line and not any(ord(ch) < 32 or ord(ch) == 127 for ch in line)
+                    for line in lines))
+
+
 def deliver_changes(config, *, dry_run=False):
     # The legacy topic-only map is intentionally rejected.
     validate_destinations(config)
@@ -178,7 +193,7 @@ def deliver_changes(config, *, dry_run=False):
                     or any(str(UUID(g)) != g for g in message["generations"])
                     or len(set(message["generations"])) != len(message["generations"])
                     or message["title"] != "Familiengewebe"
-                    or (not reminder and message["body"] != "Es gibt neue Änderungen. Familiengewebe öffnen.")
+                    or (not reminder and not valid_change_body(message["body"]))
                     or not re.fullmatch(r"https://[A-Za-z0-9][A-Za-z0-9.-]*/", message["click"])
                     or not re.fullmatch(r"fg-[a-f0-9]{32}", message["sequence_id"])):
                 raise ValueError("Invalid change payload.")

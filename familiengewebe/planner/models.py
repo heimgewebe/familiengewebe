@@ -28,6 +28,7 @@ class Membership(models.Model):
     notify_events = models.BooleanField(default=True, db_default=True)
     notify_tasks = models.BooleanField(default=True, db_default=True)
     notify_shopping = models.BooleanField(default=True, db_default=True)
+    notify_entry_titles = models.BooleanField(default=False, db_default=False)
 
     class Meta:
         constraints = [models.UniqueConstraint(fields=["household", "user"], name="one_membership")]
@@ -244,12 +245,15 @@ class ShoppingItem(Owned):
 
 
 class ChangeNotice(models.Model):
-    """Bounded coalesced delivery marker; never stores entry data or device secrets."""
+    """Bounded coalesced marker; references and actions only, never titles or secrets."""
     member = models.ForeignKey(Membership, on_delete=models.CASCADE)
     category = models.CharField(max_length=8, choices=[
         ("events", "Termine"), ("tasks", "Aufgaben"), ("shopping", "Einkauf")])
     generation = models.UUIDField(default=uuid.uuid4, editable=False)
     queued_at = models.DateTimeField(auto_now=True)
+    details = models.JSONField(default=list, blank=True,
+                               db_default=models.Value([], output_field=models.JSONField()))
+    overflow = models.PositiveIntegerField(default=0, db_default=0)
 
     class Meta:
         constraints = [

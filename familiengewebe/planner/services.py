@@ -193,7 +193,8 @@ def create_entry(member, form, *, preparation=None):
     # A failed insert rolls back the receipt too. A concurrent duplicate waits
     # on the unique key and observes the committed result, never a partial one.
     row.save(force_insert=True)
-    enqueue_change(member, type(row), is_shared=row.visibility == "shared")
+    enqueue_change(member, type(row), action="added", entry_id=row.pk,
+                   is_shared=row.visibility == "shared")
     return row.pk
 
 
@@ -249,7 +250,8 @@ def completion(member, model, item_id, revision, done, *, shared_only=False):
         if undo is not None:
             undo.delete()
         if row.done != done:
-            enqueue_change(member, model, is_shared=row.visibility == "shared")
+            enqueue_change(member, model, action="done" if done else "reopened",
+                           entry_id=row.pk, is_shared=row.visibility == "shared")
         return True
     row = rows.select_for_update(of=("self",)).first()
     if row is None:
@@ -257,7 +259,8 @@ def completion(member, model, item_id, revision, done, *, shared_only=False):
     if row.revision != revision or not target.update(done=done, reminder_since=timezone.now(), revision=F("revision") + 1):
         return False
     if row.done != done:
-        enqueue_change(member, model, is_shared=row.visibility == "shared")
+        enqueue_change(member, model, action="done" if done else "reopened",
+                           entry_id=row.pk, is_shared=row.visibility == "shared")
     return True
 
 
@@ -388,7 +391,8 @@ def set_responsibility(member, item_id, revision, take, *, model=Task):
         row = row.exclude(assignee=None).filter(Q(assignee=member) | Q(owner=member))
     if not row.update(assignee=member if take else None, revision=F("revision") + 1):
         return False
-    enqueue_change(member, model, is_shared=True)
+    enqueue_change(member, model, action="claimed" if take else "released",
+                   entry_id=item_id, is_shared=True)
     return True
 
 
@@ -456,10 +460,12 @@ def update_event(member, item_id, revision, changes, *, shared_only=False):
                         delta["due"] = due
                 if delta:
                     Task.objects.filter(pk=task.pk).update(**delta, reminder_since=timezone.now(), revision=F("revision") + 1)
-                    enqueue_change(member, Task, was_shared=task.visibility == "shared",
+                    enqueue_change(member, Task, entry_id=task.pk, was_shared=task.visibility == "shared",
                                    is_shared=delta.get("visibility", task.visibility) == "shared")
         if meaningful:
-            enqueue_change(member, Event, was_shared=previous.visibility == "shared",
+            enqueue_change(member, Event, entry_id=previous.pk,
+                           action="removed" if changes.get("removed") else "updated",
+                           was_shared=previous.visibility == "shared",
                            is_shared=changes.get("visibility", previous.visibility) == "shared")
         return True
     if not rows.exists():
@@ -498,7 +504,8 @@ def update_item(member, model, item_id, revision, changes):
     _mark_rescheduled(previous, changes)
     if rows.filter(revision=revision).update(**changes, revision=F("revision") + 1):
         if meaningful:
-            enqueue_change(member, model, was_shared=previous.visibility == "shared",
+            enqueue_change(member, model, entry_id=previous.pk,
+                           was_shared=previous.visibility == "shared",
                            is_shared=changes.get("visibility", previous.visibility) == "shared")
         return True
     if not rows.exists():
@@ -518,5 +525,5 @@ def remove_item(member, model, item_id, revision):
             return False
         shared = row.visibility == "shared"
         row.delete()
-        enqueue_change(member, model, was_shared=shared)
+        enqueue_change(member, model, action="removed", was_shared=shared)
         return True
