@@ -72,6 +72,14 @@ await ev("document.dispatchEvent(new Event('visibilitychange'))");
 await wait("document.querySelector('.entry-list').innerText.includes('Browser other device')");
 assert(await ev("window.sameDocument===true"));
 console.log("PASS returning to an open list shows changes from another device");
+// The combined view has no refresh link. Several actions in a row must still work there.
+await nav(home);
+await wait("!!document.querySelector('[aria-label=\"Erledigen: Browser other device\"]') && !document.querySelector('[data-refresh]')");
+await ev("document.querySelector('[aria-label=\"Erledigen: Browser other device\"]').click()");
+await wait("!!document.querySelector('.item-done [aria-label=\"Wieder öffnen: Browser other device\"]')");
+await ev("document.querySelector('[aria-label=\"Wieder öffnen: Browser other device\"]').click()");
+await wait("!!document.querySelector('[aria-label=\"Erledigen: Browser other device\"]')");
+console.log("PASS consecutive list actions in the combined view");
 await cdp("Page.navigate",{url:base+"/?section=shopping"});
 await wait("location.pathname==="+JSON.stringify(home)+" && document.querySelector('h1')?.innerText==='Einkauf' && !!document.querySelector('.list-search')");
 for (const [width,height,mobile] of [[320,740,true],[390,844,true],[820,1180,true]]) {

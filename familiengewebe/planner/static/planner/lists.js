@@ -14,6 +14,7 @@
   let waiting = 0;
   let failed = false;
   let background; // the running refresh, dropped as soon as someone taps
+  let current = () => {}; // set below on pages that show how old they are
 
   const markup = element => element.outerHTML.replace(/(name="csrfmiddlewaretoken" value=")[^"]*/g, "$1");
   const shown = new Map([...document.querySelectorAll("[data-live]")].map(el => [el.dataset.live, markup(el)]));
@@ -104,13 +105,13 @@
     clearTimeout(timer);
     if (!document.hidden && !failed) timer = setTimeout(refresh, misses ? Math.min(EVERY, RETRY * 2 ** (misses - 1)) : EVERY);
   }
-  function current() {
+  current = () => {
     stand = Date.now();
     misses = 0;
     stale.hidden = true;
     if (label) label.textContent = "Stand " + clock() + " Uhr";
     schedule();
-  }
+  };
   async function load(manual) {
     if (failed || waiting) return;
     let response, page;
