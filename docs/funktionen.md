@@ -50,6 +50,14 @@ wieder geöffnet werden. Für gemeinsame Sprachgeräte ist am Widget-Endpunkt
 Abhaken, Übernehmen und Freigeben aktualisieren die Liste ohne Sprung an den
 Seitenanfang. Ohne JavaScript laden dieselben Formulare die Seite neu. Ist ein
 Eintrag inzwischen geändert, zeigt die Liste den aktuellen Stand mit Hinweis.
+
+Heute, Kalender, Aufgaben, Einkauf und Wohnungssuche holen den aktuellen Stand,
+sobald die Seite wieder sichtbar wird oder die Verbindung zurückkehrt, und danach einmal
+pro Minute, solange sie sichtbar ist. Im Hintergrund fragt die Seite nichts ab.
+Angefangene Eingaben, aufgeklappte Bereiche und die Scrollposition bleiben.
+Unten stehen Uhrzeit des Standes und „Aktualisieren“. Ohne Verbindung bleibt
+die Ansicht stehen und nennt ihren Stand; nach einer Abmeldung lädt sie neu.
+
 Artikel übernimmt man über das Personen- oder Stift-Symbol. Beim Anlegen
 schlägt der Einkauf Namen früherer sichtbarer Artikel vor und weist auf
 doppelte offene Artikel hin, ohne sie zu sperren oder zusammenzulegen.

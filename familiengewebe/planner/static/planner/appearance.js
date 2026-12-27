@@ -120,9 +120,8 @@
     updateColors();
     updateAttention();
   });
-  if (entries.length || calendar.length) {
-    // Update only the visible page; no extra worker or notification timer.
-    setInterval(() => { if (!document.hidden) updateAttention(); }, 60000);
-    document.addEventListener("visibilitychange", () => { if (!document.hidden) updateAttention(); });
-  }
+  // Update only the visible page; no extra worker or notification timer. Always
+  // running, because a refresh can bring the first entry that depends on time.
+  setInterval(() => { if (!document.hidden) updateAttention(); }, 60000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) updateAttention(); });
 })();

@@ -153,7 +153,8 @@ Kalender und einen Einkaufstitel, extragroße Widgets beide Listen.
 4. Zum bestehenden Startbildschirm-Widget zurückkehren: Einkaufstitel,
    Kalender, Fälligkeiten und Aufgaben prüfen; Antippen muss die normale
    Familiengewebe-Web-App öffnen. Scriptable fordert Aktualisierung nach
-   30 Minuten an, iPadOS entscheidet über den tatsächlichen Zeitpunkt.
+   15 Minuten an, nach einem fehlgeschlagenen Abruf nach 5 Minuten. iPadOS
+   entscheidet über den tatsächlichen Zeitpunkt.
 
 Falls der Scriptable-Ordner nicht regulär von iPadOS freigegeben ist, bleibt
 Schritt 2 manuell. Keine App-Sandbox umgehen, keine Zugangsdaten exportieren.
@@ -245,3 +246,11 @@ V12.4 nutzt bei Tageszellen unter 110 Punkten durchgehend den kompakten
 Datumsheader. Bei mehreren Einträgen bekommt der 70-Punkte-Streifen 74
 Punkte (vier Punkte aus dem Abstand zur Liste), damit ein Titel samt
 Restanzahl erhalten bleibt.
+
+V12.5 bittet nach 15 statt 30 Minuten um eine Aktualisierung und nach einem
+fehlgeschlagenen Abruf nach 5 Minuten. Das ist ein frühester Zeitpunkt, keine
+Zusage: Apple nennt für häufig angesehene Widgets [meist 40 bis 70
+Aktualisierungen am Tag](https://developer.apple.com/documentation/widgetkit/keeping-a-widget-up-to-date),
+etwa alle 15 bis 60 Minuten. Noch kürzere Abstände würden dieses Kontingent nur
+früher verbrauchen. Die Abrufzeit steht jetzt auch dann im Widget, wenn weitere
+Termine nicht hineinpassen.

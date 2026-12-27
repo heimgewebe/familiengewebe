@@ -64,6 +64,54 @@ await wait("document.querySelector('h1').innerText==='Einkauf'");
 await ev("(()=>{const f=document.querySelector('form[action*=\"/add/shopping/\"]');f.querySelector('[name=title]').value='Browser quick shopping';f.elements.due.value='2031-02-13';f.elements.due_time.value='15:45';f.elements.reminder.value='off';f.requestSubmit()})()");
 await wait("!!document.querySelector('[aria-label=\"Erledigen: Browser quick shopping\"]')");
 assert(await ev("document.querySelector('.entry-list').innerText.includes('15:45 Uhr')"));
+// Another device adds an article while this page stays open. Returning shows it without a reload.
+await ev("(async()=>{window.sameDocument=true;const f=document.querySelector('form[action*=\"/add/shopping/\"]');const body=new URLSearchParams(new FormData(f));body.set('title','Browser other device');await fetch(f.getAttribute('action'),{method:'POST',body})})()");
+await wait("!!document.querySelector('.offline-footer [data-refresh]')");
+assert(!(await ev("document.querySelector('.entry-list').innerText.includes('Browser other device')")));
+await ev("document.dispatchEvent(new Event('visibilitychange'))");
+await wait("document.querySelector('.entry-list').innerText.includes('Browser other device')");
+assert(await ev("window.sameDocument===true"));
+console.log("PASS returning to an open list shows changes from another device");
+// The combined view has no refresh link. Several actions in a row must still work there.
+await nav(home);
+await wait("!!document.querySelector('[aria-label=\"Erledigen: Browser other device\"]') && !document.querySelector('[data-refresh]')");
+await ev("document.querySelector('[aria-label=\"Erledigen: Browser other device\"]').click()");
+await wait("!!document.querySelector('.item-done [aria-label=\"Wieder öffnen: Browser other device\"]')");
+await ev("document.querySelector('[aria-label=\"Wieder öffnen: Browser other device\"]').click()");
+await wait("!!document.querySelector('[aria-label=\"Erledigen: Browser other device\"]')");
+console.log("PASS consecutive list actions in the combined view");
+// "Heute" opens without timed entries, then another device adds one. The clock must reach it.
+const clock=await cdp("Page.addScriptToEvaluateOnNewDocument",{source:`
+  window.shift=0; window.ticks=[];
+  const now=Date.now.bind(Date), every=window.setInterval.bind(window);
+  Date.now=()=>now()+window.shift*60000;
+  window.setInterval=(run,wait)=>wait===60000 ? window.ticks.push(run) : every(run,wait);
+  window.later=minutes=>{window.shift=minutes;window.ticks.forEach(run=>run())};`});
+await nav(home+"?section=today");
+await wait("!!document.querySelector('[data-refresh]') && !!document.querySelector('details.past')");
+assert(await ev("!document.querySelector('[data-begins]') && !document.querySelector('[data-important=true]')"));
+await ev(`(()=>{
+  const at=minutes=>new Date(Date.now()+minutes*60000).toISOString();
+  const row='<div class="event" id="synthetic-row" data-begins="'+at(30)+'" data-ends="'+at(90)+'">Synthetisch</div>';
+  const real=window.fetch; window.answers=0;
+  window.fetch=async(...args)=>{
+    const page=(await (await real(...args)).text()).replace('<details class="past"',row+'<details class="past"');
+    window.answers+=1; return new Response(page,{status:200});
+  };
+  document.dispatchEvent(new Event('visibilitychange'));
+})()`);
+await wait("document.querySelector('#synthetic-row .live-time')?.innerText.includes('in 30 Min.')");
+await ev("document.querySelector('#synthetic-row').same=true;document.querySelector('[data-refresh]').click()");
+await wait("window.answers===2 && [...document.querySelectorAll('[role=status]')].some(el=>el.textContent==='Ansicht aktualisiert.')");
+assert(await ev("document.querySelector('#synthetic-row').same===true"));
+await ev("window.later(20)");
+assert(await ev("document.querySelector('#synthetic-row .live-time').innerText.includes('in 10 Min.')"));
+await ev("window.later(40)");
+assert(await ev("document.querySelector('#synthetic-row .live-time').innerText==='Jetzt'"));
+await ev("window.later(100)");
+assert(await ev("!!document.querySelector('details.past:not([hidden]) #synthetic-row') && !document.querySelector('.live-time')"));
+await cdp("Page.removeScriptToEvaluateOnNewDocument",{identifier:clock.identifier});
+console.log("PASS entries added by a refresh follow the clock");
 await cdp("Page.navigate",{url:base+"/?section=shopping"});
 await wait("location.pathname==="+JSON.stringify(home)+" && document.querySelector('h1')?.innerText==='Einkauf' && !!document.querySelector('.list-search')");
 for (const [width,height,mobile] of [[320,740,true],[390,844,true],[820,1180,true]]) {

@@ -5,7 +5,7 @@
 // Version 12: content-driven layout and explicit overflow.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 12.4;
+const VERSION = 12.5;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -580,11 +580,14 @@ function addLists(parent, data, p, metrics, family, home, compactCalendarOverflo
   if (metrics.listStyle?.layout === 'vertical') { box.layoutVertically(); box.spacing=6; }
   else { box.layoutHorizontally(); box.topAlignContent(); box.spacing=LIST_GAP; }
   for (const spec of specs) addList(box, spec, p, compact, both || onlyShopping || compactCalendarOverflow ? '' : stamp, home, metrics.listStyle);
-  if (compactCalendarOverflow) txt(parent, `+${compactCalendarOverflow} weitere Kalendereinträge${data.incomplete ? ' · unvollständig' : ''}`,10,p.muted);
+  if (compactCalendarOverflow) txt(parent, `+${compactCalendarOverflow} weitere Termine · ${stamp}`,10,p.muted);
   else if (both || onlyShopping) txt(parent, `${onlyShopping ? 'Keine offenen Aufgaben · ' : ''}${stamp}`, metrics.listStyle ? 11 : 10, p.muted);
 }
-function nextRefresh(data, now = Date.now()) {
-  let next = now + 30 * 60000;
+// iOS never refreshes before this time and may take longer. It grants roughly
+// 40 to 70 refreshes a day, so asking more often than every 15 minutes only
+// uses them up early. After a failed request the widget is empty: ask sooner.
+function nextRefresh(data, now = Date.now(), failed = false) {
+  let next = now + (failed ? 5 : 15) * 60000;
   function consider(item) {
     const change = item.appearance && item.appearance.nextChange;
     if (Number.isFinite(change) && change > now) next = Math.min(next, change);
@@ -601,7 +604,7 @@ function makeWidget(c, data, message, family) {
   w.backgroundColor = p.bg;
   w.setPadding(8, 12, 8, 12);
   w.spacing = 4;
-  w.refreshAfterDate = nextRefresh(data);
+  w.refreshAfterDate = nextRefresh(data, Date.now(), Boolean(c) && !data);
   if (c) w.url = c.home;
   if (!data) {
     w.addSpacer(); txt(w, message || 'Bitte in Scriptable verbinden.', 13, p.muted, false, 4); w.addSpacer();
@@ -635,7 +638,7 @@ function makeWidget(c, data, message, family) {
       txt(w, `Einkäufe${more ? ' · ' + more : ''}`, 10, p.accent, true);
       if (data.shopping.length) txt(w, data.shopping[0].title, 11, p.fg, false, 1);
     }
-    txt(w, `${compactOverflow ? '+'+compactOverflow+' weitere Termine' : STAMP.format(new Date(data.fetchedAt))}${data.incomplete ? ' · unvollständig' : ''}`, 9, p.muted);
+    txt(w, `${compactOverflow ? '+'+compactOverflow+' weitere · ' : ''}${STAMP.format(new Date(data.fetchedAt))}${data.incomplete ? ' · unvollständig' : ''}`, 9, p.muted);
   }
   return w;
 }

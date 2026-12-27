@@ -80,7 +80,7 @@ test('empty shopping consumes no column; keep existing tasks and widget identity
   assert.ok(labels(w).includes('Testaufgabe'));
   assert.ok(!labels(w).includes('Einkäufe'));
   assert.equal(w.url,'https://example.invalid/');
-  assert.ok(+w.refreshAfterDate-Date.now()>29*60000);
+  assert.ok(+w.refreshAfterDate-Date.now()>14*60000);
 });
 test('large, medium, small and extraLarge retain visible labels, bounded row units and widths', () => {
   const tasks=Array.from({length:50},(_,i)=>({title:'Aufgabe '+i+' '+ 'W'.repeat(i%3===0?145:5),due:null}));
@@ -339,13 +339,14 @@ test('request redraw at the nearest important edge without postponing the regula
   const make = ms => api.project(snapshot([event]),new Date(ms));
   assert.equal(+api.nextRefresh(make(+now),+now),at-5*60000);
   assert.equal(+api.nextRefresh(make(at-5*60000),at-5*60000),at);
-  assert.equal(+api.nextRefresh(make(at+1),at+1),at+1+30*60000);
+  assert.equal(+api.nextRefresh(make(at+1),at+1),at+1+15*60000);
   const t = {title:'Task',appearance:{...appearance,expires:false,warning_minutes:10}};
   const tasks = api.project(snapshot([event],[t]),now);
   assert.equal(+api.nextRefresh(tasks,+now),+now+60000);
   t.done = true;
-  assert.equal(+api.nextRefresh(api.project(snapshot([],[t]),now),+now),+now+30*60000);
-  assert.equal(+api.nextRefresh(null,+now),+now+30*60000);
+  assert.equal(+api.nextRefresh(api.project(snapshot([],[t]),now),+now),+now+15*60000);
+  assert.equal(+api.nextRefresh(null,+now),+now+15*60000);
+  assert.equal(+api.nextRefresh(null,+now,true),+now+5*60000);
 });
 
 test('V12 scales the iPad calendar and lists to the known canvas, including landscape',()=>{
@@ -436,7 +437,7 @@ test('calendar entries outside visible iPhone days have an explicit overflow lab
     assert.equal(cells.length,4);
     assert.equal(api.hiddenCalendarEntries(d,cells),1);
     const labelsShown=labels(widget(d,'large'));
-    assert.ok(labelsShown.includes('+1 weitere Kalendereinträge'));
+    assert.ok(labelsShown.some(t=>t.startsWith('+1 weitere Kalendereinträge')));
     assert.ok(!labelsShown.includes('Langer Kalendereintrag Nummer sieben'));
     const base=api.widgetMetrics('large',screen);
     const extra=m.listStyle.layout==='vertical'?24:16;
@@ -478,7 +479,7 @@ test('compact calendar overflow reuses metadata space without erasing today',()=
       assert.ok(base.includes('Termin heute'));
       assert.ok(result.includes('Termin heute'),family+' retains today');
       assert.ok(result.some(t=>t.includes('14:30')));
-      assert.ok(result.includes(family==='medium'?'+1 weitere Kalendereinträge':'+1 weitere Termine'));
+      assert.ok(result.some(t=>/^\+1 weitere (Termine )?· .*\d{2}:\d{2}/.test(t)),family+' shows overflow and fetch time');
       assert.ok(!result.includes('Späterer Termin'));
     }
   } finally {ctx.Device.screenSize=old;}
