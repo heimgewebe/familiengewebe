@@ -23,6 +23,7 @@ from .pwa_views import offline_binding
 from .appearance import appearance_requested, attach_plan_list_appearance
 from .document_views import event_context
 from .stale import stale_page
+from .housing import leads, search_context
 from .documents import can_view_event
 
 
@@ -78,13 +79,13 @@ def _window(request, *, snapshot=False):
 
 def _section(request):
     section = request.GET.get("section", "")
-    if section not in ("", "today", "calendar", "tasks", "shopping", "settings"):
+    if section not in ("", "today", "calendar", "tasks", "shopping", "settings", "wohnungssuche"):
         raise ValueError("Invalid section")
     return section
 
 
 def _list_query(request, section):
-    if section not in ("tasks", "shopping"):
+    if section not in ("tasks", "shopping", "wohnungssuche"):
         return {}
     query = request.GET.get("q", "").strip()
     if len(query) > 200 or any(ord(char) < 32 for char in query):
@@ -102,7 +103,7 @@ def _navigation(start, mode, section="", query=None):
     params = {"view": mode, "from": start.isoformat()}
     if section:
         params["section"] = section
-    if query and section in ("tasks", "shopping"):
+    if query and section in ("tasks", "shopping", "wohnungssuche"):
         params.update(query)
     return urlencode(params)
 
@@ -235,6 +236,10 @@ def dashboard(request, household_id):
                            create=request.GET.get("create", ""), query=_list_query(request, section))
     except (ValueError, OverflowError):
         return HttpResponse("Ungültiger Zeitraum", status=400)
+    if section == "wohnungssuche":
+        context.update(search_context(member, context["list_query"], request.GET.get("page")))
+    elif section in ("today", "tasks"):
+        context["has_housing"] = leads(member).exists()
     context["notice"] = NOTICES.get(request.GET.get("notice"))
     if section == "today" and start == timezone.localdate():
         from .reminders import recent

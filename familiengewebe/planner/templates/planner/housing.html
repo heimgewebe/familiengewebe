@@ -1,0 +1,32 @@
+<section class="housing" aria-label="Wohnungssuche">
+  <form method="get" class="housing-search" role="search">
+    <input type="hidden" name="section" value="wohnungssuche">
+    <input name="q" type="search" aria-label="Treffer filtern" placeholder="Ort, Projekt oder Quelle" value="{{ list_query }}" maxlength="200">
+    <button type="submit">Filtern</button>
+    {% if list_query %}<a href="?section=wohnungssuche">Alle zeigen</a>{% endif %}
+  </form>
+  <p>{{ housing_open }} offen · {{ housing_page.paginator.count }} insgesamt · Offene zuerst, neueste oben</p>
+  <div class="housing-grid">
+    {% for row, label, link, domain in housing_cards %}
+    <article class="panel housing-card{% if row.done %} housing-done{% endif %}">
+      <div class="section-heading">
+        <span class="count">{% if row.done %}Erledigt{% elif row.visibility == "private" %}Privat{% else %}Offen{% endif %}</span>
+        <time datetime="{{ row.created_at|date:'c' }}">{{ row.created_at|date:"j. M Y" }}</time>
+      </div>
+      <h2><a href="{% url 'item_detail' household.id 'task' row.pk %}?{{ nav_query }}">{{ label }}</a></h2>
+      {% if link %}<a class="housing-source" href="{{ link }}" target="_blank" rel="noopener noreferrer nofollow">{{ domain }} ↗</a>{% endif %}
+      <form method="post" action="{% url 'mark' household.id 'task' row.pk %}?{{ nav_query }}">
+        {% csrf_token %}<input type="hidden" name="revision" value="{{ row.revision }}">
+        <button class="quiet" type="submit" name="done" value="{% if row.done %}false{% else %}true{% endif %}">{% if row.done %}Wieder öffnen{% else %}Erledigt{% endif %}</button>
+      </form>
+    </article>
+    {% empty %}<p>Keine passenden Einträge. Aufgaben mit dem Anfang „Wohnungssuche · “ erscheinen hier.</p>{% endfor %}
+  </div>
+  {% if housing_page.has_other_pages %}
+    <nav aria-label="Trefferseiten">
+      {% if housing_page.has_previous %}<a href="?{{ nav_query }}&amp;page={{ housing_page.previous_page_number }}">← Zurück</a>{% endif %}
+      {{ housing_page.number }} / {{ housing_page.paginator.num_pages }}
+      {% if housing_page.has_next %}<a href="?{{ nav_query }}&amp;page={{ housing_page.next_page_number }}">Weiter →</a>{% endif %}
+    </nav>
+  {% endif %}
+</section>
