@@ -1,19 +1,32 @@
 <section class="housing" aria-label="Wohnungssuche">
   <form method="get" class="housing-search" role="search">
     <input type="hidden" name="section" value="wohnungssuche">
-    <input name="q" type="search" aria-label="Treffer filtern" placeholder="Ort, Projekt oder Quelle" value="{{ list_query }}" maxlength="200">
+    <input name="q" type="search" aria-label="Treffer filtern" placeholder="Ort, Projekt oder Quelle" value="{{ housing_search_query }}" maxlength="200">
     <button type="submit">Filtern</button>
     {% if list_query %}<a href="?section=wohnungssuche">Alle zeigen</a>{% endif %}
   </form>
   <div class="housing-results" data-live="housing">
-  <p>{{ housing_open }} offen · {{ housing_page.paginator.count }} insgesamt · Offene zuerst, neueste oben</p>
+  {% if housing_profiles %}
+  <aside class="housing-profile panel" aria-label="Suchprofil">
+    <h2>Suchprofil</h2>
+    {% for row, label in housing_profiles %}<p><a href="{% url 'item_detail' household.id 'task' row.pk %}?{{ nav_query }}">{{ label }}</a></p>{% endfor %}
+  </aside>
+  {% endif %}
+  <nav class="housing-strategies" aria-label="Strategie filtern">
+    <a class="housing-chip" href="?section=wohnungssuche"{% if not list_query %} aria-current="true"{% endif %}>Alle</a>
+    {% for value, label in housing_filters %}
+      <a class="housing-chip" href="?section=wohnungssuche&amp;q={{ value|urlencode }}"{% if housing_active_filter == value %} aria-current="true"{% endif %}>{{ label }}</a>
+    {% endfor %}
+  </nav>
+  <p>{{ housing_open }} offen · {{ housing_page.paginator.count }} insgesamt · Offene zuerst · Langfristig und Mitgestaltung oben</p>
   <div class="housing-grid">
-    {% for row, label, link, domain in housing_cards %}
+    {% for row, label, link, domain, strategy, caption in housing_cards %}
     <article class="panel housing-card{% if row.done %} housing-done{% endif %}">
       <div class="section-heading">
         <span class="count">{% if row.done %}Erledigt{% elif row.visibility == "private" %}Privat{% else %}Offen{% endif %}</span>
         <time datetime="{{ row.created_at|date:'c' }}">{{ row.created_at|date:"j. M Y" }}</time>
       </div>
+      <span class="housing-chip housing-chip-{{ strategy }}">{{ caption }}</span>
       <h2><a href="{% url 'item_detail' household.id 'task' row.pk %}?{{ nav_query }}">{{ label }}</a></h2>
       {% if link %}<a class="housing-source" href="{{ link }}" target="_blank" rel="noopener noreferrer nofollow">{{ domain }} ↗</a>{% endif %}
       <form method="post" action="{% url 'mark' household.id 'task' row.pk %}?{{ nav_query }}">
