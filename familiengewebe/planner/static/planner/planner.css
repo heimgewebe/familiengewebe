@@ -267,3 +267,15 @@ input[type=hidden] {display:none}
 .event-info dt {font-weight:600}
 .event-info dd {margin:0}
 [data-live-busy] {opacity:.5}
+
+.housing-search {display:flex;align-items:center;gap:.55rem;flex-wrap:wrap}
+.housing-search input {flex:1 1 11rem;min-width:0}
+.housing-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,19rem),1fr));gap:1rem}
+.housing-card.panel {display:flex;flex-direction:column;gap:.85rem;min-width:0;overflow-wrap:anywhere;margin:0;border-top:4px solid var(--accent)}
+.housing-card time,.housing>p {font-size:.9rem;color:var(--muted)}
+.housing-card h2,.housing-card .section-heading {margin:0}
+.housing-card h2 a {font-size:1.04rem;color:var(--ink);text-decoration:none}
+.housing-card h2 a:hover {text-decoration:underline}
+.housing-source {margin-top:auto;align-self:start;padding:.55rem 0}
+.housing-card.housing-done {border-color:var(--line);background:var(--paper)}
+.housing nav {display:flex;justify-content:center;gap:1rem;margin:1.2rem 0}
