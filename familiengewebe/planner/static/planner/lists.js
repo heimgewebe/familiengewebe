@@ -120,7 +120,10 @@
     try {
       response = await fetch(location.href, {credentials:"same-origin", cache:"no-store", signal:background.signal});
       if (response.ok) page = new DOMParser().parseFromString(await response.text(), "text/html");
-    } catch (_) { /* no connection: keep the page and say how old it is */ }
+    } catch (_) {
+      // No connection, or it broke off halfway: keep the page and say how old it is.
+      response = undefined;
+    }
     clearTimeout(limit);
     // A tap made meanwhile is waiting. Its answer is newer than this one.
     if (waiting) return;
