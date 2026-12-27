@@ -68,9 +68,10 @@ beide Timer deaktivieren; die fachlichen Daten bleiben unberührt.
 Getrennt von den beiden Briefings werden erfolgreiche Änderungen an gemeinsamen
 Terminen, Aufgaben und Einkaufsartikeln für andere aktive Mitglieder vorgemerkt.
 Eigene und ausschließlich private Änderungen, wirkungslose Wiederholungen und
-zurückgerollte Transaktionen erzeugen keine Meldung. Pro Empfänger und Kategorie
-existiert höchstens ein Marker; es werden keine Inhalte der Einträge kopiert.
-Die drei Kategorien lassen sich in den persönlichen Einstellungen abschalten.
+zurückgerollte Transaktionen erzeugen keine Meldung. Pro Empfänger und Kategorie existiert höchstens ein Marker mit bis zu fünf
+Änderungsarten und Eintragsreferenzen sowie begrenzter Restanzahl. Keine
+Eintragstitel werden in die Marker kopiert. Die drei Kategorien lassen sich
+in den persönlichen Einstellungen abschalten.
 
 Die Änderungs-Pushs nutzen einen eigenen nativen ntfy-Dienst auf dem bestehenden
 Commonserver. Keine kostenpflichtigen Reservierungen und keine öffentliche
@@ -78,8 +79,16 @@ Freigabe. Die beiden bisherigen Briefings bleiben beim bisherigen Transport.
 Weitere Mitglieder bekommen die Tagesübersicht nur auf eigenen Wunsch
 (`"briefing": true` in der Empfängermap) und nur über den privaten Broker,
 nie über ntfy.sh. Fehler bei einem Empfänger halten die anderen nicht auf.
-Die Meldung enthält ausschließlich einen generischen Änderungshinweis und
-den Link zur authentifizierten App, keine Eintragstitel oder Mitgliedschafts-IDs.
+Die Meldung nennt Kategorie und Aktion (z. B. „Einkaufsartikel hinzugefügt“).
+Mit der persönlichen Option „Eintragstitel in Änderungs-Pushs anzeigen“
+erscheinen auch Titel, z. B. „Einkaufsartikel hinzugefügt: Milch“; die Option
+ist zunächst aus. Titel werden erst bei Zustellung für noch gemeinsame,
+aktuell sichtbare Einträge ermittelt, nie aus privaten, gelöschten oder
+zurückgezogenen Einträgen. Der private ntfy-Verlauf und der Sperrbildschirm
+können diese Titel anzeigen; eine Abschaltung entfernt keine bereits
+zugestellten Meldungen. Bei mehreren Änderungen erscheint eine begrenzte
+Liste mit Restanzahl. Link zur authentifizierten App, keine IDs, keine
+zusätzlichen Inhalte im öffentlichen Briefing.
 
 ### Privater Broker
 
