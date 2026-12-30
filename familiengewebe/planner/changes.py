@@ -14,6 +14,7 @@ ACTIONS = {
     "added": "hinzugefügt", "updated": "geändert", "done": "erledigt",
     "reopened": "wieder geöffnet", "claimed": "übernommen", "released": "freigegeben",
     "shared": "geteilt", "withdrawn": "nicht mehr geteilt", "removed": "gelöscht",
+    "assigned": "zugewiesen", "assigned_to_you": "dir zugewiesen",
 }
 MAX_DETAILS = 5
 MAX_OVERFLOW = 9999
@@ -25,13 +26,15 @@ CHANGE_SUFFIX = "\nFamiliengewebe öffnen."
 
 @transaction.atomic
 def enqueue_change(actor, model, *, was_shared=False, is_shared=False,
-                   action="updated", entry_id=None):
+                   action="updated", entry_id=None, assignee_id=None):
     # Private-only writes have no other authorized recipients. Withdrawals and
     # removals carry no item reference, let alone the original/new private title.
     if not (was_shared or is_shared):
         return
-    if action not in ACTIONS:
+    if action not in ACTIONS or action == "assigned_to_you":
         raise ValueError("Invalid change action")
+    if action == "assigned" and (model not in (Task, ShoppingItem) or assignee_id is None or not is_shared):
+        raise ValueError("Invalid assignment notice")
     if action == "updated" and was_shared != is_shared:
         action = "shared" if is_shared else "withdrawn"
     detail = {"action": action}
@@ -50,7 +53,9 @@ def enqueue_change(actor, model, *, was_shared=False, is_shared=False,
         if created or marker.queued_at < cutoff:
             marker.details, marker.overflow = [], 0
         if len(marker.details) < MAX_DETAILS:
-            marker.details = [*marker.details, detail]
+            recipient_detail = ({**detail, "action": "assigned_to_you"}
+                                if action == "assigned" and member_id == assignee_id else detail)
+            marker.details = [*marker.details, recipient_detail]
         else:
             marker.overflow = min(MAX_OVERFLOW, marker.overflow + 1)
         marker.generation = uuid.uuid4()
@@ -69,6 +74,22 @@ def clean_title(title):
     return title
 
 
+def _current_shared_entry(member, category, detail):
+    # A queued ID alone grants no read access. Re-check the current
+    # shared visibility, household and active author at delivery.
+    try:
+        entry_id = uuid.UUID(detail.get("entry"))
+    except (TypeError, ValueError, AttributeError):
+        return None
+    model = MODELS[category]
+    current = model.objects.filter(pk=entry_id, visibility="shared",
+        owner__household_id=member.household_id,
+        owner__active=True, owner__user__is_active=True)
+    if model is Event:
+        current = current.filter(removed=False)
+    return current.first()
+
+
 def render_changes(member, rows):
     """Render bounded changes for this active recipient; no private item titles."""
     lines = []
@@ -81,27 +102,20 @@ def render_changes(member, rows):
             if action not in ACTIONS:
                 lines.append(label + " geändert")
                 continue
+            current = None
+            if (action == "assigned_to_you" or (member.notify_entry_titles
+                    and action not in ("withdrawn", "removed") and detail.get("entry"))):
+                current = _current_shared_entry(member, row.category, detail)
+            if action == "assigned_to_you" and (
+                    current is None or getattr(current, "assignee_id", None) != member.pk
+                    or current.done):
+                # Assignment may have been withdrawn, finished or changed before delivery.
+                action = "updated"
             line = f"{label} {ACTIONS[action]}"
-            if (member.notify_entry_titles and action not in ("withdrawn", "removed")
-                    and detail.get("entry")):
-                # A queued ID alone grants no read access. Re-check the current
-                # shared visibility, household and active author at delivery.
-                model = MODELS[row.category]
-                try:
-                    entry = uuid.UUID(detail["entry"])
-                except (TypeError, ValueError, AttributeError):
-                    entry = None
-                if entry is not None:
-                    current = model.objects.filter(pk=entry, visibility="shared",
-                        owner__household_id=member.household_id,
-                        owner__active=True, owner__user__is_active=True)
-                    if model is Event:
-                        current = current.filter(removed=False)
-                    title = current.values_list("title", flat=True).first()
-                    if title:
-                        title = clean_title(title)
-                        if title:
-                            line += ": " + title
+            if current is not None and member.notify_entry_titles:
+                title = clean_title(current.title)
+                if title:
+                    line += ": " + title
             lines.append(line)
         if row.overflow:
             lines.append(f"+ {row.overflow} weitere Änderungen ({label})")

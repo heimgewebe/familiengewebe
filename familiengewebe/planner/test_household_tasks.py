@@ -66,6 +66,14 @@ class DailyPlanTests(TestCase):
         self.assertFalse(set_responsibility(self.author, task.pk, 5, True))
         self.assertFalse(set_responsibility(self.other, task.pk, 5, True))
 
+    def test_owner_task_edit_has_assignment_without_username_leak(self):
+        task = Task.objects.create(owner=self.author, title="Assign")
+        page = self.client.get(reverse("item_detail", args=[self.home, "task", task.pk]))
+        self.assertContains(page, 'Zuweisen an')
+        self.assertContains(page, 'name="assignee"')
+        self.assertContains(page, '>Du</option>')
+        self.assertNotContains(page, '>' + self.other.user.username + '</option>')
+
     def test_assign_shared_task_to_another_member(self):
         task = Task.objects.create(owner=self.author, title="Assign")
         url = reverse("responsibility", args=[self.home, task.pk])

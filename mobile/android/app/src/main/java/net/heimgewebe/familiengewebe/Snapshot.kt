@@ -65,9 +65,9 @@ internal fun widgetMark(row: JSONObject): WidgetMark {
 
 private fun assignedTitle(row: JSONObject, title: String): String {
     val assignment = row.optJSONObject("assignment") ?: return title
-    if (assignment.optString("state") !in listOf("assigned", "unassigned", "unavailable")) return title
+    if (assignment.optString("state") !in listOf("assigned", "unavailable")) return title
     val label = (assignment.opt("label") as? String)?.trim()?.replace(Regex("\\s+"), " ")?.takeCodePoints(60)
-    return if (label.isNullOrBlank()) title else "$label · $title"
+    return if (label.isNullOrBlank()) title else "$title · $label"
 }
 
 internal data class Snapshot(val events: List<String>, val tasks: List<String>,

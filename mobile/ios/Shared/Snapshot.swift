@@ -179,10 +179,10 @@ struct SnapshotSummary: Equatable {
         }
         func assignedTitle(_ item: Item, _ name: String) -> String {
             guard let assignment = item.assignment,
-                  ["assigned", "unassigned", "unavailable"].contains(assignment.state) else { return name }
+                  ["assigned", "unavailable"].contains(assignment.state) else { return name }
             let label = String(assignment.label.replacingOccurrences(of: #"\s+"#, with: " ",
                 options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
-            return label.isEmpty ? name : label + " · " + name
+            return label.isEmpty ? name : name + " · " + label
         }
         func assignmentColor(_ item: Item) -> UInt32? {
             guard let assignment = item.assignment, assignment.state == "assigned",

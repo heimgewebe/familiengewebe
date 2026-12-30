@@ -398,7 +398,7 @@ def set_responsibility(member, item_id, revision, take, *, model=Task):
 
 @transaction.atomic
 def assign_responsibility(member, item_id, revision, target_id, *, model=Task):
-    """Assign a shared open entry without taking over another member's claim."""
+    """Assign a shared open entry; the author or current assignee may reassign it."""
     if (model not in (Task, ShoppingItem) or not 1 <= revision < 2147483647
             or type(target_id) is not int or not 1 <= target_id < 9223372036854775807):
         raise ValueError("Invalid assignment")
@@ -413,7 +413,8 @@ def assign_responsibility(member, item_id, revision, target_id, *, model=Task):
         return True
     if not row.update(assignee_id=target_id, revision=F("revision") + 1):
         return False
-    enqueue_change(member, model, was_shared=True, is_shared=True, entry_id=item_id)
+    enqueue_change(member, model, action="assigned", entry_id=item_id,
+                   is_shared=True, assignee_id=target_id)
     return True
 
 

@@ -10,7 +10,10 @@
 {% if kind == "task" and item.frequency != "none" %}<small>{{ item.get_frequency_display }} · {% if item.done %}Vorkommen erledigt{% else %}Wiederholung{% endif %}</small>{% endif %}
 {% if item.preparation_for_id %}<small>Vorbereitung</small>{% endif %}
 {% if item.visibility == "shared" and not item.done %}
-  {% with assignment=item.assignment %}<small class="theme-swatch" data-entry-color="{{ assignment.color }}">Zuständig · {{ assignment.label }}</small>{% endwith %}
+  {% with assignment=item.assignment %}
+    {% if assignment.state == "assigned" %}<small class="theme-swatch" data-entry-color="{{ assignment.color }}">Zuständig · {% if item.assignee_id == member_id %}Du{% else %}{{ assignment.label }}{% endif %}</small>
+    {% elif assignment.state == "unavailable" %}<small>Zuständigkeit prüfen</small>{% endif %}
+  {% endwith %}
 {% endif %}
 {% if item.quantity %}<small>{{ item.quantity }}</small>{% endif %}</div></div>
 {% if item.visibility == "shared" and not item.done %}

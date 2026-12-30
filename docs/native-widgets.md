@@ -255,10 +255,10 @@ etwa alle 15 bis 60 Minuten. Noch kürzere Abstände würden dieses Kontingent n
 früher verbrauchen. Die Abrufzeit steht jetzt auch dann im Widget, wenn weitere
 Termine nicht hineinpassen.
 
-### Zuständigkeit (Scriptable V12.6)
+### Zuständigkeit (Scriptable V12.7)
 
 Aufgaben und Einkäufe zeigen den Namen des Zuständigen und dessen aktuell
-gewählte persönliche Farbe. Unbesetzte Einträge sind als solche erkennbar.
+gewählte persönliche Farbe. Unbesetzte Einträge bleiben im Widget unverändert und benötigen keinen zusätzlichen Platz.
 Die Auswahl erfolgt in der Web-App über die Zuständigkeit am Eintrag;
 „Übernehmen“ und „Freigeben“ bleiben erhalten. Nur aktive Mitglieder desselben
 Haushalts können zugewiesen werden. Eintragsfarben und Fälligkeit bleiben

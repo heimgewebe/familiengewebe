@@ -35,7 +35,7 @@ class SnapshotTest {
         "shopping":{"items":[{"title":"Milch","quantity":"2 l"}],"truncated":false}}"""
     @Test fun assignmentNameAndColor() {
         val parsed = Snapshot.parse(raw.replace("\"title\":\"Aufgabe\"", "\"title\":\"Aufgabe\",\"assignment\":{\"state\":\"assigned\",\"label\":\"Nicole\",\"color\":\"#00AABB\"}"))
-        assertEquals(listOf("Nicole · Aufgabe"), parsed.tasks)
+        assertEquals(listOf("Aufgabe · Nicole"), parsed.tasks)
         assertEquals(0x00AABBL, parsed.taskChips.single().mark.rgb)
     }
     @Test fun projectionAndIncompleteFlag() {

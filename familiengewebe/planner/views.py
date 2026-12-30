@@ -316,6 +316,11 @@ def mark(request, household_id, kind, item_id):
     return redirect(url)
 
 
+def _assignment_members(member):
+    return Membership.objects.filter(household_id=member.household_id, active=True,
+        user__is_active=True).select_related("user").order_by("user__first_name", "pk")
+
+
 @login_required
 @require_http_methods(["GET", "POST"])
 def responsibility(request, household_id, item_id, kind="task"):
@@ -335,8 +340,7 @@ def responsibility(request, household_id, item_id, kind="task"):
             return render(request, "planner/item_responsibility.html", {
                 "household": member.household, "member_id": member.pk, "item": row, "kind": kind,
                 "nav_query": _navigation(start, mode, section, query), "section": section, "back_url": url,
-                "assignment_members": Membership.objects.filter(household_id=member.household_id,
-                    active=True, user__is_active=True).select_related("user").order_by("user__first_name", "pk")})
+                "assignment_members": _assignment_members(member)})
         action = request.POST.get("action")
         revision = int(request.POST.get("revision", ""))
         if action == "assign":
@@ -408,7 +412,7 @@ def item_detail(request, household_id, kind, item_id):
     row = get_object_or_404(model, pk=item_id, owner=member)
     nav = _navigation(start, mode, section, query)
     context = {"household": member.household, "member_id": member.pk, "item": row, "kind": kind,
-               "nav_query": nav, "section": section,
+               "nav_query": nav, "section": section, "assignment_members": _assignment_members(member),
                # Finished repetitions are history and keep their date.
                "can_clear_due": row.due is not None and not (
                    kind == "task" and row.done and row.frequency != "none"),

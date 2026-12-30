@@ -5,7 +5,7 @@
 // Version 12: content-driven layout and explicit overflow.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 12.6;
+const VERSION = 12.7;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -62,13 +62,13 @@ function readOptionalDate(item) {
 }
 function entryAssignment(item) {
   const a = item && item.assignment;
-  if (!a || !['assigned','unassigned','unavailable'].includes(a.state) || typeof a.label !== 'string') return undefined;
+  if (!a || !['assigned','unavailable'].includes(a.state) || typeof a.label !== 'string') return undefined;
   const label = a.label.trim().replace(/\s+/g, ' ').slice(0, 60);
   if (!label) return undefined;
   return {label, color: a.state === 'assigned' && typeof a.color === 'string' && /^#[0-9a-f]{6}$/i.test(a.color) ? a.color : ''};
 }
 function assignmentTitle(item) {
-  return item.assignment ? `${item.assignment.label} · ${item.title}` : item.title;
+  return item.assignment ? `${item.title} · ${item.assignment.label}` : item.title;
 }
 function entryAppearance(item, now) {
   // Optional additive metadata: an old backend keeps the neutral palette.

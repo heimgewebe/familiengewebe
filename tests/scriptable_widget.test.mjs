@@ -506,7 +506,17 @@ test('compact busy days preserve at least one entry and exact local overflow',()
 test('assignment shows a name and a valid independent color in widget chips', () => {
   const assignment = {state:'assigned', label:'Nicole', color:'#00AABB'};
   const data = api.project(snapshot([], [{title:'Wäsche', assignment}], [{title:'Milch',quantity:'1',assignment}]), now);
-  assert.equal(api.formatTaskLine(data.tasks[0]), 'Nicole · Wäsche');
-  assert.equal(api.formatShoppingLine(data.shopping[0]), 'Nicole · Milch · 1');
+  assert.equal(api.formatTaskLine(data.tasks[0]), 'Wäsche · Nicole');
+  assert.equal(api.formatShoppingLine(data.shopping[0]), 'Milch · Nicole · 1');
   assert.equal(data.tasks[0].assignment.color, '#00AABB');
+});
+
+test('unassigned rows preserve their original labels and packing', () => {
+  const free = {state:'unassigned',label:'Unbesetzt',color:''};
+  const items = Array.from({length:10}, (_,i)=>({title:'Artikel '+i, quantity:'', assignment:free}));
+  const plain = items.map(({assignment,...item})=>item);
+  const a = api.project(snapshot([],[],items),now);
+  const b = api.project(snapshot([],[],plain),now);
+  assert.deepEqual(JSON.parse(JSON.stringify(a.shopping)),JSON.parse(JSON.stringify(b.shopping)));
+  assert.equal(api.formatShoppingLine(a.shopping[0]),'Artikel 0');
 });

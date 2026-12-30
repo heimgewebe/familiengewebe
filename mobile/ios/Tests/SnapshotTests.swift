@@ -46,7 +46,7 @@ final class SnapshotTests: XCTestCase {
         raw["tasks"] = ["items": [["title": "Aufgabe", "assignment":
             ["state": "assigned", "label": "Nicole", "color": "#00AABB"]]], "truncated": false]
         let summary = try SnapshotSummary.parse(JSONSerialization.data(withJSONObject: raw))
-        XCTAssertEqual(summary.tasks, ["Nicole · Aufgabe"])
+        XCTAssertEqual(summary.tasks, ["Aufgabe · Nicole"])
         XCTAssertEqual(summary.taskColors, [0x00AABB])
     }
 
