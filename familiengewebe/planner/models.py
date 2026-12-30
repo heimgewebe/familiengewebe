@@ -3,7 +3,7 @@ import uuid
 from datetime import timedelta
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator, MaxValueValidator
-from .appearance import validate_color, validate_themes, presentation, MAX_WARNING_MINUTES
+from .appearance import assignment_presentation, validate_color, validate_themes, presentation, MAX_WARNING_MINUTES
 from django.conf import settings
 from django.db import models
 from django.db.models import Q, F
@@ -63,6 +63,10 @@ class Owned(models.Model):
     @property
     def appearance(self):
         return presentation(self)
+
+    @property
+    def assignment(self):
+        return assignment_presentation(self)
 
     class Meta:
         abstract = True

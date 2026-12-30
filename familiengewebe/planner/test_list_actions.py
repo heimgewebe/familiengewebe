@@ -86,3 +86,30 @@ class ListActionTests(TestCase):
         self.assertEqual(len(names), 2)
         page = self.client.get(self.dashboard + "?section=shopping")
         self.assertContains(page, '<option value="Own private">')
+
+    def test_shopping_can_be_assigned_without_overwriting_other_claim(self):
+        third = Membership.objects.create(household=self.home,
+            user=get_user_model().objects.create_user(username="list-c"))
+        self.b.user.first_name = "Nicole"
+        self.b.user.save(update_fields=["first_name"])
+        self.b.display_color = "#00AABB"
+        self.b.save(update_fields=["display_color"])
+        row = ShoppingItem.objects.create(owner=self.a, title="New assignment")
+        url = reverse("list_responsibility", args=[self.home.pk, "shopping", row.pk])
+        self.assertContains(self.client.get(url), "Zuweisen an")
+        self.client.post(url, {"action": "assign", "revision": 1, "assignee": self.b.pk})
+        row.refresh_from_db()
+        self.assertEqual((row.assignee_id, row.revision), (self.b.pk, 2))
+        page = self.client.get(self.dashboard + "?section=shopping")
+        self.assertContains(page, 'data-entry-color="#00AABB"')
+        self.assertContains(page, "Zuständig · Nicole")
+        self.client.force_login(third.user)
+        self.client.post(url, {"action": "assign", "revision": 2, "assignee": third.pk})
+        row.refresh_from_db()
+        self.assertEqual((row.assignee_id, row.revision), (self.b.pk, 2))
+        self.client.force_login(self.a.user)
+        third.active = False
+        third.save(update_fields=["active"])
+        self.client.post(url, {"action": "assign", "revision": 2, "assignee": third.pk})
+        row.refresh_from_db()
+        self.assertEqual((row.assignee_id, row.revision), (self.b.pk, 2))

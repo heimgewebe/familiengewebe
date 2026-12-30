@@ -59,6 +59,8 @@ struct SnapshotSummary: Equatable {
     let events: [String]
     let tasks: [String]
     let shopping: [String]
+    let taskColors: [UInt32?]
+    let shoppingColors: [UInt32?]
     let incomplete: Bool
     let calendarDays: [FamilyCalendarDay]
 
@@ -66,10 +68,12 @@ struct SnapshotSummary: Equatable {
     var widgetCalendarDays: [FamilyCalendarDay] { Array(calendarDays.prefix(7)) }
 
     init(events: [String], tasks: [String], shopping: [String], incomplete: Bool,
-         calendarDays: [FamilyCalendarDay] = []) {
+         calendarDays: [FamilyCalendarDay] = [], taskColors: [UInt32?] = [], shoppingColors: [UInt32?] = []) {
         self.events = events
         self.tasks = tasks
         self.shopping = shopping
+        self.taskColors = taskColors
+        self.shoppingColors = shoppingColors
         self.incomplete = incomplete
         self.calendarDays = calendarDays
     }
@@ -95,6 +99,12 @@ struct SnapshotSummary: Equatable {
         let end: String?
         let start_at: String?
         let quantity: String?
+        let assignment: Assignment?
+    }
+    private struct Assignment: Decodable {
+        let state: String
+        let label: String
+        let color: String
     }
 
     static func parse(_ data: Data) throws -> SnapshotSummary {
@@ -167,15 +177,29 @@ struct SnapshotSummary: Equatable {
             }
             return String((label + " · " + name).prefix(250))
         }
-        let tasks = try wire.tasks.items.map(title)
+        func assignedTitle(_ item: Item, _ name: String) -> String {
+            guard let assignment = item.assignment,
+                  ["assigned", "unassigned", "unavailable"].contains(assignment.state) else { return name }
+            let label = String(assignment.label.replacingOccurrences(of: #"\s+"#, with: " ",
+                options: .regularExpression).trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+            return label.isEmpty ? name : label + " · " + name
+        }
+        func assignmentColor(_ item: Item) -> UInt32? {
+            guard let assignment = item.assignment, assignment.state == "assigned",
+                  assignment.color.range(of: #"^#[0-9a-fA-F]{6}$"#, options: .regularExpression) != nil
+            else { return nil }
+            return UInt32(assignment.color.dropFirst(), radix: 16)
+        }
+        let tasks = try wire.tasks.items.map { String(assignedTitle($0, try title($0)).prefix(250)) }
         let shopping = try wire.shopping.items.map { item -> String in
             let name = try title(item)
             guard let quantity = item.quantity, quantity.unicodeScalars.count <= 100
             else { throw FamilyError.invalidSnapshot }
-            return String((quantity.isEmpty ? name : name + " · " + quantity).prefix(250))
+            return String(assignedTitle(item, quantity.isEmpty ? name : name + " · " + quantity).prefix(250))
         }
         return SnapshotSummary(events: events, tasks: tasks, shopping: shopping,
             incomplete: groups.contains(where: { $0.truncated }) || (wire.events.invalid_count ?? 0) > 0,
-            calendarDays: zip(dates, entries).map { FamilyCalendarDay(date: $0.0, entries: $0.1) })
+            calendarDays: zip(dates, entries).map { FamilyCalendarDay(date: $0.0, entries: $0.1) },
+            taskColors: wire.tasks.items.map(assignmentColor), shoppingColors: wire.shopping.items.map(assignmentColor))
     }
 }

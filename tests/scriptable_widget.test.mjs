@@ -315,10 +315,10 @@ test('V9 requests optional appearance and falls back only to a definite legacy r
   };
   responses=[{code:200,body:raw}];
   await api.fetchSnapshot(c);
-  assert.deepEqual(calls.splice(0),[c.url+'?days=31&appearance=1']);
-  responses=[{code:400,body:{error:'invalid_query'}},{code:200,body:raw}];
+  assert.deepEqual(calls.splice(0),[c.url+'?days=31&appearance=1&assignment=1']);
+  responses=[{code:400,body:{error:'invalid_query'}},{code:400,body:{error:'invalid_query'}},{code:200,body:raw}];
   await api.fetchSnapshot(c);
-  assert.deepEqual(calls.splice(0),[c.url+'?days=31&appearance=1',c.url+'?days=31']);
+  assert.deepEqual(calls.splice(0),[c.url+'?days=31&appearance=1&assignment=1',c.url+'?days=31&appearance=1',c.url+'?days=31']);
   responses=[{code:401,body:{error:'device_unauthorized'}}];
   await assert.rejects(api.fetchSnapshot(c));
   assert.equal(calls.splice(0).length,1);
@@ -501,4 +501,12 @@ test('compact busy days preserve at least one entry and exact local overflow',()
       if(shown.length<events.length) assert.ok(result.includes('+'+(events.length-shown.length)+' weitere'));
     }
   } finally {ctx.Device.screenSize=old;}
+});
+
+test('assignment shows a name and a valid independent color in widget chips', () => {
+  const assignment = {state:'assigned', label:'Nicole', color:'#00AABB'};
+  const data = api.project(snapshot([], [{title:'Wäsche', assignment}], [{title:'Milch',quantity:'1',assignment}]), now);
+  assert.equal(api.formatTaskLine(data.tasks[0]), 'Nicole · Wäsche');
+  assert.equal(api.formatShoppingLine(data.shopping[0]), 'Nicole · Milch · 1');
+  assert.equal(data.tasks[0].assignment.color, '#00AABB');
 });

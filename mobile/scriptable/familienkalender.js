@@ -5,7 +5,7 @@
 // Version 12: content-driven layout and explicit overflow.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 12.5;
+const VERSION = 12.6;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -59,6 +59,16 @@ function readOptionalDate(item) {
     }
   }
   return null;
+}
+function entryAssignment(item) {
+  const a = item && item.assignment;
+  if (!a || !['assigned','unassigned','unavailable'].includes(a.state) || typeof a.label !== 'string') return undefined;
+  const label = a.label.trim().replace(/\s+/g, ' ').slice(0, 60);
+  if (!label) return undefined;
+  return {label, color: a.state === 'assigned' && typeof a.color === 'string' && /^#[0-9a-f]{6}$/i.test(a.color) ? a.color : ''};
+}
+function assignmentTitle(item) {
+  return item.assignment ? `${item.assignment.label} · ${item.title}` : item.title;
 }
 function entryAppearance(item, now) {
   // Optional additive metadata: an old backend keeps the neutral palette.
@@ -130,19 +140,19 @@ function project(raw, now = new Date()) {
     .map(item => {
       const date = readOptionalDate(item);
       const urgency = !date ? 'undated' : date < raw.from ? 'overdue' : date === raw.from ? 'today' : 'later';
-      return { title: readTitle(item, 'Aufgabe'), date, urgency, appearance: entryAppearance(item, now) };
+      return { title: readTitle(item, 'Aufgabe'), date, urgency, appearance: entryAppearance(item, now), ...(entryAssignment(item) ? {assignment: entryAssignment(item)} : {}) };
     })
     .sort((a,b) => (a.date || '9999-12-31').localeCompare(b.date || '9999-12-31'));
   for (const task of tasks) {
     if (!task.date) continue;
     const index = (day(task.date) - start) / DAY;
     if (index >= 0 && index < days.length) {
-      days[index].deadlines.push({ title: task.title, time: 'Fällig', deadline: true, appearance: task.appearance });
+      days[index].deadlines.push({ title: assignmentTitle(task), time: 'Fällig', deadline: true, appearance: task.assignment?.color ? {...task.appearance, color: task.assignment.color} : task.appearance });
     }
   }
   const shopping = raw.shopping.items.filter(item => item && item.done !== true)
     .map(item => ({ title: readTitle(item, 'Einkauf'),
-      quantity: typeof item.quantity === 'string' ? item.quantity.trim().replace(/\s+/g, ' ').slice(0, 100) : '', appearance: entryAppearance(item, now) }));
+      quantity: typeof item.quantity === 'string' ? item.quantity.trim().replace(/\s+/g, ' ').slice(0, 100) : '', appearance: entryAppearance(item, now), ...(entryAssignment(item) ? {assignment: entryAssignment(item)} : {}) }));
   return { days, tasks, shopping, fetchedAt: +now, tasksTruncated: raw.tasks.truncated,
     shoppingTruncated: raw.shopping.truncated,
     incomplete: eventIncomplete || raw.tasks.truncated || raw.shopping.truncated };
@@ -150,8 +160,8 @@ function project(raw, now = new Date()) {
 async function fetchSnapshot(c) {
   // A legacy server explicitly rejects the additive selector. Only that
   // definite same-origin read response permits one neutral compatibility GET.
-  for (const appearance of [true, false]) {
-    const requestURL = c.url + "?days=31" + (appearance ? "&appearance=1" : "");
+  for (const suffix of ['&appearance=1&assignment=1', '&appearance=1', '']) {
+    const requestURL = c.url + "?days=31" + suffix;
     const r = new Request(requestURL);
     r.method = 'GET'; r.timeoutInterval = 10; r.allowInsecureRequest = false; r.onRedirect = () => null;
     r.headers = {
@@ -166,7 +176,7 @@ async function fetchSnapshot(c) {
     if (!r.response || r.response.url !== requestURL) fail('Kalenderabruf fehlgeschlagen.');
     if (typeof body !== 'string' || body.length > 524288) fail('Kalenderantwort zu groß oder ungültig.');
     let raw; try { raw = JSON.parse(body); } catch (_) { fail('Keine gültige Kalenderantwort.'); }
-    if (appearance && code === 400 && raw && raw.error === 'invalid_query') continue;
+    if (suffix && code === 400 && raw && raw.error === 'invalid_query') continue;
     if (code !== 200) fail('Kalenderabruf fehlgeschlagen.');
     return project(raw);
   }
@@ -304,16 +314,16 @@ function hiddenCalendarEntries(data,cells) {
   return data.days.slice(cells.length).reduce((n,d)=>n+dayEntries(d).length,0);
 }
 function formatTaskLine(item) {
-  if (item.urgency === 'today') return `Heute · ${item.title}`;
+  if (item.urgency === 'today') return `Heute · ${assignmentTitle(item)}`;
   if (item.date) {
     const parts = item.date.split('-');
-    return `${parts[2]}.${parts[1]}. · ${item.title}`;
+    return `${parts[2]}.${parts[1]}. · ${assignmentTitle(item)}`;
   }
-  return item.title;
+  return assignmentTitle(item);
 }
 function formatShoppingLine(item) {
   // Put the title first so a long quantity cannot hide the article name.
-  return item.quantity && item.quantity.length <= 24 ? `${item.title} · ${item.quantity}` : item.title;
+  return item.quantity && item.quantity.length <= 24 ? `${assignmentTitle(item)} · ${item.quantity}` : assignmentTitle(item);
 }
 // Conservative vertical estimates, including text leading, chip padding,
 // inter-stack gaps and the date header. A hidden-entry line consumes space
@@ -412,7 +422,7 @@ function planTasks(items, budget, rowLimit, format = formatTaskLine, style = DEF
     let label = format(item);
     const markWidth = Math.max(TASK_MARK, style.font);
     if (format === formatShoppingLine && estimatedTaskTextWidth(label, style.font) + TASK_INSET + markWidth > budget
-        && label !== item.title) label = item.title;
+        && label !== assignmentTitle(item)) label = assignmentTitle(item);
     // In the demand-based layout a chip has enough estimated width for its
     // whole label; reserve glyph spacing and a safety margin for Scriptable.
     const textWidth = estimatedTaskTextWidth(label, style.font);
@@ -436,7 +446,7 @@ function planTasks(items, budget, rowLimit, format = formatTaskLine, style = DEF
       rows.push(row); usedHeight += lines;
     }
     row.used += width + (row.items.length ? TASK_GAP : 0);
-    row.items.push({label, width, lines, urgency: item.urgency, appearance: item.appearance}); shown++;
+    row.items.push({label, width, lines, urgency: item.urgency, appearance: item.appearance, assignment: item.assignment}); shown++;
   }
   return {rows, shown};
 }
@@ -507,7 +517,7 @@ function addList(parent, spec, p, compact, stamp = '', home = null, style = DEFA
       const inset = style.font > TASK_FONT ? 4 : 2;
       chip.setPadding(inset, 6, inset, 6); chip.spacing = 4;
       const overdue = item.urgency === 'overdue', today = item.urgency === 'today';
-      const a = item.appearance, look = tintedChip(a);
+      const a = item.appearance, look = tintedChip(item.assignment?.color ? {...a,color:item.assignment.color} : a);
       const attention = a && (a.near || a.overdue);
       chip.backgroundColor = look ? look.bg : overdue ? p.overdueSoft : today ? p.accentSoft : spec.mark === '–' ? p.card2 : p.card;
       chip.cornerRadius = 8;

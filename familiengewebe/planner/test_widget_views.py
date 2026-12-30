@@ -36,6 +36,22 @@ class WidgetAccessTests(TestCase):
         self.assertEqual(self.get(login, secret, scope="shared").status_code, 401)
         self.assertEqual(self.get(login, secret).status_code, 200)
 
+    def test_optional_assignment_uses_current_member_color_without_identity(self):
+        self.b.first_name = "Nicole"
+        self.b.save(update_fields=["first_name"])
+        self.mb.display_color = "#00aabb"
+        self.mb.save(update_fields=["display_color"])
+        Task.objects.create(owner=self.ma, title="Laundry", assignee=self.mb, color="#112233")
+        ShoppingItem.objects.create(owner=self.ma, title="Milk", assignee=self.mb)
+        for group in ("tasks", "shopping"):
+            self.assertNotIn("assignment", self.get().json()[group]["items"][0])
+            self.assertEqual(self.get(assignment="1").json()[group]["items"][0]["assignment"],
+                             {"state": "assigned", "label": "Nicole", "color": "#00AABB"})
+        self.mb.display_color = "#335577"
+        self.mb.save(update_fields=["display_color"])
+        self.assertEqual(self.get(assignment="1").json()["tasks"]["items"][0]["assignment"]["color"], "#335577")
+        self.assertEqual(self.get(assignment="0").status_code, 400)
+
     def test_exact_shared_projection(self):
         for owner, visibility, title in [(self.ma, "shared", "Own shared"),
                                           (self.mb, "shared", "Other member shared"),

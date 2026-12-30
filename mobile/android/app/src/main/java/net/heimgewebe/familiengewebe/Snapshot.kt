@@ -30,9 +30,9 @@ internal fun widgetPage(widgetUrl: String, section: WidgetSection): URI {
 
 internal fun shoppingPage(widgetUrl: String): URI = widgetPage(widgetUrl, WidgetSection.SHOPPING)
 
-internal fun snapshotWithAppearance(widgetUrl: String): URI {
+internal fun snapshotWithAppearance(widgetUrl: String, assignment: Boolean = true): URI {
     val source = endpoint(widgetUrl)
-    return URI(source.scheme, null, source.host, source.port, source.path, "appearance=1", null)
+    return URI(source.scheme, null, source.host, source.port, source.path, if (assignment) "appearance=1&assignment=1" else "appearance=1", null)
 }
 
 internal fun validLogin(value: String) = Regex("device-[0-9a-f]{32}").matches(value)
@@ -52,12 +52,22 @@ internal data class CalendarDay(val date: LocalDate, val chips: List<WidgetChip>
     val entries get() = chips.map { it.title }
 }
 
+private fun safeRgb(value: Any?): Long? = (value as? String)
+    ?.takeIf { Regex("#[0-9a-fA-F]{6}").matches(it) }?.substring(1)?.toLongOrNull(16)
+
 internal fun widgetMark(row: JSONObject): WidgetMark {
-    val appearance = row.optJSONObject("appearance") ?: return WidgetMark()
-    val color = (appearance.opt("color") as? String)
-        ?.takeIf { Regex("#[0-9a-fA-F]{6}").matches(it) }
-        ?.substring(1)?.toLongOrNull(16)
-    return WidgetMark(color, appearance.opt("important") == true && !row.optBoolean("done"))
+    val appearance = row.optJSONObject("appearance")
+    val assignment = row.optJSONObject("assignment")
+    val personal = if (assignment?.optString("state") == "assigned") safeRgb(assignment.opt("color")) else null
+    return WidgetMark(personal ?: safeRgb(appearance?.opt("color")),
+        appearance?.opt("important") == true && !row.optBoolean("done"))
+}
+
+private fun assignedTitle(row: JSONObject, title: String): String {
+    val assignment = row.optJSONObject("assignment") ?: return title
+    if (assignment.optString("state") !in listOf("assigned", "unassigned", "unavailable")) return title
+    val label = (assignment.opt("label") as? String)?.trim()?.replace(Regex("\\s+"), " ")?.takeCodePoints(60)
+    return if (label.isNullOrBlank()) title else "$label · $title"
 }
 
 internal data class Snapshot(val events: List<String>, val tasks: List<String>,
@@ -97,10 +107,10 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
                 else dateFormat.format(Instant.parse(row.getString("start_at")))
                 "$whenText · " + title(row)
             }
-            val tasks = group("tasks") { title(it) }
+            val tasks = group("tasks") { assignedTitle(it, title(it)) }
             val shopping = group("shopping") { row ->
                 val quantity = row.getString("quantity").takeCodePoints(100)
-                if (quantity.isBlank()) title(row) else title(row) + " · " + quantity
+                assignedTitle(row, if (quantity.isBlank()) title(row) else title(row) + " · " + quantity)
             }
             val incomplete = listOf("events", "tasks", "shopping").any {
                 root.getJSONObject(it).getBoolean("truncated")
@@ -119,7 +129,7 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
             val deadlines = tasks.indices.mapNotNull { i ->
                 val row = root.getJSONObject("tasks").getJSONArray("items").getJSONObject(i)
                 if (row.optBoolean("done")) return@mapNotNull null
-                date(row, "due")?.let { CalendarDeadline(title(row), it, widgetMark(row)) }
+                date(row, "due")?.let { CalendarDeadline(assignedTitle(row, title(row)), it, widgetMark(row)) }
             }
             return Snapshot(events, tasks, shopping, incomplete, date(root, "from"),
                 date(root, "to_exclusive"), calendarEvents, deadlines,

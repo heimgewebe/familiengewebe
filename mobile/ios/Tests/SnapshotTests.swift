@@ -41,6 +41,15 @@ final class SnapshotTests: XCTestCase {
         XCTAssertThrowsError(try SnapshotSummary.parse(wire(schema: 2)))
     }
 
+    func testAssignmentNameAndColor() throws {
+        var raw = try XCTUnwrap(try JSONSerialization.jsonObject(with: wire()) as? [String: Any])
+        raw["tasks"] = ["items": [["title": "Aufgabe", "assignment":
+            ["state": "assigned", "label": "Nicole", "color": "#00AABB"]]], "truncated": false]
+        let summary = try SnapshotSummary.parse(JSONSerialization.data(withJSONObject: raw))
+        XCTAssertEqual(summary.tasks, ["Nicole · Aufgabe"])
+        XCTAssertEqual(summary.taskColors, [0x00AABB])
+    }
+
     func testWidgetCalendarWindowUsesAtMostSevenDisplayedDays() throws {
         let original = try XCTUnwrap(try JSONSerialization.jsonObject(with: wire()) as? [String: Any])
         for (end, sourceCount, shownCount) in [("2027-01-03", 1, 1), ("2027-01-09", 7, 7), ("2027-02-02", 31, 7)] {

@@ -96,17 +96,18 @@ def widget_snapshot(request):
     # A shared speaker must reject accidental use of personal credentials.
     if personal and request.GET.get("scope") == "shared":
         return unauthorized()
-    if (set(request.GET) - {"from", "days", "appearance", "scope"}
+    if (set(request.GET) - {"from", "days", "appearance", "scope", "assignment"}
             or request.GET.get("scope", "shared") != "shared"
             or not _single_values(request)
-            or request.GET.get("appearance", "1") != "1"):
+            or request.GET.get("appearance", "1") != "1"
+            or request.GET.get("assignment", "1") != "1"):
         return _invalid_query()
     own_private_events = "private_events_opt_in" in member.capabilities and WidgetPrivateEvents.objects.filter(
         device_id=_id(login), device__member=member, device__scope=Scope.PERSONAL_WIDGET,
         device__revoked_at__isnull=True, device__member__active=True, device__member__user__is_active=True,
     ).exists()
     return shared_snapshot(request, member, own_private_tasks=personal,
-                           own_private_events=own_private_events)
+                           own_private_events=own_private_events, include_assignment=request.GET.get("assignment") == "1")
 
 
 # --- Assistant (shared create/complete, optionally own private events) -----
