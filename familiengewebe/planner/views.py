@@ -14,7 +14,7 @@ from .models import Membership, Event, Task, ShoppingItem, ChangeNotice
 from .forms import EventForm, TaskForm, ShoppingForm, CompletionForm, PreparationForm
 from .services import create_preparation, task_context, by_responsibility, reply_deadlines
 from .services import has_open_duplicate, shopping_suggestions
-from .services import (set_responsibility, membership, visible, ordered_tasks, calendar, task_deadlines,
+from .services import (assign_responsibility, set_responsibility, membership, visible, ordered_tasks, calendar, task_deadlines,
                        create_entry, completion, update_event, update_item, remove_item, OperationConflict,
                        occurrence_form, occurrence_form_changes, occurrence_changes, event_form_changes)
 from .calendar_core import expand, local_instant, HOUSEHOLD_ZONE, SERIES_HORIZON, SeriesLimit
@@ -316,6 +316,11 @@ def mark(request, household_id, kind, item_id):
     return redirect(url)
 
 
+def _assignment_members(member):
+    return Membership.objects.filter(household_id=member.household_id, active=True,
+        user__is_active=True).select_related("user").order_by("user__first_name", "pk")
+
+
 @login_required
 @require_http_methods(["GET", "POST"])
 def responsibility(request, household_id, item_id, kind="task"):
@@ -323,8 +328,6 @@ def responsibility(request, household_id, item_id, kind="task"):
     model = {"task": Task, "shopping": ShoppingItem}.get(kind)
     if model is None:
         raise Http404
-    if request.method == "GET" and kind != "shopping":
-        return HttpResponseNotAllowed(["POST"])
     try:
         start, _, mode = _window(request)
         section = _section(request)
@@ -336,12 +339,16 @@ def responsibility(request, household_id, item_id, kind="task"):
                                     pk=item_id, done=False)
             return render(request, "planner/item_responsibility.html", {
                 "household": member.household, "member_id": member.pk, "item": row, "kind": kind,
-                "nav_query": _navigation(start, mode, section, query), "section": section, "back_url": url})
+                "nav_query": _navigation(start, mode, section, query), "section": section, "back_url": url,
+                "assignment_members": _assignment_members(member)})
         action = request.POST.get("action")
-        if action not in ("claim", "release"):
+        revision = int(request.POST.get("revision", ""))
+        if action == "assign":
+            ok = assign_responsibility(member, item_id, revision, int(request.POST.get("assignee", "")), model=model)
+        elif action in ("claim", "release"):
+            ok = set_responsibility(member, item_id, revision, action == "claim", model=model)
+        else:
             raise ValueError
-        ok = set_responsibility(member, item_id, int(request.POST.get("revision", "")),
-                                action == "claim", model=model)
     except (ValueError, OverflowError):
         return HttpResponse("Ungültige Änderung", status=400)
     return redirect(url if ok else url + "&notice=changed")
@@ -405,7 +412,7 @@ def item_detail(request, household_id, kind, item_id):
     row = get_object_or_404(model, pk=item_id, owner=member)
     nav = _navigation(start, mode, section, query)
     context = {"household": member.household, "member_id": member.pk, "item": row, "kind": kind,
-               "nav_query": nav, "section": section,
+               "nav_query": nav, "section": section, "assignment_members": _assignment_members(member),
                # Finished repetitions are history and keep their date.
                "can_clear_due": row.due is not None and not (
                    kind == "task" and row.done and row.frequency != "none"),
@@ -458,6 +465,13 @@ def _project(rows, fields):
     rows = list(rows[:51])
     return {"items": [{key: (str(getattr(row, key)) if key == "id" else getattr(row, key))
                        for key in fields} for row in rows[:50]], "truncated": len(rows) > 50}
+
+
+def _list_projection(rows, fields, include_assignment):
+    if include_assignment:
+        rows = rows.select_related("assignee__user")
+        fields += ("assignment",)
+    return _project(rows, fields)
 
 
 @login_required
@@ -535,7 +549,7 @@ def _daily_plan(member, start, end, events, projection, *, shared_only):
     return result
 
 
-def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks=False, own_private_events=False, calendar_only=False, query="", include_task_deadlines=False, include_day_plan=False):
+def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks=False, own_private_events=False, calendar_only=False, query="", include_task_deadlines=False, include_day_plan=False, include_assignment=False):
     """Shared projection with separately authorized, opt-in personal categories."""
     try:
         start, end = _window(request, snapshot=True)
@@ -579,12 +593,14 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
         if appearance_fields:
             attach_plan_list_appearance(result, member, shared_only=not own_private_events)
         return JsonResponse(result)
+    tasks = ordered_tasks(member, shared_only=not own_private_tasks).filter(done=False)
+    shopping = visible(ShoppingItem, member, shared_only=True).filter(done=False).select_related("owner")
     response = JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin",
         "events": projected,
-        "tasks": _project(ordered_tasks(member, shared_only=not own_private_tasks).filter(done=False),
-                          ("id", "title", "due", "revision") + appearance_fields),
-        "shopping": _project(visible(ShoppingItem, member, shared_only=True).filter(done=False).select_related("owner"),
-                             ("id", "title", "quantity", "revision") + appearance_fields)})
+        "tasks": _list_projection(tasks, ("id", "title", "due", "revision") + appearance_fields,
+                                  include_assignment and not offline_editing),
+        "shopping": _list_projection(shopping, ("id", "title", "quantity", "revision") + appearance_fields,
+                                     include_assignment and not offline_editing)})
     if offline_editing:
         # Web-only capability hint, without changing the exact shared JSON contract.
         response["X-Familiengewebe-Offline-Editable"] = ",".join(sorted({

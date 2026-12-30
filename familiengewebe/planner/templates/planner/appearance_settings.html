@@ -22,7 +22,7 @@
 </section>
 {% else %}
 <section class="panel settings-panel">
-  <h2>Meine Farbe</h2><p>Eigene Einträge ohne individuelle Farbe übernehmen diese Farbe. Andere Mitglieder wählen ihre eigene.</p>
+  <h2>Meine Farbe</h2><p>Eigene Einträge ohne individuelle Farbe übernehmen diese Farbe. Auch dir zugewiesene Aufgaben und Einkäufe zeigen deine persönliche Farbe. Andere Mitglieder wählen ihre eigene.</p>
   <form method="post">{% csrf_token %}<input type="hidden" name="action" value="personal">
     <label for="personal-color">Persönliche Farbe (leer = neutral)</label>
     <div class="color-choice"><input id="personal-color" name="color" maxlength="7" pattern="#[0-9a-fA-F]{6}" value="{{ member.display_color }}" placeholder="#RRGGBB" data-color-field></div>

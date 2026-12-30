@@ -120,3 +120,17 @@ def attach_plan_list_appearance(result, member, *, shared_only):
             row = by_identity.get((item["id"], item["revision"]))
             if row is not None:
                 item["appearance"] = presentation(row)
+
+def assignment_presentation(entry):
+    """Responsibility for an already-authorized list entry; no member IDs."""
+    if entry.visibility != "shared":
+        return {"state": "private", "label": "", "color": ""}
+    if not entry.assignee_id:
+        return {"state": "unassigned", "label": "Unbesetzt", "color": ""}
+    assignee = entry.assignee
+    if (not assignee.active or not assignee.user.is_active
+            or assignee.household_id != entry.owner.household_id):
+        return {"state": "unavailable", "label": "Zuständigkeit prüfen", "color": ""}
+    color = assignee.display_color
+    return {"state": "assigned", "label": assignee.user.first_name.strip() or "Familienmitglied",
+            "color": color.upper() if valid_color(color) else ""}

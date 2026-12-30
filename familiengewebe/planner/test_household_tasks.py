@@ -50,7 +50,7 @@ class DailyPlanTests(TestCase):
         task = Task.objects.create(owner=self.author, title="Claim", due=self.day)
         url = reverse("responsibility", args=[self.home, task.pk])
         self.client.force_login(self.other.user)
-        self.assertEqual(self.client.get(url).status_code, 405)
+        self.assertContains(self.client.get(url), 'Zuweisen an')
         self.assertEqual(self.client.post(url, {"action":"claim", "revision":1}).status_code, 302)
         task.refresh_from_db()
         self.assertEqual((task.assignee, task.owner), (self.other, self.author))
@@ -65,6 +65,28 @@ class DailyPlanTests(TestCase):
         self.assertIsNone(task.assignee_id)
         self.assertFalse(set_responsibility(self.author, task.pk, 5, True))
         self.assertFalse(set_responsibility(self.other, task.pk, 5, True))
+
+    def test_owner_task_edit_has_assignment_without_username_leak(self):
+        task = Task.objects.create(owner=self.author, title="Assign")
+        page = self.client.get(reverse("item_detail", args=[self.home, "task", task.pk]))
+        self.assertContains(page, 'Zuweisen an')
+        self.assertContains(page, 'name="assignee"')
+        self.assertContains(page, '>Du</option>')
+        self.assertNotContains(page, '>' + self.other.user.username + '</option>')
+
+    def test_assign_shared_task_to_another_member(self):
+        task = Task.objects.create(owner=self.author, title="Assign")
+        url = reverse("responsibility", args=[self.home, task.pk])
+        self.client.post(url, {"action": "assign", "revision": 1, "assignee": self.other.pk})
+        task.refresh_from_db()
+        self.assertEqual((task.assignee_id, task.revision), (self.other.pk, 2))
+        self.client.post(url, {"action": "assign", "revision": 1, "assignee": self.author.pk})
+        task.refresh_from_db()
+        self.assertEqual(task.assignee_id, self.other.pk)
+        outside = Membership.objects.create(user=self.author.user, household=Household.objects.create(name="Elsewhere"))
+        self.client.post(url, {"action": "assign", "revision": 2, "assignee": outside.pk})
+        task.refresh_from_db()
+        self.assertEqual((task.assignee_id, task.revision), (self.other.pk, 2))
 
     def test_foreign_household_done_and_private_excluded(self):
         outside = Membership.objects.create(user=self.author.user, household=Household.objects.create(name="Z"))

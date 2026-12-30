@@ -254,3 +254,15 @@ Aktualisierungen am Tag](https://developer.apple.com/documentation/widgetkit/kee
 etwa alle 15 bis 60 Minuten. Noch kürzere Abstände würden dieses Kontingent nur
 früher verbrauchen. Die Abrufzeit steht jetzt auch dann im Widget, wenn weitere
 Termine nicht hineinpassen.
+
+### Zuständigkeit (Scriptable V12.7)
+
+Aufgaben und Einkäufe zeigen den Namen des Zuständigen und dessen aktuell
+gewählte persönliche Farbe. Unbesetzte Einträge bleiben im Widget unverändert und benötigen keinen zusätzlichen Platz.
+Die Auswahl erfolgt in der Web-App über die Zuständigkeit am Eintrag;
+„Übernehmen“ und „Freigeben“ bleiben erhalten. Nur aktive Mitglieder desselben
+Haushalts können zugewiesen werden. Eintragsfarben und Fälligkeit bleiben
+unabhängige Metadaten; die Widgets stellen bei zugewiesenen Einträgen die
+Zuständigkeitsfarbe heraus. Alle Geräte-Clients fragen die optionale
+`assignment=1`-Projektion an; bei einer definitiven Altserver-Ablehnung
+(`400 invalid_query`) nutzen sie die bisherige Projektion weiter.

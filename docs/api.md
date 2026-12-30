@@ -314,3 +314,13 @@ Standard; `none`). Eine bekannte Mail liefert `known` mit derselben
 event_id statt eines zweiten Termins. 400 `invalid_fields` nennt die
 Feldfehler, 409 Konflikt bei gleicher Operations-ID mit anderen Angaben,
 413 zu groß.
+
+### Optionale Zuständigkeit im Geräte-Widget
+
+Nur `GET /api/v1/widget/snapshot/?assignment=1` erweitert die bereits autorisierten,
+offenen Aufgaben und Einkäufe um `assignment: {state, label, color}`.
+`state` ist `assigned`, `unassigned`, `unavailable` oder `private`.
+Die Farbe ist die aktuell gewählte persönliche Farbe des aktiven Zuständigen
+(`#RRGGBB` oder leer), unabhängig von der Eintragsfarbe. Mitglieds-IDs,
+E-Mail-Adressen und Paletten fehlen im Vertrag. Ohne Opt-in bleiben die
+bestehenden Projektionen unverändert; dies ist keine Schreibberechtigung.

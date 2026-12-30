@@ -396,6 +396,28 @@ def set_responsibility(member, item_id, revision, take, *, model=Task):
     return True
 
 
+@transaction.atomic
+def assign_responsibility(member, item_id, revision, target_id, *, model=Task):
+    """Assign a shared open entry; the author or current assignee may reassign it."""
+    if (model not in (Task, ShoppingItem) or not 1 <= revision < 2147483647
+            or type(target_id) is not int or not 1 <= target_id < 9223372036854775807):
+        raise ValueError("Invalid assignment")
+    active = Membership.objects.filter(household_id=member.household_id,
+                                       active=True, user__is_active=True)
+    if not active.filter(pk=member.pk).exists() or not active.filter(pk=target_id).exists():
+        return False
+    row = model.objects.filter(pk=item_id, owner__household_id=member.household_id,
+                              visibility="shared", done=False, revision=revision).filter(
+                                  Q(assignee__isnull=True) | Q(assignee=member) | Q(owner=member))
+    if row.filter(assignee_id=target_id).exists():
+        return True
+    if not row.update(assignee_id=target_id, revision=F("revision") + 1):
+        return False
+    enqueue_change(member, model, action="assigned", entry_id=item_id,
+                   is_shared=True, assignee_id=target_id)
+    return True
+
+
 def _mark_rescheduled(previous, changes):
     schedule = {"start", "end", "start_at", "end_at", "zone", "frequency", "repeat_count",
                 "cancelled_dates", "occurrence_overrides", "removed", "due", "due_time",

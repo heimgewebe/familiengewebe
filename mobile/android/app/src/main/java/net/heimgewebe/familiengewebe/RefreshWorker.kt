@@ -44,38 +44,51 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                 var raw: String? = null
                 var status = "Verbindung nicht verfügbar"
                 try {
-                    val connection = snapshotWithAppearance(config.url).toURL().openConnection() as HttpsURLConnection
-                    try {
-                        connection.instanceFollowRedirects = false
-                        connection.connectTimeout = 8_000
-                        connection.readTimeout = 8_000
-                        connection.useCaches = false
-                        connection.requestMethod = "GET"
-                        connection.setRequestProperty("Accept", "application/json")
-                        val basic = Base64.getEncoder().encodeToString(
-                            (config.login + ":" + config.secret).toByteArray(Charsets.US_ASCII))
-                        connection.setRequestProperty("Authorization", "Basic " + basic)
-                        when (connection.responseCode) {
-                            200 -> {
-                                val data = connection.inputStream.use { input ->
-                                    val out = ByteArrayOutputStream()
-                                    val buffer = ByteArray(8192)
-                                    while (true) {
-                                        val n = input.read(buffer)
-                                        if (n < 0) break
-                                        require(out.size() + n <= MAX_BYTES)
-                                        out.write(buffer, 0, n)
+                    for (assignment in listOf(true, false)) {
+                        val connection = snapshotWithAppearance(config.url, assignment).toURL().openConnection() as HttpsURLConnection
+                        try {
+                            connection.instanceFollowRedirects = false
+                            connection.connectTimeout = 8_000
+                            connection.readTimeout = 8_000
+                            connection.useCaches = false
+                            connection.requestMethod = "GET"
+                            connection.setRequestProperty("Accept", "application/json")
+                            val basic = Base64.getEncoder().encodeToString(
+                                (config.login + ":" + config.secret).toByteArray(Charsets.US_ASCII))
+                            connection.setRequestProperty("Authorization", "Basic " + basic)
+                            when (connection.responseCode) {
+                                200 -> {
+                                    val data = connection.inputStream.use { input ->
+                                        val out = ByteArrayOutputStream()
+                                        val buffer = ByteArray(8192)
+                                        while (true) {
+                                            val n = input.read(buffer)
+                                            if (n < 0) break
+                                            require(out.size() + n <= MAX_BYTES)
+                                            out.write(buffer, 0, n)
+                                        }
+                                        out.toString("UTF-8")
                                     }
-                                    out.toString("UTF-8")
+                                    Snapshot.parse(data)
+                                    raw = data
+                                    status = "Aktualisiert"
                                 }
-                                Snapshot.parse(data)
-                                raw = data
-                                status = "Aktualisiert"
+                                400 -> if (assignment && connection.errorStream?.use { input ->
+                                    val bytes = ByteArray(1025)
+                                    var count = 0
+                                    while (count < bytes.size) {
+                                        val read = input.read(bytes, count, bytes.size - count)
+                                        if (read < 0) break
+                                        count += read
+                                    }
+                                    count <= 1024 && runCatching { org.json.JSONObject(String(bytes, 0, count, Charsets.UTF_8)).optString("error") == "invalid_query" }.getOrDefault(false)
+                                } == true) continue else { status = "Serverantwort nicht nutzbar" }
+                                401, 403 -> status = "Gerätezugang ungültig oder widerrufen"
+                                else -> status = "Serverantwort nicht nutzbar"
                             }
-                            401, 403 -> status = "Gerätezugang ungültig oder widerrufen"
-                            else -> status = "Serverantwort nicht nutzbar"
-                        }
-                    } finally { connection.disconnect() }
+                        } finally { connection.disconnect() }
+                        break
+                    }
                 } catch (_: Exception) { /* Never log the endpoint, credential or response. */ }
                 WidgetStore.finish(applicationContext, attempt, raw, status)
             }

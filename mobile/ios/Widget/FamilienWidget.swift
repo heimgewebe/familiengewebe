@@ -131,8 +131,8 @@ struct FamilyWidgetView: View {
                         } else {
                             HStack(alignment: .top) {
                                 group("Termine", data.events, count: 1)
-                                group("Aufgaben", data.tasks, count: 1)
-                                group("Einkauf", data.shopping, count: 1)
+                                group("Aufgaben", data.tasks, count: 1, colors: data.taskColors)
+                                group("Einkauf", data.shopping, count: 1, colors: data.shoppingColors)
                             }
                         }
                     }
@@ -210,14 +210,21 @@ struct FamilyWidgetView: View {
         }
     }
 
-    private func group(_ label: String, _ values: [String], count: Int) -> some View {
+    private func group(_ label: String, _ values: [String], count: Int, colors: [UInt32?] = []) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.caption).bold()
             if values.isEmpty {
                 Text("–").font(.caption2)
             } else {
-                ForEach(Array(values.prefix(count).enumerated()), id: \.offset) { _, value in
-                    Text(value).font(.caption2).lineLimit(2)
+                ForEach(Array(values.prefix(count).enumerated()), id: \.offset) { index, value in
+                    HStack(spacing: 4) {
+                        if index < colors.count, let rgb = colors[index] {
+                            Circle().fill(Color(red: Double((rgb >> 16) & 255) / 255,
+                                green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255))
+                                .frame(width: 8, height: 8).accessibilityHidden(true)
+                        }
+                        Text(value).font(.caption2).lineLimit(2)
+                    }
                 }
             }
         }

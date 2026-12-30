@@ -11,7 +11,7 @@ from django.urls import reverse
 
 from .forms import ShoppingForm
 from .models import ChangeNotice, Event, Household, Membership, ShoppingItem, Task
-from .services import (completion, create_entry, remove_item, set_responsibility,
+from .services import (assign_responsibility, completion, create_entry, remove_item, set_responsibility,
                        update_item)
 from .tests import PlannerClient
 
@@ -162,6 +162,27 @@ class ListEditChangesTests(TestCase):
         with self.settings(ALLOWED_HOSTS=["family.example.invalid"]):
             call_command("family_changes", member_id=member.pk, stdout=out)
         return json.loads(out.getvalue())
+
+    def test_assignment_notice_is_recipient_specific_and_still_current(self):
+        for model, category, label in ((Task, "tasks", "Aufgabe"),
+                                       (ShoppingItem, "shopping", "Einkaufsartikel")):
+            row = model.objects.create(owner=self.a, title="Synthetic responsibility")
+            self.assertTrue(assign_responsibility(self.a, row.pk, 1, self.b.pk, model=model))
+            self.assertIn(label + " dir zugewiesen", self.render_notice(self.b)["body"])
+            self.assertNotIn("Synthetic responsibility", self.render_notice(self.b)["body"])
+            self.assertIn(label + " zugewiesen", self.render_notice(self.c)["body"])
+            self.assertNotIn("dir zugewiesen", self.render_notice(self.c)["body"])
+            self.b.notify_entry_titles = True
+            self.b.save(update_fields=["notify_entry_titles"])
+            self.assertIn(label + " dir zugewiesen: Synthetic responsibility", self.render_notice(self.b)["body"])
+            self.assertTrue(assign_responsibility(self.a, row.pk, 2, self.c.pk, model=model))
+            self.assertNotIn("dir zugewiesen", self.render_notice(self.b)["body"])
+            self.assertIn(label + " dir zugewiesen", self.render_notice(self.c)["body"])
+            self.assertNotIn("Synthetic responsibility", json.dumps(
+                ChangeNotice.objects.get(member=self.b, category=category).details))
+            ChangeNotice.objects.all().delete()
+            self.b.notify_entry_titles = False
+            self.b.save(update_fields=["notify_entry_titles"])
 
     def test_change_details_are_personal_opt_in_and_currently_shared(self):
         item = ShoppingItem.objects.create(owner=self.a, title="Milch")

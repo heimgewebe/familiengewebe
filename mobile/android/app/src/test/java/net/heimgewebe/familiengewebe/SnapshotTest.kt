@@ -33,6 +33,11 @@ class SnapshotTest {
         "events":{"items":[{"title":"Termin","all_day":false,"start_at":"2027-01-02T08:30:00Z"}],"truncated":false,"invalid_count":0},
         "tasks":{"items":[{"title":"Aufgabe"}],"truncated":true},
         "shopping":{"items":[{"title":"Milch","quantity":"2 l"}],"truncated":false}}"""
+    @Test fun assignmentNameAndColor() {
+        val parsed = Snapshot.parse(raw.replace("\"title\":\"Aufgabe\"", "\"title\":\"Aufgabe\",\"assignment\":{\"state\":\"assigned\",\"label\":\"Nicole\",\"color\":\"#00AABB\"}"))
+        assertEquals(listOf("Aufgabe · Nicole"), parsed.tasks)
+        assertEquals(0x00AABBL, parsed.taskChips.single().mark.rgb)
+    }
     @Test fun projectionAndIncompleteFlag() {
         val parsed = Snapshot.parse(raw)
         assertEquals(listOf("02.01. 09:30 · Termin"), parsed.events)
@@ -72,7 +77,8 @@ class SnapshotTest {
         assertEquals("https://family.invalid:8443/?section=calendar", widgetPage(url, WidgetSection.CALENDAR).toString())
         assertEquals("https://family.invalid:8443/?section=tasks", widgetPage(url, WidgetSection.TASKS).toString())
         assertEquals("https://family.invalid:8443/?section=shopping", widgetPage(url, WidgetSection.SHOPPING).toString())
-        assertEquals("$url?appearance=1", snapshotWithAppearance(url).toString())
+        assertEquals("$url?appearance=1&assignment=1", snapshotWithAppearance(url).toString())
+        assertEquals("$url?appearance=1", snapshotWithAppearance(url, false).toString())
         assertThrows(Exception::class.java) { widgetPage("$url?pw=x", WidgetSection.CALENDAR) }
     }
     @Test fun customColorsAndImportanceAreAdditive() {
