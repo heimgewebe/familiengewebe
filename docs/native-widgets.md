@@ -224,12 +224,13 @@ Die V11-Regel, einen leeren Kalender bei vollständigen Listen bewusst
 aufzublähen, ist damit überholt. Die echte Größen- und Textmessung
 obliegt weiterhin Scriptable/iOS; die sichtbare Abnahme erfolgt auf
 iPhone und iPad.
-V12.1 zeigt zusätzlich `+X weitere Kalendereinträge`, wenn außerhalb
-der sichtbaren Tagesleiste noch projizierte Termine oder Aufgabenfristen
-liegen. Diese Zahl zählt Kalendereinträge je Tag, nicht eindeutige
-mehrtägige Termine; leere Tage werden nicht gezählt. Der Hinweis erhält
-einen eigenen konservativen Höhenanteil. Die globalen
-Unvollständigkeitskennzeichen des Server-Snapshots bleiben erhalten.
+V12.8 verzichtet auf den globalen Hinweis `+X weitere Kalendereinträge`
+für außerhalb der sichtbaren Tagesleiste liegende Termine oder Aufgabenfristen.
+Der Platz steht stattdessen den tatsächlich sichtbaren Terminen und Listen
+zur Verfügung; die Höhenauswahl bleibt nachfragebasiert. Die lokalen
+Überlaufhinweise innerhalb eines sichtbaren Tages sowie in den Listen,
+die Abrufzeit und die Unvollständigkeitskennzeichen des Server-Snapshots
+bleiben erhalten.
 V12.2 berechnet die Zahl sichtbarer Tageschips aus dem konservativen
 Höhenbedarf von Datumskopf, ein- oder zweizeiligen Chips und einem
 gegebenenfalls benötigten Überlaufhinweis. Die Planung und Darstellung

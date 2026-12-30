@@ -26,7 +26,7 @@ const ctx = vm.createContext({
   Device: { screenSize: () => ({width:820,height:1180}) },
   Keychain: { contains: k => keychain.has(k), get: k => keychain.get(k) }
 });
-vm.runInContext(body + '\nthis.api={nextRefresh, project, planDays, planTasks, listPlans, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, hiddenCalendarEntries, dayCellPlan, adaptiveMetrics, listRowBudget, orderedEvents, formatTaskLine, fetchSnapshot, berlinDate};', ctx);
+vm.runInContext(body + '\nthis.api={nextRefresh, project, planDays, planTasks, listPlans, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, dayCellPlan, adaptiveMetrics, listRowBudget, orderedEvents, formatTaskLine, fetchSnapshot, berlinDate};', ctx);
 const api = ctx.api;
 const now = new Date('2026-03-29T10:00:00Z'); // Berlin DST transition
 const group = (items = [], truncated = false) => ({items,truncated});
@@ -424,7 +424,7 @@ test('asymmetric demand can choose stacked sections or allocate wider shopping s
   assert.ok(p[1].plan.shown>=4);
   assert.ok(m.listStyle.layout==='vertical'||p[1].width>=p[0].width);
 });
-test('calendar entries outside visible iPhone days have an explicit overflow label',()=>{
+test('later calendar entries do not consume visible layout space with a global overflow label',()=>{
   const screen={width:393,height:852};
   const d=api.project({...snapshot([
     allDay('Langer Kalendereintrag Nummer eins','2026-03-29','2026-03-30'),
@@ -435,13 +435,19 @@ test('calendar entries outside visible iPhone days have an explicit overflow lab
   try {
     const m=api.adaptiveMetrics(d,'large',screen),cells=api.planDays(d.days,m.width);
     assert.equal(cells.length,4);
-    assert.equal(api.hiddenCalendarEntries(d,cells),1);
+    assert.equal(d.days.slice(cells.length).reduce((n,day)=>n+api.dayEntries(day).length,0),1);
+    const baseline=api.project({...snapshot([
+      allDay('Langer Kalendereintrag Nummer eins','2026-03-29','2026-03-30'),
+      allDay('Langer Kalendereintrag Nummer zwei','2026-03-30','2026-03-31')
+    ],[{title:'Aufgabe'}],[{title:'Einkauf'}]),to_exclusive:'2026-04-29'},now);
     const labelsShown=labels(widget(d,'large'));
-    assert.ok(labelsShown.some(t=>t.startsWith('+1 weitere Kalendereinträge')));
+    assert.deepEqual(labelsShown,labels(widget(baseline,'large')));
+    assert.deepEqual(json(m),json(api.adaptiveMetrics(baseline,'large',screen)));
+    assert.ok(!labelsShown.some(t=>t.includes('weitere Kalendereinträge')));
     assert.ok(!labelsShown.includes('Langer Kalendereintrag Nummer sieben'));
     const base=api.widgetMetrics('large',screen);
     const extra=m.listStyle.layout==='vertical'?24:16;
-    assert.ok(m.height+m.taskRows*Math.ceil(m.listStyle.font*1.5+10)+extra+16<=base.height+28*4);
+    assert.ok(m.height+m.taskRows*Math.ceil(m.listStyle.font*1.5+10)+extra<=base.height+28*4);
     const empty=api.project({...snapshot(),to_exclusive:'2026-04-29'},now);
     assert.ok(!labels(widget(empty,'large')).some(x=>x.includes('Kalendereinträge')));
   } finally {ctx.Device.screenSize=old;}
@@ -465,7 +471,7 @@ test('Codex counterexample reserves space for the date header, multiline chips a
   } finally {ctx.Device.screenSize=old;}
 });
 
-test('compact calendar overflow reuses metadata space without erasing today',()=>{
+test('compact widgets preserve today and fetch time without a global calendar overflow summary',()=>{
   const screen={width:393,height:852};
   const today={title:'Termin heute',start:'2026-03-29',end:'2026-03-30',start_at:'2026-03-29T12:30:00Z',all_day:false};
   const distant=allDay('Späterer Termin','2026-04-20','2026-04-21');
@@ -479,7 +485,9 @@ test('compact calendar overflow reuses metadata space without erasing today',()=
       assert.ok(base.includes('Termin heute'));
       assert.ok(result.includes('Termin heute'),family+' retains today');
       assert.ok(result.some(t=>t.includes('14:30')));
-      assert.ok(result.some(t=>/^\+1 weitere (Termine )?· .*\d{2}:\d{2}/.test(t)),family+' shows overflow and fetch time');
+      assert.deepEqual(result,base,family+' later calendar entries take no row or metadata space');
+      assert.ok(result.some(t=>/\d{2}\.\d{2}\.?.*\d{2}:\d{2}/.test(t)),family+' shows fetch time');
+      assert.ok(!result.some(t=>/^\+1 weitere (Termine )?· /.test(t)));
       assert.ok(!result.includes('Späterer Termin'));
     }
   } finally {ctx.Device.screenSize=old;}
