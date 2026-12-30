@@ -5,7 +5,7 @@
 // Version 12: content-driven layout and local overflow.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 12.8;
+const VERSION = 12.9;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -13,6 +13,7 @@ const LEGACY_KEYS = [
 ];
 const DAY = 86400000;
 const WEEKDAY = new Intl.DateTimeFormat('de-DE', { weekday: 'short', timeZone: 'UTC' });
+const MONTH = new Intl.DateTimeFormat('de-DE', { month: 'long', timeZone: 'UTC' });
 const CLOCK = new Intl.DateTimeFormat('de-DE', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Europe/Berlin' });
 const STAMP = new Intl.DateTimeFormat('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Berlin' });
 const BERLIN = new Intl.DateTimeFormat('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'Europe/Berlin' });
@@ -155,6 +156,7 @@ function project(raw, now = new Date()) {
       quantity: typeof item.quantity === 'string' ? item.quantity.trim().replace(/\s+/g, ' ').slice(0, 100) : '', appearance: entryAppearance(item, now), ...(entryAssignment(item) ? {assignment: entryAssignment(item)} : {}) }));
   return { days, tasks, shopping, fetchedAt: +now, tasksTruncated: raw.tasks.truncated,
     shoppingTruncated: raw.shopping.truncated,
+    calendarIncomplete: eventIncomplete,
     incomplete: eventIncomplete || raw.tasks.truncated || raw.shopping.truncated };
 }
 async function fetchSnapshot(c) {
@@ -284,27 +286,29 @@ function orderedEvents(d) {
   return [...d.events].sort((a,b) => Number(b.next) - Number(a.next) || Number(a.past) - Number(b.past));
 }
 function dayEntries(d) { return [...orderedEvents(d), ...d.deadlines]; }
-function minimumDayWidth(d) {
+// Size each day from its own content, never from unused screen width.
+function minimumDayWidth(d, monthLabel = '') {
   const entries = dayEntries(d);
-  if (!entries.length) return 34;
-  const longest = entries.reduce((n, e) => Math.max(n, [...e.title].length), 0);
-  return longest > 22 ? 110 : longest > 12 ? 94 : 80;
+  const monthWidth = monthLabel ? estimatedTaskTextWidth(monthLabel,10)+12 : 0;
+  if (!entries.length) return Math.max(34, monthWidth);
+  const dateWidth = estimatedTaskTextWidth(WEEKDAY.format(d.date).replace(/\.$/,'')+' '+d.date.getUTCDate()+'.',12)+12;
+  const entryWidth = entries.reduce((n,e) => {
+    const title = estimatedTaskTextWidth(e.title,11)+22;
+    const time = estimatedTaskTextWidth((e.appearance?.near||e.appearance?.overdue?'! ':e.appearance?.important?'★ ':'')+(e.next?'→ ':'')+e.time,9)+22;
+    return Math.max(n, Math.min(140,title), time);
+  },0);
+  return Math.max(52, monthWidth, dateWidth, entryWidth, entries.length>1?65:0);
 }
 function planDays(days, budget) {
   const cells = [];
-  let used = 0;
+  let used = 0, month = '';
   for (const d of days) {
-    const width = Math.min(minimumDayWidth(d), budget);
+    const key = d.date.getUTCFullYear()+'-'+d.date.getUTCMonth();
+    const monthLabel = key===month ? '' : MONTH.format(d.date);
+    const width = Math.min(minimumDayWidth(d,monthLabel), budget);
     const cost = width + (cells.length ? GAP : 0);
     if (used + cost > budget) break;
-    cells.push({ day: d, width }); used += cost;
-  }
-  const recipients = cells.filter(c => dayEntries(c.day).length);
-  const targets = recipients.length ? recipients : cells;
-  if (targets.length) {
-    const spare = Math.max(0, Math.floor(budget - used));
-    const each = Math.floor(spare / targets.length);
-    targets.forEach((c, i) => { c.width += each + (i < spare % targets.length ? 1 : 0); });
+    cells.push({ day: d, width, monthLabel }); used += cost; month=key;
   }
   return cells;
 }
@@ -323,7 +327,7 @@ function formatShoppingLine(item) {
 // Conservative vertical estimates, including text leading, chip padding,
 // inter-stack gaps and the date header. A hidden-entry line consumes space
 // before an entry is counted as visible, not after layout is decided.
-const DAY_HEADER = 64, DAY_COMPACT_HEADER = 24;
+const DAY_HEADER = 52, DAY_COMPACT_HEADER = 32;
 const DAY_COMPACT_THRESHOLD = 110;
 const DAY_CHIP_ONE_LINE = 34, DAY_CHIP_TWO_LINES = 48, DAY_OVERFLOW = 16;
 function dayCellPlan(height,entryCount) {
@@ -338,7 +342,7 @@ function dayCellPlan(height,entryCount) {
   return {limit:0,titleLines,requiredHeight:header+DAY_OVERFLOW};
 }
 function dayHeightFor(visible,entryCount) {
-  return Math.max(118,DAY_HEADER+visible*DAY_CHIP_TWO_LINES+(visible<entryCount?DAY_OVERFLOW:0));
+  return Math.max(DAY_COMPACT_THRESHOLD,DAY_HEADER+visible*DAY_CHIP_TWO_LINES+(visible<entryCount?DAY_OVERFLOW:0));
 }
 function addDayCell(parent, cell, p, metrics, isFirst) {
   const d = cell.day, entries = dayEntries(d), occupied = entries.length > 0;
@@ -352,18 +356,14 @@ function addDayCell(parent, cell, p, metrics, isFirst) {
   col.setPadding(compact ? 4 : 6, occupied ? 5 : 3, compact ? 3 : 5, occupied ? 5 : 3);
   col.spacing = compact ? 1 : 2;
   const weekday = WEEKDAY.format(d.date).replace(/\.$/, '');
-  const dateLabel = `${d.date.getUTCDate()}.${d.date.getUTCMonth()+1}.`;
-  if (compact && occupied) {
-    txt(col, `${weekday} ${dateLabel}`, 10, isFirst ? p.accent : p.fg, true);
+  const dateLabel = `${d.date.getUTCDate()}.`;
+  if (occupied) {
+    txt(col, `${weekday} ${dateLabel}`, compact ? 10 : 12, isFirst ? p.accent : p.fg, true);
   } else {
-    txt(col, weekday, 11, isFirst ? p.accent : p.muted, true);
+    txt(col, weekday, 10, isFirst ? p.accent : p.muted, true);
+    txt(col, dateLabel, compact ? 11 : 14, isFirst ? p.accent : p.fg, true);
   }
-  if (compact && !occupied) {
-    txt(col, dateLabel, 11, isFirst ? p.accent : p.fg, true);
-  } else if (!compact) {
-    txt(col, `${d.date.getUTCDate()}.`, 20, isFirst ? p.accent : p.fg, true);
-    txt(col, `${d.date.getUTCMonth()+1}.`, 10, p.muted);
-  }
+  if (cell.monthLabel) txt(col, cell.monthLabel, 10, p.muted);
   if (!occupied) { col.addSpacer(); return; }
   const plan=dayCellPlan(metrics.height,entries.length);
   const limit=plan.limit;
@@ -491,7 +491,7 @@ function addList(parent, spec, p, compact, stamp = '', home = null, style = DEFA
   const metaFont = Math.max(10, style.font - 6);
   const separateOverflow = style.strictTitles && spec.width < 180;
   const more = overflowText(spec.items.length - spec.plan.shown, spec.truncated, !style.strictTitles && spec.width < 180);
-  if (spec.width >= 180 || !more) {
+  if (!more) {
     const count = spec.truncated ? `≥${spec.items.length+1}` : String(spec.items.length);
     header.addSpacer(4); txt(header, count, metaFont, p.muted);
   }
@@ -530,6 +530,10 @@ function listRowBudget(data, metrics, family) {
   const shopping = data.shopping.length || data.shoppingTruncated;
   return family === 'medium' && shopping ? 1 : Math.min(metrics.taskRows, family === 'medium' ? 2 : 12);
 }
+function listRowHeight(font) {
+  // Match the actual chip inset and inter-row spacing, with conservative leading.
+  return Math.ceil(font*1.35)+(font>TASK_FONT?8+5:4+3);
+}
 function adaptiveMetrics(data, family, screen) {
   const base=widgetMetrics(family,screen);
   if (!['large','extraLarge'].includes(family)) return base;
@@ -543,7 +547,8 @@ function adaptiveMetrics(data, family, screen) {
   const minCalendar=density===0 ? 70 : dayHeightFor(1,density);
   // Calendar grows only for real additional entries. Empty dates never
   // compete with readable task or shopping titles for vertical space.
-  const heights=(density===0?[70]:Array.from({length:Math.min(4,density)},(_,i)=>dayHeightFor(i+1,density)))
+  const shortSingle = density===1 && cells.every(c=>dayEntries(c.day).every(e=>estimatedTaskTextWidth(e.title,11)+22<=c.width));
+  const heights=(density===0?[70]:[...(shortSingle?[70]:[]),...Array.from({length:Math.min(4,density)},(_,i)=>dayHeightFor(i+1,density))])
     .filter(h=>h<=totalHeight-28);
   if (!heights.length) heights.push(Math.max(70,totalHeight-48));
   let best=null;
@@ -552,7 +557,7 @@ function adaptiveMetrics(data, family, screen) {
     for(const layout of (both?['horizontal','vertical']:['horizontal'])) {
       for(const font of [14,13,12]) {
         const listStyle={font,stacked:false,strictTitles:true,layout};
-        const rowHeight=Math.ceil(font*1.5+10);
+        const rowHeight=listRowHeight(font);
         // Existing combined height budget already reserves one heading and
         // timestamp. Reserve one extra heading for stacked lists, or a small
         // overflow footer for narrow side-by-side columns.
@@ -580,7 +585,7 @@ function addLists(parent, data, p, metrics, family, home) {
   const onlyShopping = !(data.tasks.length || data.tasksTruncated) && (data.shopping.length || data.shoppingTruncated);
   const rows = listRowBudget(data, metrics, family);
   const specs = listPlans(data, metrics.width, rows, metrics.listStyle);
-  const stamp = `${STAMP.format(new Date(data.fetchedAt))}${data.incomplete ? ' · unvollständig' : ''}`;
+  const stamp = `${STAMP.format(new Date(data.fetchedAt))}${data.calendarIncomplete ? ' · Kalenderdaten begrenzt' : ''}`;
   const box = parent.addStack();
   if (metrics.listStyle?.layout === 'vertical') { box.layoutVertically(); box.spacing=6; }
   else { box.layoutHorizontally(); box.topAlignContent(); box.spacing=LIST_GAP; }
@@ -618,8 +623,7 @@ function makeWidget(c, data, message, family) {
   const smallShopping = !metrics.taskRows && (data.shopping.length || data.shoppingTruncated);
   if (smallShopping) metrics.height = 70;
   const cells = planDays(data.days, metrics.width);
-  // The compact header + one chip + local overflow require 74pt.
-  // Reclaim four points from the flexible calendar/list gap, not an entry.
+  // Reserve the month header, one chip and local overflow on busy compact days.
   const compactMulti = metrics.height === 70 && cells.some(c => dayEntries(c.day).length > 1)
     && !['large','extraLarge'].includes(family);
   if (compactMulti) metrics.height=DAY_COMPACT_HEADER+DAY_CHIP_ONE_LINE+DAY_OVERFLOW;
@@ -637,7 +641,7 @@ function makeWidget(c, data, message, family) {
       txt(w, `Einkäufe${more ? ' · ' + more : ''}`, 10, p.accent, true);
       if (data.shopping.length) txt(w, data.shopping[0].title, 11, p.fg, false, 1);
     }
-    txt(w, `${STAMP.format(new Date(data.fetchedAt))}${data.incomplete ? ' · unvollständig' : ''}`, 9, p.muted);
+    txt(w, `${STAMP.format(new Date(data.fetchedAt))}${data.calendarIncomplete ? ' · Kalenderdaten begrenzt' : ''}`, 9, p.muted);
   }
   return w;
 }
