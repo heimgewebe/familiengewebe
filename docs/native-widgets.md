@@ -287,6 +287,25 @@ Pauschalwerts. Textbreiten und Zeilenhöhen bleiben Schätzungen mit Reserve,
 weil Scriptable keine Textmessung anbietet. Die sichtbare Abnahme erfolgt
 weiterhin auf dem Gerät.
 
+### Scriptable V14 – freie Höhe vervollständigt zuerst die sichtbaren Tage
+
+Anlass war die erste Sichtprüfung auf einem echten iPad: Unter den Listen blieb
+Platz frei, während ein Tag Einträge verbarg und einen Titel abschnitt.
+
+- Höhe, die die Listen nicht brauchen, geht an die Tage: zuerst vollständige
+  Titel, dann weitere Einträge. Ein zusätzlicher Tag am rechten Rand
+  soll keinen Eintrag kosten, für den unten noch Platz wäre.
+- Der höchste Tag behält 2 pt Reserve. Ohne sie staucht iOS genau diesen Tag:
+  Der Titel verliert eine Zeile, wird verkleinert und abgeschnitten. Flexible
+  Abstände haben auf iOS eine nicht dokumentierte Mindestlänge und werden nur
+  noch gezeichnet, wo sie sicher hineinpassen.
+- Titel brechen auch nach einem Bindestrich zwischen Buchstaben um.
+- Die Abrufzeit steht im letzten Listenkopf, der dafür breit genug ist.
+- Einzeilige Listeneinträge haben ihre natürliche Breite.
+
+Die Größen aus Apples Tabelle stimmen auf dem geprüften iPad Air: iPadOS
+zeichnet auf 715,5 × 342 pt und verkleinert das Ergebnis auf 627,5 × 300 pt.
+
 ### Zuständigkeit (Scriptable V12.7)
 
 Aufgaben und Einkäufe zeigen den Namen des Zuständigen und dessen aktuell

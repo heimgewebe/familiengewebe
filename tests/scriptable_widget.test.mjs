@@ -11,7 +11,8 @@ class Stack {
   constructor() { this.children = []; this.spacing = 0; }
   addStack() { const s = new Stack(); this.children.push(s); return s; }
   addText(text) { const t = { text, leftAlignText() { this.leftAligned = true; } }; this.children.push(t); return t; }
-  addSpacer(size) { this.children.push({spacer:size ?? 0}); }
+  // iOS does not document the least length of a flexible spacer; assume 8 pt.
+  addSpacer(size) { this.children.push({spacer:size ?? 8, flexible:size === undefined}); }
   layoutHorizontally() { this.horizontal = true; }
   layoutVertically() { this.horizontal = false; }
   centerAlignContent() {}
@@ -58,11 +59,21 @@ const checkLayout = (d, family, screen, note = '') => {
   assert.equal(calendar.cells.reduce((n,c)=>n+c.width,0)+4*(calendar.cells.length-1),box.width,note+' strip ends flush');
   assert.ok(lists,note+' lists keep room');
   assert.ok(drawnHeight(w)<=box.height+16,note+' nothing drawn below the widget');
+  for (const cell of w.children[0].children) assert.ok(drawnHeight({...cell,size:null})<=cell.size.height-1,note+' no day squeezes its text');
   const cells = w.children[0].children;
-  assert.equal(Math.max(...cells.map(cellContent)),calendar.height,note+' strip is as tall as its fullest day');
+  assert.equal(Math.max(...cells.map(cellContent))+2,calendar.height,note+' strip is as tall as its fullest day');
   for (const cell of calendar.cells) for (const chip of cell.chips || []) {
-    const word = Math.max(...chip.entry.title.split(' ').map(t=>api.textWidth(t,11,true)));
+    const word = Math.max(...chip.entry.title.split(/ |(?<=\p{L}-)(?=\p{L})/u).map(t=>api.textWidth(t,11,true)));
     assert.ok(Math.min(150,word,box.width-18)<=cell.width-18,note+' whole words in the calendar');
+  }
+  // Free height never remains below a visible day that hides or cuts an entry,
+  // unless a single long word needs more width than the day has.
+  const spare = box.height-6-calendar.height-lists.height;
+  for (const cell of calendar.cells) {
+    const hidden = api.dayEntries(cell.day).filter(e=>!(cell.chips || []).some(chip=>chip.entry===e && !chip.cut));
+    const fits = hidden.filter(e=>Math.max(...e.title.split(' ').map(t=>api.textWidth(t,11,true)))<=cell.width-18);
+    const chip = Math.max(0,...fits.map(e=>19+13.5*api.wrappedLines(e.title,cell.width-18,11,true)));
+    if (fits.length) assert.ok(spare+calendar.height<cellContent(cells[calendar.cells.indexOf(cell)])+2+chip,note+' free height completes the visible days');
   }
   const texts = labels(w);
   calendar.cells.forEach((cell,i)=>{
@@ -197,10 +208,12 @@ test('rows follow the free height: an emptier calendar gives lists more, and no 
       assert.ok(free<api.rowHeight(1,lists.font)+4,`${family}: ${free} pt left although titles are hidden`);
       return {shown:spec.plan.shown,height:calendar.height};
     });
-    assert.ok(shown[0].shown>=shown[1].shown && shown[1].shown>=shown[2].shown && shown[0].shown>shown[2].shown);
+    assert.ok(shown[0].shown>=shown[1].shown && shown[1].shown>=shown[2].shown);
+    // A taller strip costs titles once it takes a whole list row.
+    assert.ok(shown[0].shown>shown[2].shown || shown[2].height-shown[0].height<api.rowHeight(1,14)+4);
     assert.ok(shown[0].height<shown[1].height && shown[1].height<shown[2].height);
   }
-  assert.equal(api.planLayout(api.project(snapshot(),now),'extraLarge',IPAD).calendar.height,53);
+  assert.equal(api.planLayout(api.project(snapshot(),now),'extraLarge',IPAD).calendar.height,55);
 });
 
 test('open end shows ab and never expires early',()=>{
@@ -388,7 +401,7 @@ test('scales to the known canvas including landscape; unlisted screens use the n
     assert.equal(base.width,expected);
     assert.deepEqual(json(base),json(api.widgetMetrics('extraLarge',{width:height,height:width})));
     const {calendar,lists}=checkLayout(d,'extraLarge',{width,height});
-    assert.equal(calendar.height,53,'empty dates do not reserve height needed for lists');
+    assert.equal(calendar.height,55,'empty dates do not reserve height needed for lists');
     assert.ok(lists.specs.every(s=>s.plan.shown===s.items.length));
   }
   assert.deepEqual(json(api.widgetMetrics('large',{width:402,height:874})),json(api.widgetMetrics('large',IPHONE)));
@@ -401,9 +414,9 @@ test('bounded iPhone widgets give larger phones usable width',()=>{
     [390,844,158,338,354],[414,896,169,360,379],[430,932,170,364,382]
   ]) {
     const screen={width,height}, size=f=>json(api.widgetMetrics(f,screen));
-    assert.deepEqual(size('small'),{width:small-26,height:small-20});
-    assert.deepEqual(size('medium'),{width:medium-26,height:small-20});
-    assert.deepEqual(size('large'),{width:medium-26,height:largeHeight-20});
+    assert.deepEqual(size('small'),{width:small-26,height:small-18});
+    assert.deepEqual(size('medium'),{width:medium-26,height:small-18});
+    assert.deepEqual(size('large'),{width:medium-26,height:largeHeight-18});
     const d=api.project(snapshot([],Array.from({length:20},(_,i)=>({title:'Lange Aufgabe '+i})),
       [{title:'Artikel'}]),now);
     checkLayout(d,'large',screen);
@@ -416,7 +429,7 @@ test('iPhone sparse calendar gives six task and four shopping titles readable sp
   const shopping=['Lange Einkaufsliste','Milch kaufen','Ein Produkt mit längerem Namen','Lampe'];
   const d=api.project({...snapshot([],titles.map(title=>({title})),shopping.map(title=>({title}))),to_exclusive:'2026-04-29'},now);
   const {calendar,lists}=checkLayout(d,'large',IPHONE);
-  assert.equal(calendar.height,53);
+  assert.equal(calendar.height,55);
   assert.deepEqual(json(lists.specs.map(x=>x.plan.shown)),[6,4]);
   assert.deepEqual(json(lists.specs.flatMap(x=>x.plan.rows.flatMap(row=>row.items.map(i=>i.label)))).sort(),[...titles,...shopping].sort());
 });
@@ -435,6 +448,31 @@ test('a title without room is counted, not cut; gaps are filled without reorderi
   assert.deepEqual(json(free.rows.map(r=>r.items.map(i=>i.label))),[['Kurz','Rest'],[long]]);
   const fixed=plan([dated('Kurz'),dated(long),dated('Rest')],320,120);
   assert.deepEqual(json(fixed.rows.map(r=>r.items.length)),[1,1,1]);
+});
+
+test('free height below the lists completes a full day before a further day is shown',()=>{
+  // One day with several deadlines, single entries on others, short lists.
+  const tasks=['Referat-Entwurf abgeben','Sozialkunde-Präsentation abgeben','anna schmidt'].map(title=>({title,due:'2026-04-03'}));
+  for (const title of ['zelt','Lied fertigstellen','Stehlampe','hamburger hafen','martina','kopierladen','jonas','brief abholen','drogerie martina']) tasks.push({title});
+  const events=[allDay('paul anrufen','2026-03-30','2026-03-31'),allDay('martina drogerie','2026-03-31','2026-04-01'),
+    {title:'Chor',start:'2026-04-04',end:'2026-04-05',start_at:'2026-04-04T17:40:00Z',end_at:'2026-04-04T18:40:00Z',all_day:false},
+    allDay('abo kündigen','2026-04-05','2026-04-06'),allDay('Zahnarzt','2026-04-06','2026-04-07')];
+  const d=api.project({...snapshot(events,tasks,[{title:'dvd spieler'},{title:'rucksack leder'},{title:'stehlampe'},{title:'kerzen'}]),to_exclusive:'2026-04-29'},now);
+  const {calendar,lists}=checkLayout(d,'extraLarge',IPAD);
+  const full=calendar.cells.find(c=>c.day.deadlines.length===3);
+  assert.equal(full.chips.length,3);
+  assert.ok(calendar.cells.every(c=>api.dayEntries(c.day).length===(c.chips || []).length && (c.chips || []).every(chip=>!chip.cut)));
+  assert.ok(calendar.cells.length>=8,'later days stay visible');
+  assert.deepEqual(json(lists.specs.map(s=>s.plan.shown)),[12,4]);
+  assert.ok(lists.inHead,'the time needs no line of its own');
+  assert.ok(!labels(widget(d,'extraLarge')).some(t=>/weitere$/.test(t)));
+});
+
+test('hyphenated words wrap after the hyphen, numbers do not',()=>{
+  const w=api.textWidth('Sozialkunde-',11,true)+2;
+  assert.equal(api.wrappedLines('Zu Sozialkunde-Referat',w+api.textWidth('Zu ',11,true)+4,11,true),2);
+  assert.equal(api.wrappedLines('10-12',api.textWidth('10-12',11,true)-1,11,true),2);
+  assert.equal(api.wrappedLines('ab 2026-04',api.textWidth('ab 2026-',11,true)+4,11,true),2);
 });
 
 test('asymmetric demand can choose stacked sections or allocate wider shopping space',()=>{

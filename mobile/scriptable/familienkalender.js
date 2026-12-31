@@ -2,10 +2,10 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-green; icon-glyph: calendar-alt;
 // Familiengewebe: read-only presentation of the existing shared widget API.
-// Version 13: one height budget; content decides days, chips and list rows.
+// Version 14: one height budget; free height first completes the visible days.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 13;
+const VERSION = 14;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -281,7 +281,7 @@ function widgetMetrics(family, screen) {
   const [w,h] = family === 'extraLarge' ? (ipad ? [tall,medium] : [medium,tall])
     : family === 'large' ? [medium, ipad ? medium : tall]
     : family === 'medium' ? [medium, small] : [small, small];
-  return {width: Math.floor(w-2*PAD_X-2), height: Math.floor(h-2*PAD_Y-4)};
+  return {width: Math.floor(w-2*PAD_X-2), height: Math.floor(h-2*PAD_Y-2)};
 }
 const GAP = 4;
 function orderedEvents(d) {
@@ -310,22 +310,31 @@ function textWidth(text, font, bold = false) {
   return Math.ceil(em * font * (bold ? 1.07 : 1.03));
 }
 function lineHeight(font) { return Math.ceil(font*2.386)/2; }
+// Parts that stay on one line. Text also wraps after a hyphen between letters.
+function wordParts(word) { return word.replace(/(\p{L}-)(?=\p{L})/gu,'$1\n').split('\n'); }
+function longestWord(text, font) {
+  return Math.max(...text.split(' ').flatMap(wordParts).map(w => textWidth(w,font,true)));
+}
 // Lines after wrapping at words. A word wider than the line breaks inside.
 function wrappedLines(text, width, font, bold = false) {
   const space = textWidth(' ', font, bold);
   let lines = 1, used = 0;
-  for (const word of text.split(' ')) {
-    const w = textWidth(word, font, bold);
-    if (used && used+space+w <= width) { used += space+w; continue; }
+  for (const word of text.split(' ')) wordParts(word).forEach((part,i) => {
+    const w = textWidth(part, font, bold), before = i ? 0 : space;
+    if (used && used+before+w <= width) { used += before+w; return; }
     if (used) lines++;
     const extra = Math.max(0, Math.ceil(w/Math.max(1,width))-1);
     lines += extra; used = extra ? width : w;
-  }
+  });
   return lines;
 }
 // Calendar strip. Every number below is also used for drawing.
 const CELL_PAD = 4, CELL_INSET = 5, CELL_GAP = 2, CHIP_PAD = 3, CHIP_INSET = 4;
 const DATE_FONT = 12, MONTH_FONT = 10, TIME_FONT = 9, TITLE_FONT = 11, MAX_TITLE_LINES = 4, MAX_WORD = 150;
+// A stack that is even slightly too low makes iOS shrink and cut a title. Real
+// lines may be a little taller than planned, and a flexible spacer keeps an
+// undocumented minimum, so it is only drawn where that much room is free.
+const CELL_SLACK = 2, FLEX_ROOM = 14;
 const EMPTY_WIDTH = 34, WIDEST = 148, CHIP_FRAME = 2*(CELL_INSET+CHIP_INSET);
 function weekday(d) { return d.weekday || (d.weekday = WEEKDAY.format(d.date).replace(/\.$/, '')); }
 function dateText(d) { return `${weekday(d)} ${d.date.getUTCDate()}.`; }
@@ -345,7 +354,7 @@ function visibleEntries(d, limit) {
 // Narrowest chip that keeps whole words and needs no more lines than at cap.
 // Only a single word beyond MAX_WORD may break.
 function wordWidth(e) {
-  return Math.min(MAX_WORD,Math.max(...e.title.split(' ').map(w => textWidth(w,TITLE_FONT,true))));
+  return Math.min(MAX_WORD,longestWord(e.title,TITLE_FONT));
 }
 function entryWidth(e, cap) {
   e.widths = e.widths || {};
@@ -357,10 +366,10 @@ function entryWidth(e, cap) {
 }
 function measureCell(cell) {
   const d = cell.day, total = dayEntries(d).length;
-  if (!total) return 2*CELL_PAD + lineHeight(10) + CELL_GAP + lineHeight(14) + (cell.monthLabel ? CELL_GAP+lineHeight(MONTH_FONT) : 0);
+  if (!total) return CELL_SLACK + 2*CELL_PAD + lineHeight(10) + CELL_GAP + lineHeight(14) + (cell.monthLabel ? CELL_GAP+lineHeight(MONTH_FONT) : 0);
   const inner = cell.width - 2*CELL_INSET;
   cell.monthBeside = !!cell.monthLabel && textWidth(dateText(d),DATE_FONT,true)+4+textWidth(cell.monthLabel,MONTH_FONT) <= inner;
-  let height = 2*CELL_PAD + lineHeight(DATE_FONT) + (cell.monthLabel && !cell.monthBeside ? CELL_GAP+lineHeight(MONTH_FONT) : 0);
+  let height = CELL_SLACK + 2*CELL_PAD + lineHeight(DATE_FONT) + (cell.monthLabel && !cell.monthBeside ? CELL_GAP+lineHeight(MONTH_FONT) : 0);
   cell.chips = visibleEntries(d,cell.limit).map(entry => {
     const needed = wrappedLines(entry.title,cell.width-CHIP_FRAME,TITLE_FONT,true);
     return {entry, lines:Math.min(cell.maxLines,needed), cut:needed > cell.maxLines};
@@ -411,37 +420,50 @@ function planDays(days, budget, {cap:dayCap = 124, limit:dayLimit = 4, todayCap 
   }
   const share = Math.floor(spare/cells.length);
   cells.forEach((cell,i) => { cell.width += share + (i < spare-share*cells.length ? 1 : 0); });
-  const height = Math.max(...cells.map(measureCell));
   // Shorter days with hidden entries use the height the tallest one needs.
-  for (const cell of cells) {
-    while (cell.limit < dayEntries(cell.day).length) {
-      cell.limit++;
-      if (measureCell(cell) > height || cell.chips.some(chip => wordWidth(chip.entry) > cell.width-CHIP_FRAME)) { cell.limit--; measureCell(cell); break; }
-    }
+  const plan = {cells, height:Math.max(...cells.map(measureCell))};
+  return growDays(plan,plan.height);
+}
+// Complete titles, then show further entries, while a day stays within room.
+function growDays(plan, room) {
+  for (const cell of plan.cells) {
+    const grow = key => {
+      cell[key]++;
+      if (measureCell(cell) <= room && cell.chips.every(chip => wordWidth(chip.entry) <= cell.width-CHIP_FRAME)) return true;
+      cell[key]--; measureCell(cell);
+      return false;
+    };
+    measureCell(cell);
+    while ((cell.chips || []).some(chip => chip.cut) && grow('maxLines')
+      || cell.limit < dayEntries(cell.day).length && grow('limit'));
   }
-  return {cells, height};
+  plan.height = Math.max(...plan.cells.map(measureCell));
+  return plan;
 }
 // Worth of the n-th entry of a day, compared with one list title. Today counts
 // more, and each further entry of the same day less, so that a single packed
 // day does not push the lists out of the widget.
 const TODAY_WORTH = [6,4,2.5,2,1.5,1.5], DAY_WORTH = [2.4,1.6,1.1,0.8,0.6,0.6], EMPTY_WORTH = 0.4;
-// Distinct strips worth considering: a taller one must show more.
+function calendarValue(plan) {
+  return plan.cells.reduce((sum,cell,i) => sum + EMPTY_WORTH
+    + (cell.chips || []).reduce((n,chip,k) => n + ((i ? DAY_WORTH : TODAY_WORTH)[k] || 0.3) - (chip.cut ? 2.5 : 0),0),0);
+}
+// Entries of the visible days that are hidden or shortened.
+function incompleteEntries(plan) {
+  return plan.cells.reduce((sum,cell) => sum + dayEntries(cell.day).length - (cell.chips || []).filter(chip => !chip.cut).length,0);
+}
 function calendarPlans(days, budget, family) {
   const density = Math.max(1, ...days.map(d => dayEntries(d).length)), today = dayEntries(days[0]).length;
   // Low widgets may shorten a calendar title to keep a list row.
   const forms = family === 'small' || family === 'medium' ? [{maxLines:2},{maxLines:1}] : [{}];
-  const plans = [];
+  const plans = new Map(); // Many settings lead to the same strip.
   for (const form of forms) for (const cap of [60,84,104,124,WIDEST]) for (let limit=1; limit<=Math.min(5,density); limit++) {
     for (const todayCap of [cap,WIDEST]) for (const todayLimit of today > limit ? [limit,limit+2] : [limit]) {
       const plan = planDays(days,budget,{cap,limit,todayCap,todayLimit,...form});
-      plan.value = plan.cells.reduce((sum,cell,i) => sum + EMPTY_WORTH
-        + (cell.chips || []).reduce((n,chip,k) => n + ((i ? DAY_WORTH : TODAY_WORTH)[k] || 0.3) - (chip.cut ? 2.5 : 0),0),0);
-      plans.push(plan);
+      plans.set(plan.cells.map(cell => `${cell.width}/${cell.limit}/${cell.maxLines}`).join(' '),plan);
     }
   }
-  plans.sort((a,b) => a.height-b.height || b.value-a.value);
-  let best = -Infinity;
-  return plans.filter(plan => plan.value > best && ((best = plan.value), true));
+  return [...plans.values()].sort((a,b) => a.height-b.height);
 }
 function formatTaskLine(item) {
   if (item.urgency === 'today') return `Heute · ${assignmentTitle(item)}`;
@@ -454,6 +476,11 @@ function formatTaskLine(item) {
 function formatShoppingLine(item) {
   // Put the title first so a long quantity cannot hide the article name.
   return item.quantity && item.quantity.length <= 24 ? `${assignmentTitle(item)} · ${item.quantity}` : assignmentTitle(item);
+}
+// Fill the rest of a stack without ever squeezing its text.
+function fillRest(stack, rest) {
+  if (rest >= FLEX_ROOM) stack.addSpacer();
+  else if (rest > 0) stack.addSpacer(rest);
 }
 function addDayCell(parent, cell, height, p, isFirst) {
   const d = cell.day, total = dayEntries(d).length, occupied = total > 0;
@@ -470,7 +497,7 @@ function addDayCell(parent, cell, height, p, isFirst) {
     txt(col, weekday(d), 10, isFirst ? p.accent : p.muted, true);
     txt(col, `${d.date.getUTCDate()}.`, 14, isFirst ? p.accent : p.fg, true);
     if (cell.monthLabel) txt(col, cell.monthLabel, MONTH_FONT, p.muted);
-    col.addSpacer();
+    fillRest(col, height-measureCell(cell)-CELL_GAP);
     return;
   }
   const head = cell.monthBeside ? col.addStack() : col;
@@ -493,7 +520,7 @@ function addDayCell(parent, cell, height, p, isFirst) {
     txt(chip, e.title, TITLE_FONT, look ? look.fg : e.past ? p.muted : p.fg, !e.past, lines);
   }
   if (total > cell.chips.length) txt(col, `+${total - cell.chips.length} weitere`, 10, p.muted);
-  col.addSpacer();
+  fillRest(col, height-measureCell(cell)-CELL_GAP);
 }
 // Lists: chips wrap at the available width, rows are paid for in points.
 const TASK_GAP = 5, ROW_GAP = 4, ROW_PAD = 3, TASK_INSET = 6, MARK_GAP = 4;
@@ -510,9 +537,9 @@ function measureItem(item, format, font, bullet) {
   if (item.sizes[font]) return item.sizes[font];
   const mark = itemMark(item,bullet), label = format(item), plain = assignmentTitle(item);
   const measure = text => ({label:text, width:textWidth(text,font,true),
-    word:Math.max(...text.split(' ').map(w => textWidth(w,font,true)))});
+    word:longestWord(text,font)});
   return item.sizes[font] = {mark, ...measure(label),
-    // Two mark gaps: the chip ends with a flexible spacer.
+    // Two mark gaps: a wrapped chip ends with a flexible spacer.
     overhead:2*TASK_INSET + textWidth(mark,font,true) + 2*MARK_GAP,
     // A quantity is dropped before an article name wraps.
     short:format === formatShoppingLine ? measure(plain) : null};
@@ -584,15 +611,19 @@ function planLists(data, width, budget, family) {
   const stamp = stampText(data), note = hasShopping && !hasTasks ? `Keine offenen Aufgaben · ${stamp}` : stamp;
   let best = null;
   const consider = (layout, font, specs, penalty = 0) => {
-    const inHead = listHeader(specs[specs.length-1],[note,stamp]).stamp;
+    // The time goes to the last heading with room for it.
+    const heads = specs.map(s => listHeader(s,[note,stamp]).stamp);
+    let headAt = heads.length-1;
+    while (headAt > 0 && !heads[headAt]) headAt--;
+    const inHead = heads[headAt];
     const height = (layout === 'vertical' ? specs.reduce((n,s) => n+s.height,(specs.length-1)*SECTION_GAP) : Math.max(...specs.map(s => s.height)))
       + (inHead ? 0 : ROW_GAP+lineHeight(META_FONT));
     if (height > budget) return;
     // Both lists should show something, urgent tasks first, then most titles.
     const value = specs.reduce((n,s) => n + s.plan.shown + 4*(1-0.6**s.plan.shown) - 2*s.plan.missed
       - (s.items.length && !s.plan.shown ? 20 : 8*s.plan.shortened),0)
-      + 0.3*font - (layout === 'vertical' ? 0.1 : 0) - height/1000 - penalty;
-    if (!best || value > best.value) best = {layout, font, specs, height, value, inHead, stamp};
+      + 0.5*font - (layout === 'vertical' ? 0.1 : 0) - height/1000 - penalty;
+    if (!best || value > best.value) best = {layout, font, specs, height, value, inHead, headAt, stamp};
   };
   const foot = ROW_GAP+lineHeight(META_FONT);
   for (const font of compact ? [12,11] : [14,13,12]) {
@@ -620,21 +651,27 @@ function planLists(data, width, budget, family) {
   }
   return best;
 }
-const STRIP_GAP = 6;
+const STRIP_GAP = 6, CHIP_HEIGHT = CELL_GAP + 2*CHIP_PAD + lineHeight(TIME_FONT) + lineHeight(TITLE_FONT);
 // One height budget for the whole widget. The strip is exactly as tall as its
-// fullest visible day; every remaining point belongs to the lists.
+// fullest visible day. Points the lists cannot use complete the visible days;
+// a further day should not cost an entry that the free height could have shown.
 function planLayout(data, family, screen) {
-  const box = widgetMetrics(family,screen);
+  const box = widgetMetrics(family,screen), listPlans = new Map();
   let best = null, smallest = null;
   for (const calendar of calendarPlans(data.days,box.width,family)) {
     if (!smallest) smallest = calendar;
     if (calendar.height > box.height) break;
-    const lists = planLists(data,box.width,box.height-calendar.height-STRIP_GAP,family);
+    const budget = box.height-calendar.height-STRIP_GAP;
+    if (!listPlans.has(budget)) listPlans.set(budget,planLists(data,box.width,budget,family));
+    const lists = listPlans.get(budget);
     if (!lists) continue;
-    const value = calendar.value+lists.value;
-    if (!best || value > best.value) best = {value, calendar, lists, box};
+    growDays(calendar,box.height-STRIP_GAP-lists.height);
+    const spare = box.height-STRIP_GAP-lists.height-calendar.height;
+    const wasted = Math.min(incompleteEntries(calendar),Math.floor(spare/CHIP_HEIGHT));
+    const value = calendarValue(calendar)+lists.value-4*wasted;
+    if (!best || value > best.value) best = {value, calendar, lists, box, spare};
   }
-  return best || {calendar:smallest, lists:null, box};
+  return best || {calendar:smallest, lists:null, box, spare:box.height-smallest.height};
 }
 function addList(parent, spec, p, stamp, home) {
   const box = parent.addStack();
@@ -653,7 +690,8 @@ function addList(parent, spec, p, stamp, home) {
     const row = box.addStack(); row.layoutHorizontally(); row.topAlignContent(); row.spacing = TASK_GAP;
     for (const item of packed.items) {
       const chip = row.addStack(); chip.layoutHorizontally(); chip.centerAlignContent();
-      chip.size = new Size(item.width, 0);
+      // One line takes its natural width; only wrapped titles need a fixed one.
+      if (item.lines > 1) chip.size = new Size(item.width, 0);
       chip.setPadding(ROW_PAD, TASK_INSET, ROW_PAD, TASK_INSET); chip.spacing = MARK_GAP;
       const overdue = item.urgency === 'overdue', today = item.urgency === 'today';
       const a = item.appearance, look = tintedChip(item.assignment?.color ? {...a,color:item.assignment.color} : a);
@@ -663,7 +701,7 @@ function addList(parent, spec, p, stamp, home) {
       if (attention) { chip.borderWidth = 2; chip.borderColor = p.overdue; }
       txt(chip, item.mark, spec.font, look ? look.fg : overdue ? p.overdue : p.accent, true);
       txt(chip, item.label, spec.font, look ? look.fg : overdue ? p.overdue : p.fg, today || overdue || attention, item.lines);
-      chip.addSpacer();
+      if (item.lines > 1) chip.addSpacer();
     }
     row.addSpacer();
   }
@@ -672,7 +710,7 @@ function addLists(parent, lists, p, home) {
   const box = parent.addStack();
   if (lists.layout === 'vertical') { box.layoutVertically(); box.spacing = SECTION_GAP; }
   else { box.layoutHorizontally(); box.topAlignContent(); box.spacing = LIST_GAP; }
-  lists.specs.forEach((spec,i) => addList(box, spec, p, i === lists.specs.length-1 ? lists.inHead : '', home));
+  lists.specs.forEach((spec,i) => addList(box, spec, p, i === lists.headAt ? lists.inHead : '', home));
   if (!lists.inHead) { parent.addSpacer(ROW_GAP); txt(parent, lists.stamp, META_FONT, p.muted); }
 }
 // iOS never refreshes before this time and may take longer. It grants roughly
@@ -702,7 +740,7 @@ function makeWidget(c, data, message, family) {
     w.addSpacer(); txt(w, message || 'Bitte in Scriptable verbinden.', 13, p.muted, false, 4); w.addSpacer();
     return w;
   }
-  const {calendar, lists} = planLayout(data, family, Device.screenSize());
+  const {calendar, lists, spare} = planLayout(data, family, Device.screenSize());
   const row = w.addStack(); row.layoutHorizontally(); row.topAlignContent(); row.spacing = GAP;
   calendar.cells.forEach((cell, i) => addDayCell(row, cell, calendar.height, p, i === 0));
   if (lists) {
@@ -710,7 +748,7 @@ function makeWidget(c, data, message, family) {
     // A small widget has a single tap target.
     addLists(w, lists, p, family === 'small' ? null : c && c.home);
   }
-  w.addSpacer();
+  fillRest(w, spare);
   return w;
 }
 async function main() {
