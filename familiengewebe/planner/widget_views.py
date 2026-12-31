@@ -310,22 +310,28 @@ def _read_event(request, member, projection):
 @json_api_errors
 @transaction.atomic
 def _calendar_write(request, credentials):
+    from .butler_api import lock_butler_turn_for_write, mark_butler_turn_executing
     member = authenticate_device(*credentials, scope=CALENDAR_SCOPES, lock=True)
     if member is None:
         return unauthorized()
     full = "lists" in member.capabilities
     raw = parse_json(request)
     operation = parse_uuid(raw.get("operation_id"))
+    butler_turn = lock_butler_turn_for_write(request, credentials[0], member, operation)
     supplied = raw.get("fields")
     styled = isinstance(supplied, dict) and bool(set(supplied) & PRESENTATION_FIELDS)
     with_appearance = "appearance_write" in member.capabilities and (appearance_requested(request) or styled)
     if full and raw.get("kind") in LIST_MODELS:
-        return _list_write(member, raw, operation, appearance=with_appearance)
-    if raw.get("kind") != "event":
+        response = _list_write(member, raw, operation, appearance=with_appearance)
+    elif raw.get("kind") != "event":
         raise InvalidOperation
-    if raw.get("action") == "create":
-        return _event_create(member, raw, operation, with_appearance)
-    return _event_change(member, raw, operation, with_appearance)
+    elif raw.get("action") == "create":
+        response = _event_create(member, raw, operation, with_appearance)
+    else:
+        response = _event_change(member, raw, operation, with_appearance)
+    if butler_turn is not None:
+        mark_butler_turn_executing(butler_turn, operation)
+    return response
 
 
 def _split_details(member, raw):

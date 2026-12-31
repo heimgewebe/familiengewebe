@@ -2,36 +2,48 @@
 
 Human chat is completely independent of AI. Butler turns stay strictly private
 to the requesting member until explicitly shared into the household chat.
-All write paths support stable client request IDs for reload/retry idempotency,
-and read state advances monotonically only via explicit POST after display.
+All write paths support stable client request IDs (including audio SHA-256)
+for reload/retry idempotency, household-serialized monotonic message timestamps,
+isolated chat photo copies, and visible-only monotonic read state updates.
 """
+from datetime import timedelta
 import hashlib
+import json
 import re
 import unicodedata
-from datetime import timedelta
 from uuid import UUID
 
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from ..butler_intents import ZONE, resolve_clarification_followup
 from .changes import enqueue_change
-from .documents import INLINE_IMAGES, MAX_DOCUMENT, sniff, store as store_document
+from .documents import INLINE_IMAGES, MAX_DOCUMENT, delete_document, sniff, store_chat_photo
 from .models import (
     ButlerTurn, CalendarDevice, ChatMessage, ChatReadState, Document,
-    WidgetChatSettings,
+    Household, WidgetChatSettings,
 )
 from .services import OperationConflict
 
 MAX_MESSAGE_LENGTH = 4000
-MAX_AUDIO_BYTES = 4 * 1024 * 1024
+MAX_AUDIO_BYTES = 2 * 1024 * 1024
 MAX_WIDGET_MESSAGES = 6
 MAX_WIDGET_BODY = 160
+BUTLER_CLARIFICATION_TTL = timedelta(minutes=5)
+BUTLER_EXECUTION_TTL = timedelta(minutes=15)
 ALLOWED_AUDIO_MIMES = frozenset({
     "audio/webm", "audio/ogg", "audio/mp4", "audio/mpeg", "audio/wav",
     "audio/x-wav", "audio/aac", "audio/flac", "video/webm", "application/octet-stream",
 })
 AUDIO_MIME_RE = re.compile(r"^[a-z0-9.+-]+/[a-z0-9.+-]+$", re.ASCII)
+ROUTE_LABELS = {
+    "local_intent": "Direktbefehl (lokal)",
+    "local_strong": "Lokales Modell (keine Kalender-/Listenänderung)",
+    "external_public": "Öffentliche Beratung (extern, keine Änderung)",
+    "clarification": "Rückfrage (lokal)",
+    "unavailable": "Diensthinweis",
+}
 
 
 def member_label(member):
@@ -74,17 +86,7 @@ def _read_chat_photo(upload):
     kind, subtype = sniff(data, upload.name or "foto")
     if kind != "image" or subtype not in INLINE_IMAGES:
         raise ValueError("Nur Bilder (PNG, JPEG, GIF, WebP) können im Gespräch geteilt werden.")
-    return data, subtype, hashlib.sha256(data).hexdigest(), upload.name or f"foto.{subtype}"
-
-
-def _store_chat_photo(member, data, filename):
-    document, _ = store_document(member, data, filename)
-    if document.visibility != Document.Visibility.SHARED:
-        Document.objects.filter(pk=document.pk, owner=member).exclude(kind="eml").update(
-            visibility=Document.Visibility.SHARED
-        )
-        document.visibility = Document.Visibility.SHARED
-    return document
+    return data, subtype, hashlib.sha256(data).hexdigest()
 
 
 def _same_chat_payload(existing, text, photo_sha, sender_kind):
@@ -116,7 +118,11 @@ def _advance_read_state(member, created_at, message_id):
 
 def post_message(member, body="", *, photo_upload=None, sender_kind=ChatMessage.SenderKind.MEMBER,
                  request_id=None):
-    """Persist a household chat message idempotently with optional stable request_id."""
+    """Persist a household chat message idempotently with household-ordered timestamp.
+
+    Never advances the sender's read cursor so concurrently arriving messages
+    from other members remain unread until visibly rendered.
+    """
     if sender_kind not in (ChatMessage.SenderKind.MEMBER, ChatMessage.SenderKind.BUTLER):
         raise ValueError("Ungültiger Absendertyp.")
     req_uuid = parse_request_id(request_id)
@@ -137,7 +143,19 @@ def post_message(member, body="", *, photo_upload=None, sender_kind=ChatMessage.
                     ):
                         return existing, False
                     raise OperationConflict("Anfrage-ID wurde bereits mit anderem Inhalt verwendet.")
-            photo = _store_chat_photo(member, photo_info[0], photo_info[3]) if photo_info else None
+            # Serialize household message commit order and stamp created_at monotonically
+            # under the household lock so a slow transaction never commits with an old timestamp (M3).
+            Household.objects.select_for_update().filter(pk=member.household_id).first()
+            now = timezone.now()
+            latest_ts = (
+                ChatMessage.objects.filter(household_id=member.household_id)
+                .order_by("-created_at")
+                .values_list("created_at", flat=True)
+                .first()
+            )
+            if latest_ts is not None and now <= latest_ts:
+                now = latest_ts + timedelta(microseconds=1)
+            photo = store_chat_photo(member, photo_info[0], photo_info[1]) if photo_info else None
             message = ChatMessage.objects.create(
                 household_id=member.household_id,
                 author=member,
@@ -145,8 +163,8 @@ def post_message(member, body="", *, photo_upload=None, sender_kind=ChatMessage.
                 body=text,
                 photo=photo,
                 request_id=req_uuid,
+                created_at=now,
             )
-            _advance_read_state(member, message.created_at, message.pk)
             enqueue_change(member, ChatMessage, is_shared=True, action="message", entry_id=message.pk)
             return message, True
     except IntegrityError:
@@ -160,6 +178,29 @@ def post_message(member, body="", *, photo_upload=None, sender_kind=ChatMessage.
         ):
             return existing, False
         raise OperationConflict("Anfrage-ID wurde bereits mit anderem Inhalt verwendet.") from None
+
+
+@transaction.atomic
+def remove_chat_photo(member, message_id):
+    """Allow the author to remove a shared photo from a chat message safely."""
+    msg = ChatMessage.objects.select_for_update().filter(
+        pk=message_id, author=member, household_id=member.household_id
+    ).first()
+    if msg is None:
+        return None
+    if msg.photo_id is None:
+        return msg
+    doc_id = msg.photo_id
+    doc = Document.objects.filter(pk=doc_id, owner=member).only("pk", "chat_copy").first()
+    if doc is not None and doc.chat_copy:
+        delete_document(member, doc.pk)
+    else:
+        updates = {"photo": None}
+        if not msg.body:
+            updates["body"] = "[Foto entfernt]"
+        ChatMessage.objects.filter(pk=msg.pk).update(**updates)
+    msg.refresh_from_db()
+    return msg
 
 
 @transaction.atomic
@@ -179,9 +220,7 @@ def mark_read_through(member, message_id):
 
 def unread_count(member):
     state = ChatReadState.objects.filter(member=member).only("last_read_at", "last_read_message_id").first()
-    rows = ChatMessage.objects.filter(household_id=member.household_id).exclude(
-        author=member, sender_kind=ChatMessage.SenderKind.MEMBER
-    )
+    rows = ChatMessage.objects.filter(household_id=member.household_id).exclude(author=member)
     if state is not None and state.last_read_at is not None:
         if state.last_read_message_id is not None:
             rows = rows.filter(
@@ -243,11 +282,7 @@ def _compact_preview(text):
 
 
 def chat_widget_payload(member, device_id):
-    """Read-only shared chat snapshot for an explicitly enabled widget device.
-
-    Returns None when chat access has not been explicitly enabled for this
-    device. Never includes private Butler turns.
-    """
+    """Read-only shared chat snapshot for an explicitly enabled widget device."""
     mode = widget_chat_preview_mode(device_id, member)
     if mode == WidgetChatSettings.PreviewMode.OFF:
         return None
@@ -294,27 +329,69 @@ def chat_widget_payload(member, device_id):
 
 def _parse_audio(upload):
     if upload.size > MAX_AUDIO_BYTES:
-        raise ValueError("Sprachaufnahme darf höchstens 4 MB groß sein.")
+        raise ValueError("Sprachaufnahme darf höchstens 2 MB groß sein.")
     data = upload.read(MAX_AUDIO_BYTES + 1)
     if not data or len(data) > MAX_AUDIO_BYTES:
-        raise ValueError("Sprachaufnahme leer oder größer als 4 MB.")
+        raise ValueError("Sprachaufnahme leer oder größer als 2 MB.")
     raw_mime = (getattr(upload, "content_type", "") or "audio/webm").split(";", 1)[0].strip().lower()
     if not AUDIO_MIME_RE.fullmatch(raw_mime) or raw_mime not in ALLOWED_AUDIO_MIMES:
         raw_mime = "audio/webm"
     return data, raw_mime
 
 
-def _same_butler_payload(existing, text, context_id, allow_external_public):
-    return (
-        existing.input_text == text
-        and existing.context_message_id == context_id
-        and existing.allow_external_public == allow_external_public
+def _butler_payload_digest(text, context_id, allow_external_public, audio_mime, audio_bytes, reply_to_id):
+    audio_sha = hashlib.sha256(audio_bytes).hexdigest() if audio_bytes is not None else ""
+    canonical = json.dumps({
+        "v": 1,
+        "text": text,
+        "context_id": str(context_id) if context_id else "",
+        "external": bool(allow_external_public),
+        "audio_mime": audio_mime if audio_bytes is not None else "",
+        "audio_sha256": audio_sha,
+        "reply_to": str(reply_to_id) if reply_to_id else "",
+    }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _same_butler_payload(existing, digest):
+    return bool(existing.payload_sha256) and existing.payload_sha256 == digest
+
+
+def _find_bound_clarification(member, *, reply_to_turn_id=None, text="", has_audio=False, now=None):
+    """Locate an active, non-expired clarification draft bound to this member."""
+    current = now or timezone.now()
+    cutoff = current - BUTLER_CLARIFICATION_TTL
+    qs = ButlerTurn.objects.select_for_update().filter(
+        member=member,
+        household_id=member.household_id,
+        status=ButlerTurn.Status.NEEDS_CLARIFICATION,
+        updated_at__gte=cutoff,
+        pending_action__isnull=False,
     )
+    if reply_to_turn_id is not None:
+        parent = qs.filter(pk=reply_to_turn_id).first()
+    else:
+        parent = qs.order_by("-updated_at", "-id").first()
+    if parent is None or not isinstance(parent.pending_action, dict):
+        return None, None
+    if parent.pending_action.get("mode") != "clarify":
+        return None, None
+    draft = parent.pending_action.get("draft")
+    if not isinstance(draft, dict):
+        return None, None
+    if has_audio and not text:
+        return parent, draft
+    ref_day = current.astimezone(ZONE).date()
+    if resolve_clarification_followup(draft, text, today=ref_day) is None:
+        return None, None
+    return parent, draft
 
 
 def create_butler_turn(member, *, input_text="", audio_upload=None, context_message_id=None,
-                       request_id=None, allow_external_public=False):
+                       request_id=None, allow_external_public=False, reply_to_turn_id=None):
+    from .butler_api import expire_stale_butler_turns
     req_uuid = parse_request_id(request_id)
+    reply_uuid = parse_request_id(reply_to_turn_id) if reply_to_turn_id else None
     text = clean_text(input_text, MAX_MESSAGE_LENGTH)
     audio_bytes, audio_mime = _parse_audio(audio_upload) if audio_upload is not None else (None, "")
     if not text and audio_bytes is None:
@@ -334,26 +411,42 @@ def create_butler_turn(member, *, input_text="", audio_upload=None, context_mess
     if external_public and (context_message is not None or audio_bytes is not None):
         raise ValueError("Externe öffentliche Freigabe ist nicht mit Chat-Kontext oder Sprachaufnahme zulässig.")
     ctx_pk = context_message.pk if context_message else None
+    digest = _butler_payload_digest(text, ctx_pk, external_public, audio_mime, audio_bytes, reply_uuid)
     try:
         with transaction.atomic():
+            expire_stale_butler_turns(member)
             if req_uuid is not None:
                 existing = ButlerTurn.objects.filter(member=member, request_id=req_uuid).first()
                 if existing is not None:
-                    if existing.household_id == member.household_id and _same_butler_payload(
-                        existing, text, ctx_pk, external_public
-                    ):
+                    if existing.household_id == member.household_id and _same_butler_payload(existing, digest):
                         return existing, False
                     raise OperationConflict("Anfrage-ID wurde bereits mit anderem Inhalt verwendet.")
+            followup_action = None
+            if context_message is None and not external_public:
+                parent, draft = _find_bound_clarification(
+                    member, reply_to_turn_id=reply_uuid, text=text, has_audio=audio_bytes is not None
+                )
+                if parent is not None and draft is not None:
+                    followup_action = {
+                        "mode": "clarify_followup",
+                        "parent_turn_id": str(parent.pk),
+                        "draft": draft,
+                    }
+                    if audio_bytes is None:
+                        parent.pending_action = None
+                        parent.save(update_fields=["pending_action", "updated_at"])
             turn = ButlerTurn.objects.create(
                 household_id=member.household_id,
                 member=member,
                 context_message=context_message,
                 request_id=req_uuid,
+                payload_sha256=digest,
                 allow_external_public=external_public,
                 status=ButlerTurn.Status.PENDING,
                 input_text=text,
                 audio_data=audio_bytes,
                 audio_mime=audio_mime,
+                pending_action=followup_action,
             )
             return turn, True
     except IntegrityError:
@@ -361,7 +454,7 @@ def create_butler_turn(member, *, input_text="", audio_upload=None, context_mess
             raise
         existing = ButlerTurn.objects.filter(member=member, request_id=req_uuid).first()
         if existing is not None and existing.household_id == member.household_id and _same_butler_payload(
-            existing, text, ctx_pk, external_public
+            existing, digest
         ):
             return existing, False
         raise OperationConflict("Anfrage-ID wurde bereits mit anderem Inhalt verwendet.") from None
@@ -378,6 +471,8 @@ def member_butler_turns(member, *, limit=12):
 
 @transaction.atomic
 def confirm_butler_turn(member, turn_id):
+    from .butler_api import expire_stale_butler_turns
+    expire_stale_butler_turns(member)
     turn = ButlerTurn.objects.select_for_update().filter(
         pk=turn_id, member=member, household_id=member.household_id
     ).first()
@@ -403,8 +498,9 @@ def cancel_butler_turn(member, turn_id):
         ButlerTurn.Status.CONFIRMED,
     ):
         turn.status = ButlerTurn.Status.CANCELLED
+        turn.pending_action = None
         turn.audio_data = None
-        turn.save(update_fields=["status", "audio_data", "updated_at"])
+        turn.save(update_fields=["status", "pending_action", "audio_data", "updated_at"])
     return turn
 
 
@@ -429,12 +525,14 @@ def share_butler_turn(member, turn_id):
 def serialize_message(row, household_id, *, member=None):
     sender = "Butler" if row.sender_kind == ChatMessage.SenderKind.BUTLER else member_label(row.author)
     sender_meta = f"über {member_label(row.author)}" if row.sender_kind == ChatMessage.SenderKind.BUTLER else ""
+    own = member is not None and row.author_id == member.pk
     return {
         "id": str(row.pk),
         "sender": sender,
         "sender_meta": sender_meta,
         "sender_kind": row.sender_kind,
-        "mine": member is not None and row.author_id == member.pk and row.sender_kind == ChatMessage.SenderKind.MEMBER,
+        "mine": own and row.sender_kind == ChatMessage.SenderKind.MEMBER,
+        "can_remove_photo": bool(own and row.photo_id is not None),
         "body": row.body,
         "photo_id": str(row.photo_id) if row.photo_id else None,
         "photo_name": row.photo.filename if row.photo_id else "",
@@ -442,7 +540,20 @@ def serialize_message(row, household_id, *, member=None):
     }
 
 
-def serialize_butler_turn(turn):
+def serialize_butler_turn(turn, *, now=None):
+    current = now or timezone.now()
+    effective_status = turn.status
+    reply_text = turn.reply_text
+    route_kind = turn.route_kind
+    if effective_status == ButlerTurn.Status.PENDING and turn.created_at < current - BUTLER_EXECUTION_TTL:
+        effective_status = ButlerTurn.Status.FAILED
+        reply_text = "Anfrage abgelaufen, da der Butler nicht rechtzeitig erreichbar war – sicherheitshalber wurde nichts ausgeführt."
+        route_kind = "unavailable"
+    elif effective_status == ButlerTurn.Status.CONFIRMED and turn.updated_at < current - BUTLER_EXECUTION_TTL:
+        effective_status = ButlerTurn.Status.FAILED
+        reply_text = "Bestätigte Aktion abgelaufen – sicherheitshalber wurde nichts ausgeführt."
+        route_kind = "unavailable"
+
     ctx = None
     if turn.context_message_id and turn.context_message is not None:
         ctx_msg = turn.context_message
@@ -455,21 +566,41 @@ def serialize_butler_turn(turn):
             "body": _compact_preview(ctx_msg.body or "[Foto]"),
         }
     action_summary = ""
+    has_active_clarify = False
+    has_confirm = False
     if isinstance(turn.pending_action, dict):
         action_summary = str(turn.pending_action.get("summary") or "")[:300]
+        if (
+            effective_status == ButlerTurn.Status.NEEDS_CLARIFICATION
+            and turn.pending_action.get("mode") == "clarify"
+            and isinstance(turn.pending_action.get("draft"), dict)
+            and turn.updated_at >= current - BUTLER_CLARIFICATION_TTL
+        ):
+            has_active_clarify = True
+        if effective_status == ButlerTurn.Status.NEEDS_CONFIRMATION and isinstance(turn.pending_action.get("payload"), dict):
+            has_confirm = True
+    route_label = ROUTE_LABELS.get(route_kind, "")
     return {
         "id": str(turn.pk),
-        "status": turn.status,
+        "status": effective_status,
         "input_text": turn.input_text,
         "transcript": turn.transcript,
-        "reply_text": turn.reply_text,
+        "reply_text": reply_text,
+        "route_kind": route_kind,
+        "route_label": route_label,
         "allow_external_public": turn.allow_external_public,
         "executed_operation_id": str(turn.executed_operation_id) if turn.executed_operation_id else None,
         "executed_summary": turn.executed_summary,
         "pending_summary": action_summary,
-        "can_confirm": turn.status == ButlerTurn.Status.NEEDS_CONFIRMATION and isinstance(turn.pending_action, dict),
-        "can_cancel": turn.status in (ButlerTurn.Status.PENDING, ButlerTurn.Status.NEEDS_CONFIRMATION, ButlerTurn.Status.CONFIRMED),
-        "can_share": turn.status == ButlerTurn.Status.COMPLETED and bool(turn.reply_text.strip()) and turn.shared_message_id is None,
+        "can_confirm": has_confirm,
+        "can_reply_clarify": has_active_clarify,
+        "can_cancel": effective_status in (
+            ButlerTurn.Status.PENDING,
+            ButlerTurn.Status.NEEDS_CLARIFICATION,
+            ButlerTurn.Status.NEEDS_CONFIRMATION,
+            ButlerTurn.Status.CONFIRMED,
+        ),
+        "can_share": effective_status == ButlerTurn.Status.COMPLETED and bool(reply_text.strip()) and turn.shared_message_id is None,
         "shared": turn.shared_message_id is not None,
         "context_message": ctx,
         "created_at": turn.created_at.isoformat(),

@@ -134,20 +134,28 @@ struct FamilyChatWidgetView: View {
                 Text(entry.status).font(.caption).foregroundStyle(.secondary).lineLimit(3)
             }
             Spacer(minLength: 0)
-            HStack(spacing: 8) {
-                Link(destination: familyWidgetChatOpenURL) {
-                    Text(family == .systemSmall ? "Chat" : "Gespräch öffnen")
-                        .font(.caption2.weight(.semibold))
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
-                }
-                Spacer(minLength: 0)
-                Link(destination: familyWidgetButlerOpenURL) {
-                    Text("Butler")
-                        .font(.caption2.weight(.bold))
-                        .padding(.horizontal, 9).padding(.vertical, 4)
-                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 6))
-                        .foregroundStyle(.white)
+            if family == .systemSmall {
+                // iOS WidgetKit systemSmall supports only a single widget-wide tap target (widgetURL).
+                Text("Gespräch öffnen")
+                    .font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
+            } else {
+                HStack(spacing: 8) {
+                    Link(destination: familyWidgetChatOpenURL) {
+                        Text("Gespräch öffnen")
+                            .font(.caption2.weight(.semibold))
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Color.accentColor.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    Spacer(minLength: 0)
+                    Link(destination: familyWidgetButlerOpenURL) {
+                        Text("Butler")
+                            .font(.caption2.weight(.bold))
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 6))
+                            .foregroundStyle(.white)
+                    }
                 }
             }
         }

@@ -96,3 +96,59 @@ test('visibleRowLimit adapts to widget size and formatMessageTime uses Europe/Be
   assert.equal(chatWidget.formatMessageTime('2026-12-31T17:15:00+01:00', now), '17:15');
   assert.match(chatWidget.formatMessageTime('2026-12-30T17:15:00+01:00', now), /^30\.12\..*17:15$/);
 });
+
+test('small widget retains a single truthful iOS tap target while medium exposes both Chat and Butler', () => {
+  class FakeStack {
+    constructor() { this.children = []; this.texts = []; this.url = null; }
+    layoutHorizontally() {}
+    layoutVertically() {}
+    centerAlignContent() {}
+    setPadding() {}
+    addSpacer() {}
+    addStack() { const s = new FakeStack(); this.children.push(s); return s; }
+    addText(v) { const t = { text: v }; this.texts.push(v); return t; }
+  }
+  class FakeWidget extends FakeStack {}
+  const collectUrls = (node, out = []) => {
+    if (node.url) out.push(node.url);
+    for (const ch of node.children) collectUrls(ch, out);
+    return out;
+  };
+  const collectTexts = (node, out = []) => {
+    out.push(...node.texts);
+    for (const ch of node.children) collectTexts(ch, out);
+    return out;
+  };
+  globalThis.ListWidget = FakeWidget;
+  globalThis.Color = class { constructor(hex) { this.hex = hex; } static dynamic(l) { return l; } };
+  globalThis.Font = { boldSystemFont: (s) => s, systemFont: (s) => s };
+
+  const creds = chatWidget.credentials(
+    'https://familie.example.ts.net/api/v1/widget/snapshot/',
+    'device-' + 'a'.repeat(32),
+    'b'.repeat(43),
+  );
+  const snap = chatWidget.parseChatSnapshot({
+    schema_version: 1, display_zone: 'Europe/Berlin', preview_mode: 'preview',
+    unread_count: 1, latest_sender: 'Alex', latest_at: '2026-12-31T16:45:00+00:00',
+    messages: [{ id: '1', sender: 'Alex', sender_kind: 'member', body: 'Hallo', has_photo: false, created_at: '2026-12-31T16:45:00+00:00' }],
+    truncated: false,
+  });
+
+  // Small default -> single widget-wide URL to chatPage, zero inner child URLs, no dead Butler button!
+  const wSmall = chatWidget.makeChatWidget(creds, snap, '', 'small', { hidePreview: false }, new Date());
+  assert.equal(wSmall.url, 'https://familie.example.ts.net/?section=chat');
+  assert.deepEqual(collectUrls(wSmall), ['https://familie.example.ts.net/?section=chat']);
+  assert.ok(!collectTexts(wSmall).includes('Butler'));
+
+  // Small with widgetParameter='butler' -> single widget-wide URL directly to butlerPage!
+  const wSmallButler = chatWidget.makeChatWidget(creds, snap, '', 'small', { hidePreview: false }, new Date(), 'butler');
+  assert.equal(wSmallButler.url, 'https://familie.example.ts.net/?section=chat&butler=1');
+  assert.ok(collectTexts(wSmallButler).includes('Butler öffnen'));
+
+  // Medium -> exposes both distinct URLs (chatPage and butlerPage)!
+  const wMed = chatWidget.makeChatWidget(creds, snap, '', 'medium', { hidePreview: false }, new Date());
+  const medUrls = collectUrls(wMed);
+  assert.ok(medUrls.includes('https://familie.example.ts.net/?section=chat'));
+  assert.ok(medUrls.includes('https://familie.example.ts.net/?section=chat&butler=1'));
+});

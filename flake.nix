@@ -13,6 +13,7 @@
       pkgs = import nixpkgs { system = "x86_64-linux"; };
       python = pkgs.python313.withPackages (ps: [ ps.tzdata ]);
     in pkgs.writeShellScriptBin "family-butler" ''
+      export PATH="${python}/bin:/run/current-system/sw/bin:$PATH"
       export PYTHONPATH=${self}
       exec ${python}/bin/python -m familiengewebe.butler "$@"
     '';

@@ -23,8 +23,15 @@ class Command(BaseCommand):
             # Restored delivery markers do not represent new live changes.
             ChangeNotice.objects.all().delete()
             ButlerTurn.objects.filter(
-                status__in=[ButlerTurn.Status.PENDING, ButlerTurn.Status.CONFIRMED]
-            ).update(status=ButlerTurn.Status.CANCELLED, audio_data=None)
+                status__in=[
+                    ButlerTurn.Status.PENDING,
+                    ButlerTurn.Status.NEEDS_CLARIFICATION,
+                    ButlerTurn.Status.NEEDS_CONFIRMATION,
+                    ButlerTurn.Status.CONFIRMED,
+                    ButlerTurn.Status.EXECUTING,
+                ]
+            ).update(status=ButlerTurn.Status.CANCELLED, pending_action=None, audio_data=None)
+            ButlerTurn.objects.filter(pending_action__isnull=False).update(pending_action=None)
             ButlerTurn.objects.filter(audio_data__isnull=False).update(audio_data=None)
             ButlerDeviceGrant.objects.all().delete()
             devices = CalendarDevice.objects.filter(revoked_at__isnull=True).update(revoked_at=timezone.now())

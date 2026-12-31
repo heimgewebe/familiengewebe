@@ -134,14 +134,15 @@ function txt(parent, value, size, color, bold = false, lines = 1) {
   return item;
 }
 
-function makeChatWidget(c, data, message, family, prefs = { hidePreview: false }, now = new Date()) {
+function makeChatWidget(c, data, message, family, prefs = { hidePreview: false }, now = new Date(), widgetParam = '') {
   const w = new ListWidget();
   const p = palette();
+  const smallButler = family === 'small' && String(widgetParam || '').trim().toLowerCase() === 'butler';
   w.backgroundColor = p.bg;
   w.setPadding(10, 12, 10, 12);
   w.spacing = 6;
   w.refreshAfterDate = new Date(now.getTime() + (Boolean(c) && !data ? 5 : 15) * 60000);
-  if (c) w.url = c.chatPage;
+  if (c) w.url = smallButler ? c.butlerPage : c.chatPage;
 
   const head = w.addStack();
   head.layoutHorizontally();
@@ -195,14 +196,14 @@ function makeChatWidget(c, data, message, family, prefs = { hidePreview: false }
         card.cornerRadius = 8;
         card.setPadding(5, 7, 5, 7);
         card.spacing = 2;
-        if (c) card.url = c.chatPage;
+        if (c && family !== 'small') card.url = c.chatPage;
         const meta = card.addStack();
         meta.layoutHorizontally();
         txt(meta, item.sender, 11, p.accent, true);
         meta.addSpacer();
         const when = formatMessageTime(item.createdAt, now);
         if (when) txt(meta, when, 10, p.muted);
-        txt(card, item.body, 11, p.fg, false, family === 'small' ? 2 : 2);
+        txt(card, item.body, 11, p.fg, false, 2);
       }
       w.addSpacer();
     }
@@ -212,21 +213,30 @@ function makeChatWidget(c, data, message, family, prefs = { hidePreview: false }
     const actions = w.addStack();
     actions.layoutHorizontally();
     actions.spacing = 6;
-    const chatBtn = actions.addStack();
-    chatBtn.backgroundColor = p.accentSoft;
-    chatBtn.cornerRadius = 8;
-    chatBtn.setPadding(5, 8, 5, 8);
-    chatBtn.url = c.chatPage;
-    txt(chatBtn, family === 'small' ? 'Chat' : 'Gespräch öffnen', 11, p.accent, true);
+    if (family === 'small') {
+      // iOS systemSmall allows only one widget-level tap target (w.url); never draw a dead second button.
+      const singleBtn = actions.addStack();
+      singleBtn.backgroundColor = smallButler ? p.accent : p.accentSoft;
+      singleBtn.cornerRadius = 8;
+      singleBtn.setPadding(5, 8, 5, 8);
+      txt(singleBtn, smallButler ? 'Butler öffnen' : 'Gespräch öffnen', 11, smallButler ? p.badgeFg : p.accent, true);
+    } else {
+      const chatBtn = actions.addStack();
+      chatBtn.backgroundColor = p.accentSoft;
+      chatBtn.cornerRadius = 8;
+      chatBtn.setPadding(5, 8, 5, 8);
+      chatBtn.url = c.chatPage;
+      txt(chatBtn, 'Gespräch öffnen', 11, p.accent, true);
 
-    actions.addSpacer();
+      actions.addSpacer();
 
-    const butlerBtn = actions.addStack();
-    butlerBtn.backgroundColor = p.accent;
-    butlerBtn.cornerRadius = 8;
-    butlerBtn.setPadding(5, 9, 5, 9);
-    butlerBtn.url = c.butlerPage;
-    txt(butlerBtn, 'Butler', 11, p.badgeFg, true);
+      const butlerBtn = actions.addStack();
+      butlerBtn.backgroundColor = p.accent;
+      butlerBtn.cornerRadius = 8;
+      butlerBtn.setPadding(5, 9, 5, 9);
+      butlerBtn.url = c.butlerPage;
+      txt(butlerBtn, 'Butler', 11, p.badgeFg, true);
+    }
   }
   return w;
 }
@@ -280,15 +290,16 @@ async function run() {
   const prefs = loadPrefs();
   if (config.runsInWidget) {
     const family = config.widgetFamily || 'medium';
+    const param = (typeof args !== 'undefined' && args && args.widgetParameter) || '';
     if (!c) {
-      Script.setWidget(makeChatWidget(null, null, 'Bitte zuerst das Familiengewebe-Widget verbinden.', family, prefs));
+      Script.setWidget(makeChatWidget(null, null, 'Bitte zuerst das Familiengewebe-Widget verbinden.', family, prefs, new Date(), param));
       return;
     }
     try {
       const data = await fetchChat(c);
-      Script.setWidget(makeChatWidget(c, data, '', family, prefs));
+      Script.setWidget(makeChatWidget(c, data, '', family, prefs, new Date(), param));
     } catch (err) {
-      Script.setWidget(makeChatWidget(c, null, String(err && err.message || 'Nicht erreichbar.'), family, prefs));
+      Script.setWidget(makeChatWidget(c, null, String(err && err.message || 'Nicht erreichbar.'), family, prefs, new Date(), param));
     }
     return;
   }
@@ -321,7 +332,7 @@ async function run() {
 if (typeof module !== 'undefined') {
   module.exports = {
     VERSION, KEY, LEGACY_KEYS, PREFS_KEY, endpoint, credentials,
-    formatMessageTime, parseChatSnapshot, visibleRowLimit, effectiveMode,
+    formatMessageTime, parseChatSnapshot, visibleRowLimit, effectiveMode, makeChatWidget,
   };
 } else {
   run().finally(() => Script.complete());

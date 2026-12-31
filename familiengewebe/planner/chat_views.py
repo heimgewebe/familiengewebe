@@ -1,7 +1,7 @@
 """Session-authenticated web views for Familienchat and private Butler interaction.
 
-GET endpoints are strictly read-only (no read-state side effects). Read state
-advances monotonically via explicit POST after visible rendering.
+GET endpoints are strictly read-only (no read-state or turn-expiry writes).
+Read state advances monotonically via explicit POST after visible rendering.
 """
 from uuid import uuid4
 
@@ -13,8 +13,8 @@ from django.views.decorators.http import require_GET, require_POST
 
 from .chat import (
     cancel_butler_turn, confirm_butler_turn, create_butler_turn, mark_read_through,
-    member_butler_turns, post_message, recent_messages, serialize_butler_turn,
-    serialize_message, share_butler_turn, unread_count,
+    member_butler_turns, post_message, recent_messages, remove_chat_photo,
+    serialize_butler_turn, serialize_message, share_butler_turn, unread_count,
 )
 from .models import ButlerTurn
 from .services import OperationConflict, membership
@@ -39,6 +39,7 @@ def chat_section_context(member, request):
     turns = member_butler_turns(member)
     serialized = [serialize_message(row, member.household_id, member=member) for row in messages]
     return {
+        "chat_member_id": str(member.pk),
         "chat_messages": serialized,
         "chat_last_message_id": serialized[-1]["id"] if serialized else "",
         "chat_more": more,
@@ -73,6 +74,20 @@ def chat_send(request, household_id):
         if message.photo_id:
             item["photo_url"] = reverse("document_file", args=[household_id, message.photo_id])
         return JsonResponse({"message": item, "replayed": not created}, status=201 if created else 200)
+    return redirect(_chat_url(household_id))
+
+
+@login_required
+@require_POST
+def chat_remove_photo(request, household_id, message_id):
+    """Remove the author's shared photo from a chat message without violating nonempty constraints."""
+    member = membership(request.user, household_id)
+    msg = remove_chat_photo(member, message_id)
+    if msg is None:
+        raise Http404
+    if _wants_json(request):
+        item = serialize_message(msg, household_id, member=member)
+        return JsonResponse({"message": item})
     return redirect(_chat_url(household_id))
 
 
@@ -120,6 +135,7 @@ def butler_ask(request, household_id):
     audio = request.FILES.get("audio")
     context_id = (request.POST.get("context_message_id") or "").strip() or None
     request_id = (request.POST.get("request_id") or "").strip() or None
+    reply_to_id = (request.POST.get("reply_to_turn_id") or "").strip() or None
     allow_external = request.POST.get("allow_external_public") == "yes"
     try:
         turn, created = create_butler_turn(
@@ -129,6 +145,7 @@ def butler_ask(request, household_id):
             context_message_id=context_id,
             request_id=request_id,
             allow_external_public=allow_external,
+            reply_to_turn_id=reply_to_id,
         )
     except OperationConflict as exc:
         if _wants_json(request):

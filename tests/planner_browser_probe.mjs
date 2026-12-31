@@ -336,12 +336,51 @@ if(offlineMode==="--with-offline"){
   await wait("document.querySelector('#offline-status').innerText.includes('24 Stunden gespeichert')");
   console.log("PASS actual service worker offline navigation, shared-only cache, expiry, explicit deletion, revoked membership and late response exclusion");
 }
+// Real browser verification of Familienchat & Butler drafts: session expiry (B5), lost-response edit & 409 recovery (B6), in-flight typing preservation (M9), and offline fault visibility (M11).
+await nav(home+"?section=chat&butler=1");
+await wait("!!document.querySelector('[data-chat-form]') && !!document.querySelector('[data-butler-form]')");
+await cdp("Network.deleteCookies",{name:"sessionid",url:base});
+await ev("(()=>{const b=document.querySelector('#chat-body');b.value='Entwurf bei Sitzungsablauf';b.dispatchEvent(new Event('input'));document.querySelector('[data-chat-form]').requestSubmit()})()");
+await wait("document.querySelector('[data-chat-status]').innerText.includes('Sitzung abgelaufen')");
+assert.equal(await ev("document.querySelector('#chat-body').value"),"Entwurf bei Sitzungsablauf");
+await ev("(()=>{const b=document.querySelector('#butler-input');b.value='Butler-Entwurf bei Sitzungsablauf';b.dispatchEvent(new Event('input'));document.querySelector('[data-butler-form]').requestSubmit()})()");
+await wait("document.querySelector('[data-butler-status]').innerText.includes('Sitzung abgelaufen')");
+assert.equal(await ev("document.querySelector('#butler-input').value"),"Butler-Entwurf bei Sitzungsablauf");
+await login("browser-a");
+await nav(home+"?section=chat&butler=1");
+await wait("document.querySelector('#chat-body')?.value==='Entwurf bei Sitzungsablauf'");
+assert.equal(await ev("document.querySelector('#butler-input').value"),"Butler-Entwurf bei Sitzungsablauf");
+// B6: Server commits first message, response is lost, user edits text -> request_id rotates and send succeeds without 409 lockup.
+const lostReqId=await ev("(()=>{const orig=window.fetch;let dropped=false;window.fetch=async(u,o)=>{if(!dropped&&String(u).includes('/chat/send/')){dropped=true;await orig(u,o);window.fetch=orig;throw new TypeError('simulated lost response')}return orig(u,o)};const req=document.querySelector('[data-chat-request-id]').value;document.querySelector('[data-chat-form]').requestSubmit();return req})()");
+await wait("document.querySelector('[data-chat-status]').innerText.includes('Verbindung unterbrochen')");
+await ev("(()=>{const b=document.querySelector('#chat-body');b.value='Geänderte zweite Fassung';b.dispatchEvent(new Event('input'))})()");
+const rotatedReqId=await ev("document.querySelector('[data-chat-request-id]').value");
+assert.notEqual(rotatedReqId,lostReqId);
+await ev("document.querySelector('[data-chat-form]').requestSubmit()");
+await wait("document.querySelector('[data-chat-log]').innerText.includes('Entwurf bei Sitzungsablauf') && document.querySelector('[data-chat-log]').innerText.includes('Geänderte zweite Fassung')");
+// Explicit 409 conflict rotates request_id and preserves unsent text so immediate retry succeeds:
+await ev("((oldId)=>{const b=document.querySelector('#chat-body');b.value='Nach 409 erholt';b.dispatchEvent(new Event('input'));document.querySelector('[data-chat-request-id]').value=oldId;document.querySelector('[data-chat-form]').requestSubmit()})( "+JSON.stringify(lostReqId)+" )");
+await wait("document.querySelector('[data-chat-status]').innerText.includes('bereits angekommen')");
+assert.equal(await ev("document.querySelector('#chat-body').value"),"Nach 409 erholt");
+await ev("document.querySelector('[data-chat-form]').requestSubmit()");
+await wait("document.querySelector('[data-chat-log]').innerText.includes('Nach 409 erholt') && document.querySelector('#chat-body').value===''");
+// M9: Typing new text while send is in flight must NOT be wiped when response arrives:
+await ev("(()=>{const orig=window.fetch;window.fetch=async(u,o)=>{if(String(u).includes('/chat/send/')){const r=await orig(u,o);await new Promise(res=>{window.releaseChatSend=res});window.fetch=orig;return r}return orig(u,o)};const b=document.querySelector('#chat-body');b.value='Gesendet vor Tippen';b.dispatchEvent(new Event('input'));document.querySelector('[data-chat-form]').requestSubmit()})()");
+await wait("typeof window.releaseChatSend==='function'");
+await ev("(()=>{const b=document.querySelector('#chat-body');b.value='Während Sendung getippt';b.dispatchEvent(new Event('input'));window.releaseChatSend()})()");
+await wait("document.querySelector('[data-chat-log]').innerText.includes('Gesendet vor Tippen')");
+assert.equal(await ev("document.querySelector('#chat-body').value"),"Während Sendung getippt");
+console.log("PASS browser chat session-expiry draft survival, lost-response edit rotation, 409 recovery and in-flight typing preservation");
 await nav(home+"?section=settings");
 await wait("!!document.querySelector('form[data-offline-logout]')");
 await ev("document.querySelector('form[data-offline-logout]').requestSubmit()");
 await wait("location.pathname==='/login/'");
 if(offlineMode==="--with-offline") assert(await ev("localStorage.getItem('familiengewebe.offline.v1.snapshot')===null"));
 await login("browser-b");
+await nav(home+"?section=chat");
+await wait("!!document.querySelector('[data-chat-log]')");
+assert.equal(await ev("document.querySelector('#chat-body').value"),"");
+assert(await ev("document.querySelector('[data-chat-log]').innerText.includes('Nach 409 erholt')"));
 await nav(home+"?from=2027-01-02");
 assert(!(await ev("document.body.innerText.includes('Browser synthetic event')")));
 assert(!(await ev("document.body.innerText.includes('Browser synthetic import')")));

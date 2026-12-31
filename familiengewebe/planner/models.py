@@ -410,13 +410,16 @@ class Document(models.Model):
     data = models.BinaryField()
     # Keyed digest of the RFC 5322 Message-ID per owner; never the header itself.
     message_key = models.CharField(max_length=64, blank=True, default="")
+    chat_copy = models.BooleanField(default=False, db_default=False)
     source = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL,
                                related_name="parts")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["owner", "sha256"], name="one_document_per_owner_content"),
+            models.UniqueConstraint(fields=["owner", "sha256"],
+                                    condition=Q(chat_copy=False),
+                                    name="one_document_per_owner_content"),
             models.CheckConstraint(condition=Q(visibility__in=["shared", "private"]), name="document_visibility"),
             models.CheckConstraint(condition=Q(kind__in=["eml", "image", "pdf", "ics", "text", "other"]),
                                    name="document_valid_kind"),
@@ -453,7 +456,7 @@ class ChatMessage(models.Model):
     photo = models.ForeignKey(Document, null=True, blank=True, on_delete=models.SET_NULL,
                               related_name="chat_messages")
     request_id = models.UUIDField(null=True, blank=True, editable=False)
-    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
 
     class Meta:
         constraints = [
@@ -484,6 +487,7 @@ class ButlerTurn(models.Model):
         NEEDS_CLARIFICATION = "needs_clarification", "Rückfrage"
         NEEDS_CONFIRMATION = "needs_confirmation", "Bestätigung nötig"
         CONFIRMED = "confirmed", "Bestätigt"
+        EXECUTING = "executing", "Wird ausgeführt"
         COMPLETED = "completed", "Erledigt"
         CANCELLED = "cancelled", "Abgebrochen"
         FAILED = "failed", "Fehlgeschlagen"
@@ -494,6 +498,7 @@ class ButlerTurn(models.Model):
     context_message = models.ForeignKey(ChatMessage, null=True, blank=True, on_delete=models.SET_NULL,
                                         related_name="butler_context_turns")
     request_id = models.UUIDField(null=True, blank=True, editable=False)
+    payload_sha256 = models.CharField(max_length=64, blank=True, default="")
     allow_external_public = models.BooleanField(default=False, db_default=False)
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
     input_text = models.TextField(max_length=4000, blank=True, default="")
@@ -514,7 +519,7 @@ class ButlerTurn(models.Model):
         constraints = [
             models.CheckConstraint(
                 condition=Q(status__in=["pending", "needs_clarification", "needs_confirmation",
-                                        "confirmed", "completed", "cancelled", "failed"]),
+                                        "confirmed", "executing", "completed", "cancelled", "failed"]),
                 name="butler_turn_valid_status"),
             models.UniqueConstraint(fields=["member", "request_id"],
                                     condition=Q(request_id__isnull=False),

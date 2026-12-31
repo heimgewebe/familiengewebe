@@ -106,6 +106,19 @@ def main():
         again = MigrationExecutor(connection)
         again.migrate(again.loader.graph.leaf_nodes())
         assert not WidgetPrivateEvents.objects.exists()
+        from familiengewebe.planner.models import ChatMessage
+        chat_msg = ChatMessage.objects.create(household_id=home.pk, author_id=member.pk, body="Migration probe chat")
+        try:
+            MigrationExecutor(connection).migrate([("planner", "0025_event_info_organizer")])
+        except IrreversibleError:
+            pass
+        else:
+            raise AssertionError("Lossy downgrade of family chat messages accepted")
+        assert ChatMessage.objects.filter(pk=chat_msg.pk).exists()
+        chat_msg.delete()
+        MigrationExecutor(connection).migrate([("planner", "0025_event_info_organizer")])
+        reapply = MigrationExecutor(connection)
+        reapply.migrate(reapply.loader.graph.leaf_nodes())
         row.frequency = "weekly"
         row.save(update_fields=["frequency"])
         try:
