@@ -359,7 +359,8 @@ class EndlessSeriesTests(TestCase):
         entries = Calendar.from_ical(raw.content).walk("VEVENT")
         self.assertEqual(len(entries), 1)
         self.assertNotIn("RRULE", entries[0])
-        from .ical_import import import_events, parse_calendar
+        from .ical_import import import_events
+        from .ical_source import parse_calendar
         import_events(self.ma, parse_calendar(raw.content, "shared"), "shared")
         self.assertEqual(Event.objects.count(), 1)
 

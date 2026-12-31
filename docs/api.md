@@ -299,6 +299,19 @@ Keine Mutation, neue Berechtigung, neue Datenbank oder zusätzliche Datenautorit
 Der Assistent kann daraus einen begründeten Plan vorschlagen; tatsächliche
 Kalender- und Aufgabenänderungen bleiben ausdrückliche eigene Operationen.
 
+### Angaben zum Termin (personal_full)
+
+Mit Vollassistenz (Fähigkeit `event_details`) enthält die Definition eines
+Termins `info` mit `location`, `program`, `description`, `organizer` und
+`participants`. `create` und `update` nehmen in `fields` ein Objekt `info` mit
+einer Teilmenge davon an: Fehlende Felder bleiben, leere Texte löschen. Es
+gelten Eigentum, `revision` und `operation_id` wie bei jeder Terminänderung.
+Bei Serien gelten die Angaben für die gesamte Serie; `edit_occurrence` lehnt
+`info` ab. `organizer` und `participants` sind Notizen, es wird nichts
+versandt, und reine Änderungen an `info` lösen keine Benachrichtigung aus.
+Andere Berechtigungen, Widgets, ICS und CalDAV erhalten diese Angaben nicht.
+Die Definition nennt keinen Rückmeldestatus und keine Unterlagen.
+
 ### Einladungsübernahme (personal_full)
 
 POST `/api/v1/invitation-assistant/`, HTTP Basic wie Kalenderassistenz,
@@ -309,7 +322,7 @@ Query. `{"action":"preview"}` speichert Original und Anhänge privat
 Mailtext (gekürzt), Anhänge und Vorschläge. `create` mit `operation_id`,
 `visibility`, `fields` (title, start, end inklusiv, start_time, end_time,
 open_end, zone) und optional `info` (location, program, description,
-participants, reply, reply_due) sowie `share` (`card` = nur Bilder teilen,
+organizer, participants, reply, reply_due) sowie `share` (`card` = nur Bilder teilen,
 Standard; `none`). Eine bekannte Mail liefert `known` mit derselben
 event_id statt eines zweiten Termins. 400 `invalid_fields` nennt die
 Feldfehler, 409 Konflikt bei gleicher Operations-ID mit anderen Angaben,

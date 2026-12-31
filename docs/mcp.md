@@ -34,6 +34,9 @@ Bei `personal_full` registriert der Adapter die vier Grundwerkzeuge
 `liste_bearbeiten`. Lesen mit `scope="visible"` schließt die eigenen
 privaten Einträge ein; `scope="shared"` beschränkt die Suche auf gemeinsame
 Einträge. Für private Neuanlagen `visibility="private"` ausdrücklich setzen.
+`kalender_bearbeiten` ändert bei eigenen Terminen auch Ort, Programm,
+Beschreibung, Organisation und Teilnehmer (nur Notiz, kein Versand);
+`kalender_lesen` zeigt sie in der Definition. Nicht genannte Angaben bleiben.
 Bei unklarem Schreibergebnis zunächst die Operations-ID mit dem jeweiligen
 Lesewerkzeug (`action="operation"`) prüfen; nicht blind erneut schreiben.
 Details und Eigentümergrenzen: [Assistenten-API](api.md).

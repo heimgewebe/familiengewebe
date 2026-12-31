@@ -20,8 +20,9 @@ from .stale import stale_page
 class EventInfoForm(forms.ModelForm):
     class Meta:
         model = EventInfo
-        fields = ["location", "program", "description", "participants", "reply", "reply_due"]
+        fields = ["location", "program", "description", "organizer", "participants", "reply", "reply_due"]
         labels = {"location": "Ort / Adresse", "program": "Programm", "description": "Beschreibung",
+                  "organizer": "Organisation (nur Notiz)",
                   "participants": "Teilnehmer (nur Notiz, keine Benachrichtigung)",
                   "reply": "Rückmeldung", "reply_due": "Rückmeldung bis"}
         help_texts = {"location": "Leer lassen, wenn die Adresse noch unbekannt ist."}
