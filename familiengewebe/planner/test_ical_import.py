@@ -351,6 +351,18 @@ class CalendarImportTests(TestCase):
         self.assertEqual(self.rows(self.preview(ics(entry(extra="LOCATION:Praxis B")))), [("conflict", "Familientermin")])
         self.assertEqual(EventInfo.objects.get().location, "Praxis A")
 
+    def test_days_of_a_duration_keep_the_wall_time(self):
+        for duration, end in (("P1D", "12:00"), ("PT24H", "13:00")):
+            row, = parse_calendar(ics(entry(dates=["DTSTART;TZID=Europe/Berlin:20270327T120000", "DURATION:" + duration])), "private")
+            self.assertEqual((row["fields"]["end"], row["fields"]["end_time"]), ("2027-03-28", end))
+
+    def test_equal_series_with_other_exceptions_is_a_conflict(self):
+        rule = "RRULE:FREQ=WEEKLY;COUNT=4"
+        self.take(ics(entry(extra=rule + "\r\nEXDATE;VALUE=DATE:20270109")))
+        same = entry(uid="other", extra=rule + "\r\nEXDATE;VALUE=DATE:20270109")
+        self.assertEqual(self.rows(self.preview(ics(same))), [("duplicate", "Familientermin")])
+        self.assertEqual(self.rows(self.preview(ics(entry(uid="other", extra=rule)))), [("conflict", "Familientermin")])
+
     def test_parts_of_one_series_never_conflict_with_each_other(self):
         time = "DTSTART;TZID=Europe/Berlin:20270104T100000"
         moved = entry(dates=["RECURRENCE-ID;TZID=Europe/Berlin:20270104T100000", "DTSTART;TZID=Europe/Berlin:20270106T100000"])

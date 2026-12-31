@@ -189,7 +189,7 @@ def _duration(value):
     if match is None or not any(match.groups()):
         raise Unsupported("Dauer nicht lesbar.")
     weeks, days, hours, minutes, seconds = (int(part or 0) for part in match.groups())
-    return timedelta(weeks=weeks, days=days, hours=hours, minutes=minutes, seconds=seconds)
+    return timedelta(weeks=weeks, days=days), timedelta(hours=hours, minutes=minutes, seconds=seconds)
 
 
 def _person(params, value):
@@ -280,11 +280,12 @@ def _end(source, start):
             raise Unsupported("Beginn und Ende passen nicht zusammen.")
         end = _in_zone(end, zone)
     elif "DURATION" in source.single:
-        span = _duration(source.value("DURATION"))
+        # Days keep the wall time across a clock change, hours are exact.
+        days, hours = _duration(source.value("DURATION"))
         if clock is None:
-            end = (day + span, None, "")
+            end = (day + days + hours, None, "")
         else:
-            local = (series_instant(day, clock, event_zone(zone)) + span).astimezone(event_zone(zone))
+            local = (series_instant(day + days, clock, event_zone(zone)) + hours).astimezone(event_zone(zone))
             end = (local.date(), local.time().replace(second=0), zone)
     elif clock is None:
         end = (day + timedelta(days=1), None, "")

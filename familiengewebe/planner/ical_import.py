@@ -166,6 +166,8 @@ def _similar(row, others):
         if other.frequency == "none":
             return CONFLICT, "Einzelne Termine dieser Serie stehen schon im Kalender."
         if (_span(row), row.frequency, row.repeat_count) == (_span(other), other.frequency, other.repeat_count):
+            if (sorted(row.cancelled_dates), row.occurrence_overrides) != (sorted(other.cancelled_dates), other.occurrence_overrides):
+                return CONFLICT, "Dieselbe Serie ist mit anderen Ausnahmen schon vorhanden."
             return DUPLICATE, "Dieselbe Serie ist schon vorhanden."
         return CONFLICT, "Eine Serie mit gleichem Titel und gemeinsamen Terminen ist schon vorhanden."
     return None
