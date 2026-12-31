@@ -2,10 +2,10 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-green; icon-glyph: calendar-alt;
 // Familiengewebe: read-only presentation of the existing shared widget API.
-// Version 15: page through days, tasks and purchases by tapping arrows.
+// Version 16: page on through the calendar for years, « returns to today.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 15;
+const VERSION = 16;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -29,6 +29,7 @@ function berlinDate(d) {
   const p = Object.fromEntries(BERLIN.formatToParts(d).map(x => [x.type, x.value]));
   return `${p.year}-${p.month}-${p.day}`;
 }
+function dateAfter(from, days) { return new Date(day(from) + days*DAY).toISOString().slice(0,10); }
 function endpoint(s) {
   s = String(s).trim();
   const m = /^(https:\/\/[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?(?::[0-9]{1,5})?)\/api\/v1\/widget\/snapshot\/$/.exec(s);
@@ -93,14 +94,16 @@ function entryAppearance(item, now) {
     ? (near ? at : at - a.warning_minutes * 60000) : null;
   return {color, important, near, overdue, nextChange};
 }
-function project(raw, now = new Date()) {
+// The calendar days start at from, which is today unless a later page is shown.
+function project(raw, now = new Date(), from = berlinDate(now)) {
   if (!raw || raw.schema_version !== 1 || raw.display_zone !== 'Europe/Berlin') fail('Unbekannter Kalender-Datenvertrag');
   const start = day(raw.from), end = day(raw.to_exclusive), n = (end - start) / DAY;
-  if (![1, 7, 31].includes(n) || raw.from !== berlinDate(now)) fail('Kalenderzeitraum ungültig oder veraltet');
+  if (![1, 7, 31].includes(n) || raw.from !== from) fail('Kalenderzeitraum ungültig oder veraltet');
   const groups = [raw.events, raw.tasks, raw.shopping];
   if (groups.some(g => !g || !Array.isArray(g.items) || typeof g.truncated !== 'boolean' || g.items.length > 50)) fail('Ungültige Kalenderdaten');
 
-  const days = Array.from({ length: n }, (_, i) => ({ date: new Date(start + i * DAY), events: [], deadlines: [] }));
+  const today = berlinDate(now), far = start - day(today) > 300*DAY;
+  const days = Array.from({ length: n }, (_, i) => ({ date: new Date(start + i * DAY), events: [], deadlines: [], ...(far ? {far} : {}) }));
   const timed = [];
   const eventIncomplete = raw.events.truncated || (Number(raw.events.invalid_count) || 0) > 0;
   for (const e of raw.events.items) {
@@ -134,8 +137,12 @@ function project(raw, now = new Date()) {
     if (instant !== null && +instant >= +now && projected.length)
       timed.push({ instant: +instant, entry: projected[0] });
   }
+  // The server sends the first 50 events: from the day of the last one on, more
+  // may be missing. Later pages ask again from there.
+  const capped = raw.events.truncated && raw.events.items.length === 50;
+  const knownDays = capped ? Math.max(1, Math.max(...raw.events.items.map(e => day(e.start)-start))/DAY) : n;
   // Never claim a globally next event from an incomplete calendar projection.
-  if (!eventIncomplete && timed.length) {
+  if (!eventIncomplete && from === today && timed.length) {
     timed.sort((a,b) => a.instant - b.instant);
     timed[0].entry.next = true;
   }
@@ -144,7 +151,7 @@ function project(raw, now = new Date()) {
   const tasks = raw.tasks.items.filter(item => item && item.done !== true)
     .map((item, index) => {
       const date = readOptionalDate(item);
-      const urgency = !date ? 'undated' : date < raw.from ? 'overdue' : date === raw.from ? 'today' : 'later';
+      const urgency = !date ? 'undated' : date < today ? 'overdue' : date === today ? 'today' : 'later';
       return { key: entryKey(item, index), title: readTitle(item, 'Aufgabe'), date, urgency, appearance: entryAppearance(item, now), ...(entryAssignment(item) ? {assignment: entryAssignment(item)} : {}) };
     })
     .sort((a,b) => (a.date || '9999-12-31').localeCompare(b.date || '9999-12-31'));
@@ -158,16 +165,16 @@ function project(raw, now = new Date()) {
   const shopping = raw.shopping.items.filter(item => item && item.done !== true)
     .map((item, index) => ({ key: entryKey(item, index), title: readTitle(item, 'Einkauf'),
       quantity: typeof item.quantity === 'string' ? item.quantity.trim().replace(/\s+/g, ' ').slice(0, 100) : '', appearance: entryAppearance(item, now), ...(entryAssignment(item) ? {assignment: entryAssignment(item)} : {}) }));
-  return { days, tasks, shopping, fetchedAt: +now, tasksTruncated: raw.tasks.truncated,
+  return { days, knownDays, tasks, shopping, fetchedAt: +now, tasksTruncated: raw.tasks.truncated,
     shoppingTruncated: raw.shopping.truncated,
-    calendarIncomplete: eventIncomplete,
+    calendarIncomplete: eventIncomplete, eventsInvalid: (Number(raw.events.invalid_count) || 0) > 0,
     incomplete: eventIncomplete || raw.tasks.truncated || raw.shopping.truncated };
 }
-async function fetchSnapshot(c) {
+async function fetchSnapshot(c, from = '') {
   // A legacy server explicitly rejects the additive selector. Only that
   // definite same-origin read response permits one neutral compatibility GET.
   for (const suffix of ['&appearance=1&assignment=1', '&appearance=1', '']) {
-    const requestURL = c.url + "?days=31" + suffix;
+    const requestURL = c.url + "?days=31" + (from && '&from=' + from) + suffix;
     const r = new Request(requestURL);
     r.method = 'GET'; r.timeoutInterval = 10; r.allowInsecureRequest = false; r.onRedirect = () => null;
     r.headers = {
@@ -184,7 +191,7 @@ async function fetchSnapshot(c) {
     let raw; try { raw = JSON.parse(body); } catch (_) { fail('Keine gültige Kalenderantwort.'); }
     if (suffix && code === 400 && raw && raw.error === 'invalid_query') continue;
     if (code !== 200) fail('Kalenderabruf fehlgeschlagen.');
-    return project(raw);
+    return from ? project(raw, new Date(), from) : project(raw);
   }
   fail('Kalenderabruf fehlgeschlagen.');
 }
@@ -216,7 +223,10 @@ function clearConfig() {
 // iOS redraws the widget without opening the app (Scriptable 1.8, iOS 17).
 // Every arrow carries the complete view it leads to, so a double tap cannot
 // skip a page. Only positions and key prefixes are stored, never titles.
-const PAGED = ['large','extraLarge'], VIEW_MINUTES = 10;
+// Each page asks for its own 31 days, so the calendar only ends at MAX_DAYS.
+const PAGED = ['large','extraLarge'], VIEW_MINUTES = 10, MAX_DAYS = 3660;
+// Stacks can be tapped from Scriptable 1.8 on.
+function canPage(family) { return PAGED.includes(family) && typeof new ListWidget().addStack().setAction === 'function'; }
 function viewKey(family) { return 'net.heimgewebe.familiengewebe.scriptable.view.' + family; }
 function firstView(from) { return {from, days:[0], tasks:[], shopping:[]}; }
 function readView(text) {
@@ -224,7 +234,7 @@ function readView(text) {
     const v = JSON.parse(text);
     const pages = list => Array.isArray(list) && list.length <= 50 && list.every(s => typeof s === 'string' && /^(?:[0-9a-f#]{8}){1,50}$/.test(s));
     if (!/^\d{4}-\d{2}-\d{2}$/.test(v.from) || !pages(v.tasks) || !pages(v.shopping)) return null;
-    if (!Array.isArray(v.days) || v.days[0] !== 0 || !v.days.every((n,i) => Number.isInteger(n) && n < 31 && (!i || n > v.days[i-1]))) return null;
+    if (!Array.isArray(v.days) || v.days[0] !== 0 || !v.days.every((n,i) => Number.isInteger(n) && n < MAX_DAYS && (!i || n > v.days[i-1]))) return null;
     return {from:v.from, days:v.days, tasks:v.tasks, shopping:v.shopping, ...(Number.isFinite(v.at) ? {at:v.at} : {})};
   } catch (_) { return null; }
 }
@@ -242,9 +252,10 @@ function loadView(family, from, now = Date.now()) {
   return firstView(from);
 }
 function isPaged(view) { return view.days.length > 1 || view.tasks.length > 0 || view.shopping.length > 0; }
-// The part of the data a view shows. Pages that became empty are dropped.
+// The part of the data a view shows; its days start at the view's last day.
+// List pages that became empty are dropped.
 function pageData(data, view) {
-  const days = view.days.filter(n => n < data.days.length), start = days[days.length-1];
+  const left = MAX_DAYS-view.days[view.days.length-1], days = data.days.slice(0,Math.min(data.knownDays,left));
   const rest = (items, pages) => {
     for (pages = [...pages]; ; pages.pop()) {
       const seen = new Set(pages.flatMap(s => s.match(/.{8}/g))), left = items.filter(item => !seen.has(item.key));
@@ -252,9 +263,11 @@ function pageData(data, view) {
     }
   };
   const tasks = rest(data.tasks,view.tasks), shopping = rest(data.shopping,view.shopping);
-  return {...data, days:data.days.slice(start), tasks:tasks.left, shopping:shopping.left,
+  return {...data, days, last:days.length === left,
+    calendarIncomplete:data.eventsInvalid || data.calendarIncomplete && data.knownDays === 1,
+    tasks:tasks.left, shopping:shopping.left,
     total:{tasks:data.tasks.length, shopping:data.shopping.length},
-    view:{from:view.from, days, tasks:tasks.pages, shopping:shopping.pages}};
+    view:{from:view.from, days:view.days, tasks:tasks.pages, shopping:shopping.pages}};
 }
 function palette() {
   // Always dark on the Home Screen, even when iPadOS uses light appearance.
@@ -433,7 +446,7 @@ function planDays(days, budget, {cap:dayCap = 124, limit:dayLimit = 4, todayCap 
   let used = 0, month = '';
   for (const d of days) {
     const key = d.date.getUTCFullYear()+'-'+d.date.getUTCMonth();
-    const monthLabel = key===month ? '' : MONTH.format(d.date);
+    const monthLabel = key===month ? '' : MONTH.format(d.date) + (d.far ? ' '+d.date.getUTCFullYear() : '');
     const cap = cells.length ? dayCap : todayCap, limit = cells.length ? dayLimit : todayLimit;
     const entries = visibleEntries(d,limit);
     let width = Math.max(EMPTY_WIDTH, monthLabel ? textWidth(monthLabel,MONTH_FONT)+2*(entries.length ? CELL_INSET : 3) : 0);
@@ -736,8 +749,8 @@ function planLayout(data, family, screen, later = !!data.view) {
     if (!best || value > best.value) best = {value, calendar, lists, box, spare};
   }
   best = best || {calendar:smallest, lists:null, box, spare:box.height-smallest.height};
-  // Nothing follows the last day: give the arrow's width back to the days.
-  if (later && best.calendar.cells.length === data.days.length) return planLayout(data,family,screen,false);
+  // Nothing follows the very last day: give the arrow's width back to the days.
+  if (later && data.last && best.calendar.cells.length === data.days.length) return planLayout(data,family,screen,false);
   return {...best, earlier, later};
 }
 // A sized stack with a background is the button: iOS draws it as it is.
@@ -823,15 +836,21 @@ function makeWidget(c, data, message, family, view = null) {
     return w;
   }
   // Without tappable stacks (Scriptable before 1.8) nothing changes.
-  if (view && PAGED.includes(family) && typeof new ListWidget().addStack().setAction === 'function') {
+  if (view && canPage(family)) {
     data = pageData(data, view);
     if (isPaged(data.view)) w.refreshAfterDate = new Date(Math.min(+w.refreshAfterDate, (view.at || Date.now()) + VIEW_MINUTES*60000));
   }
   const {calendar, lists, spare, earlier, later} = planLayout(data, family, Device.screenSize());
   const row = w.addStack(); row.layoutHorizontally(); row.topAlignContent(); row.spacing = GAP;
   const days = data.view ? data.view.days : [0], start = days[days.length-1];
-  const turn = (sign, label, next) => addArrow(row, sign, label, {...data.view,days:next}, BAR_WIDTH, calendar.height, 16, p);
-  if (earlier) turn('‹', 'Frühere Tage', days.slice(0,-1));
+  const turn = (sign, label, next, bar = row, height = calendar.height) => addArrow(bar, sign, label, {...data.view,days:next}, BAR_WIDTH, height, 16, p);
+  if (earlier && days.length > 2) {
+    // Far from today a second arrow leads straight back.
+    const bar = row.addStack(), half = (calendar.height-GAP)/2;
+    bar.layoutVertically(); bar.spacing = GAP; bar.size = new Size(BAR_WIDTH, calendar.height);
+    turn('‹', 'Frühere Tage', days.slice(0,-1), bar, half);
+    turn('«', 'Zurück zu heute', [0], bar, half);
+  } else if (earlier) turn('‹', 'Frühere Tage', days.slice(0,-1));
   calendar.cells.forEach((cell, i) => addDayCell(row, cell, calendar.height, p, i === 0 && start === 0));
   if (later) turn('›', 'Spätere Tage', [...days,start+calendar.cells.length]);
   if (lists) {
@@ -843,7 +862,7 @@ function makeWidget(c, data, message, family, view = null) {
   return w;
 }
 async function main() {
-  let c = null, data = null, message = null;
+  let c = null, data = null, message = null, view = null;
   const screen = Device.screenSize();
   const previewFamily = Math.min(screen.width,screen.height) >= 700 ? 'extraLarge' : 'large';
   const family = config.widgetFamily || previewFamily;
@@ -854,6 +873,8 @@ async function main() {
     if (action) saveView(family, action.id);
   } catch (_) { /* The widget still shows the first page. */ }
   try {
+    const from = berlinDate(new Date());
+    if (canPage(family)) view = loadView(family, from);
     c = loadConfig();
     if (config.runsInApp && !config.runsInWidget) {
       if (c) {
@@ -874,12 +895,16 @@ async function main() {
       }
     }
     if (config.runsInAccessoryWidget) message = 'Nur Startbildschirm-Widget verwenden.';
-    else if (c && !data) data = await fetchSnapshot(c);
+    else if (c && data) view = view && firstView(from); // Just connected.
+    else if (c) {
+      const start = view ? view.days[view.days.length-1] : 0;
+      data = await fetchSnapshot(c, start ? dateAfter(from, start) : '');
+    }
   } catch (e) {
     message = typeof e.message === 'string' && /^(Bitte die|Ungültig|Unbekannter|Kalender|Keine |Gerätezugang)/.test(e.message) ? e.message : 'Einrichtung oder Abruf fehlgeschlagen.';
     data = null;
   }
-  const w = makeWidget(c, data, message, family, data && loadView(family, data.days[0].date.toISOString().slice(0,10)));
+  const w = makeWidget(c, data, message, family, view);
   if (config.runsInWidget) Script.setWidget(w);
   else if (config.runsInApp) {
     if (previewFamily === 'extraLarge') await w.presentExtraLarge();

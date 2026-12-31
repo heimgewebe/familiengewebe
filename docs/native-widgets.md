@@ -315,9 +315,8 @@ blättern gibt, und nur auf großen und extragroßen Widgets.
 
 - Voraussetzung ist Scriptable ab 1.8 auf iOS/iPadOS 17 (`WidgetStack.setAction`,
   `args.widgetAction`). Fehlt die Funktion, bleibt die Darstellung wie in V14.
-- Der Kalender reicht von heute bis 30 Tage voraus, so weit wie der Abruf.
-  Vergangene Tage liefert die Schnittstelle nicht. Listen enden nach den 50
-  Einträgen, die der Server höchstens überträgt.
+- Der Kalender beginnt heute, frühere Tage zeigt das Widget nicht. Listen enden
+  nach den 50 Einträgen, die der Server höchstens überträgt.
 - Jeder Pfeil enthält die vollständige Zielansicht. Ein Doppeltipp überspringt
   daher keine Seite. Im Schlüsselbund liegen je Widget-Größe nur Positionen und
   gekürzte Eintrags-IDs, keine Titel; zwei gleich große Widgets blättern gemeinsam.
@@ -325,9 +324,21 @@ blättern gibt, und nur auf großen und extragroßen Widgets.
   Seite, sichtbar bei der nächsten Aktualisierung durch iOS.
 - Jeder Tipp ruft die Daten neu ab. Titel werden weiterhin nicht zwischengespeichert.
 
-Bekanntes Risiko: Ein öffentlicher Erfahrungsbericht zu Scriptable 1.8 nennt
-Geräte, auf denen `args.widgetAction` leer bleibt. Dann zeichnet ein Tipp nur
-dieselbe Seite neu. Die Abnahme erfolgt auf dem Gerät.
+Auf einem iPad hat der Haushalt bestätigt, dass die Pfeile reagieren.
+
+### Scriptable V16 – Lange weiterblättern
+
+Der Kalender endet nicht mehr nach 31 Tagen. Jede Seite ruft mit `from` ihr
+eigenes Fenster von 31 Tagen ab dem ersten gezeigten Tag ab. Es bleibt bei einem
+Abruf je Tipp; die erste Seite fragt unverändert ohne `from`. Schluss ist nach
+3660 Tagen.
+
+- Ab der dritten Seite führt `«` unter `‹` direkt zurück zu heute.
+- Liegt eine Seite mehr als 300 Tage voraus, steht am Monat das Jahr.
+- Der Server überträgt höchstens 50 Termine je Abruf. Ist diese Grenze erreicht,
+  zeigt die Seite nur Tage vor dem Tag des letzten Termins, mindestens aber einen.
+  Die nächste Seite fragt ab dort neu. So erscheint kein Tag fälschlich leer.
+- Der nächste Termin wird nur auf der ersten Kalenderseite hervorgehoben.
 
 ### Zuständigkeit (Scriptable V12.7)
 
