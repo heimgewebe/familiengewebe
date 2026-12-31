@@ -68,14 +68,14 @@ class WidgetMetricsTest {
         assertTrue(plan.width <= inner)
         assertTrue(plan.panes.sumOf { it.width } + PANE_GAP * (plan.panes.size - 1).coerceAtLeast(0) <= plan.width)
         plan.rows().forEach { row ->
-            assertTrue(row.cards.size <= GLANCE_CHILDREN)
+            assertTrue(row.cards.size <= ROW_CHILDREN)
             // Flush with the lists, whatever the days hold.
             assertEquals(plan.width, row.cards.sumOf { it.width } + CARD_GAP * (row.cards.size - 1))
         }
         plan.panes.forEach { pane ->
             pane.head?.let { assertTrue(it.width <= pane.width) }
             pane.area.blocks.filterIsInstance<WidgetBlock.Items>().forEach {
-                assertTrue(it.chips.size <= GLANCE_CHILDREN)
+                assertTrue(it.chips.size <= ROW_CHILDREN)
                 assertTrue("${it.width} in ${pane.width}", it.width <= pane.width)
             }
         }
