@@ -2,6 +2,9 @@ package net.heimgewebe.familiengewebe
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
 
 class SnapshotTest {
     @Test fun endpointIsExactAndHttps() {
@@ -89,5 +92,38 @@ class SnapshotTest {
         assertNull(value.taskChips.single().mark.rgb)
         val invalid = org.json.JSONObject("""{"appearance":{"color":"red","important":"true"}}""")
         assertEquals(WidgetMark(), widgetMark(invalid))
+    }
+
+    @Test fun calendarDoesNotMarkDaysAfterAFullServerWindowAsFree() {
+        val from = LocalDate.parse("2026-12-31")
+        val cutoff = from.plusDays(2)
+        val raw = JSONObject(this.raw).put("from", from).put("to_exclusive", from.plusDays(7))
+        val events = JSONArray((1..50).map { i ->
+            val start = if (i < 25) from else cutoff
+            JSONObject().put("title", "Termin $i").put("all_day", true)
+                .put("start", start).put("end", start.plusDays(1))
+        })
+        raw.getJSONObject("events").put("items", events).put("truncated", true)
+        val parsed = Snapshot.parse(raw.toString())
+        assertTrue(parsed.incomplete)
+        assertEquals(listOf(from, from.plusDays(1)), parsed.calendar(from, 7).map { it.date })
+        assertEquals(listOf(cutoff), parsed.calendar(cutoff, 7).map { it.date })
+        assertEquals(26, parsed.calendar(cutoff, 7).single().chips.size)
+        raw.getJSONObject("events").put("truncated", false)
+        assertEquals(7, Snapshot.parse(raw.toString()).calendar(from, 7).size)
+    }
+
+    @Test fun snapshotKeepsFullAssignmentAndShoppingQuantityAsSeparateLayoutInputs() {
+        val title = "a".repeat(199) + "📅"
+        val name = "b".repeat(59) + "🧺"
+        val row = JSONObject().put("title", title)
+            .put("assignment", JSONObject().put("state", "unavailable").put("label", name))
+        val raw = JSONObject(this.raw)
+        raw.getJSONObject("tasks").put("items", JSONArray(listOf(row)))
+        raw.getJSONObject("shopping").put("items", JSONArray(listOf(JSONObject(row.toString()).put("quantity", "  2 l  "))))
+        val parsed = Snapshot.parse(raw.toString())
+        assertEquals("$title · $name", parsed.taskChips.single().title)
+        assertEquals("$title · $name", parsed.shoppingChips.single().title)
+        assertEquals("2 l", parsed.shoppingChips.single().quantity)
     }
 }
