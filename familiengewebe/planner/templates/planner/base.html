@@ -9,6 +9,7 @@
   <meta name="theme-color" content="#28674e"><script src="{% static 'planner/offline.js' %}?v={{ asset_version }}" defer></script>
   <script src="{% static 'planner/appearance.js' %}?v={{ asset_version }}" defer></script>
   <script src="{% static 'planner/lists.js' %}?v={{ asset_version }}" defer></script>
+  <script src="{% static 'planner/chat.js' %}?v={{ asset_version }}" defer></script>
 </head>
 <body data-offline-binding="{{ offline_binding }}">
 <a class="skip-link" href="#main">Zum Inhalt</a>
@@ -20,6 +21,7 @@
   <a href="{% url 'dashboard' household.id %}?section=calendar" {% if section == "calendar" or not section %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18m-14 5h4"/></svg>Kalender</a>
   <a href="{% url 'dashboard' household.id %}?section=tasks" {% if section == "tasks" or section == "wohnungssuche" %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m3 6 2 2 4-4M3 13l2 2 4-4m3-4h9m-9 7h9m-9 7h9"/></svg>Aufgaben</a>
   <a href="{% url 'dashboard' household.id %}?section=shopping" {% if section == "shopping" %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 9h18l-2 12H5zM8 9l4-6 4 6M9 13v4m6-4v4"/></svg>Einkauf</a>
+  <a href="{% url 'dashboard' household.id %}?section=chat" {% if section == "chat" %}aria-current="page"{% endif %}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9l-5 4v-4H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/></svg>Gespräch{% if chat_unread %}<span class="nav-badge" aria-label="{{ chat_unread }} ungelesen">{{ chat_unread }}</span>{% endif %}</a>
 </nav>
 {% endif %}
   {% if user.is_authenticated %}

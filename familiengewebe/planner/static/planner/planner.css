@@ -292,3 +292,36 @@ input[type=hidden] {display:none}
 .housing-chip-initiative {--chip-color:#a177c8}
 .housing-chip-unknown {--chip-color:var(--muted)}
 .housing-chip[class*="housing-chip-"] {background:color-mix(in srgb,var(--chip-color) 20%,var(--paper))}
+.nav-badge {display:inline-flex;align-items:center;justify-content:center;min-width:1.15rem;height:1.15rem;padding:0 .3rem;margin-left:.25rem;border-radius:999px;background:var(--accent,#28674e);color:#fff;font-size:.72rem;font-weight:700;line-height:1}
+.sr-only {position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.is-hidden {display:none}
+.chat-shell {display:grid;gap:1rem}
+.chat-log {display:flex;flex-direction:column;gap:.65rem;max-height:58vh;overflow-y:auto;padding:.25rem 0}
+.chat-msg {border:1px solid var(--line,#d8ddd8);border-radius:.75rem;padding:.65rem .8rem;background:var(--paper,#fff)}
+.chat-msg-mine {background:color-mix(in srgb,var(--accent,#28674e) 7%,var(--paper,#fff));border-color:color-mix(in srgb,var(--accent,#28674e) 25%,var(--line,#d8ddd8))}
+.chat-msg-butler {background:color-mix(in srgb,#5c6bc0 8%,var(--paper,#fff));border-color:color-mix(in srgb,#5c6bc0 28%,var(--line,#d8ddd8))}
+.chat-msg-head {display:flex;flex-wrap:wrap;align-items:center;gap:.45rem;margin-bottom:.25rem;font-size:.86rem}
+.chat-sender-meta,.chat-time {color:var(--muted,#5a665f);font-size:.8rem}
+.chat-ctx-btn {margin-left:auto;font-size:.78rem;padding:.15rem .45rem}
+.chat-body {margin:0;white-space:pre-wrap;word-break:break-word}
+.chat-photo {margin:.45rem 0 0}
+.chat-photo img {max-width:min(100%,320px);max-height:260px;border-radius:.5rem;display:block}
+.chat-composer,.butler-form {display:grid;gap:.5rem;margin-top:.75rem}
+.chat-composer textarea,.butler-form textarea {width:100%;resize:vertical;font:inherit;padding:.55rem .7rem;border:1px solid var(--line,#cfd6d1);border-radius:.5rem;background:var(--paper,#fff);color:inherit}
+.chat-composer-bar,.butler-controls {display:flex;flex-wrap:wrap;align-items:center;gap:.5rem}
+.chat-composer-bar button[type="submit"],.butler-controls button[type="submit"] {margin-left:auto}
+.chat-photo-pick {display:inline-flex;align-items:center;gap:.35rem;cursor:pointer;padding:.35rem .65rem;border:1px solid var(--line,#cfd6d1);border-radius:.45rem;font-size:.88rem}
+.chat-photo-pick input {display:none}
+.butler-panel {border-left:3px solid var(--accent,#28674e)}
+.butler-head {display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem}
+.butler-head h2 {margin:0 0 .2rem}
+.butler-context {display:flex;align-items:center;justify-content:space-between;gap:.5rem;padding:.45rem .65rem;margin:.5rem 0;border-radius:.5rem;background:color-mix(in srgb,var(--accent,#28674e) 10%,var(--paper,#fff));font-size:.88rem}
+.butler-turns {display:grid;gap:.6rem;margin-top:.85rem}
+.butler-turn {border:1px solid var(--line,#d8ddd8);border-radius:.65rem;padding:.65rem .75rem;background:var(--paper,#fff)}
+.butler-turn-ctx {margin:0 0 .35rem;font-size:.82rem;color:var(--muted,#5a665f)}
+.butler-turn-q {margin:0 0 .35rem}
+.butler-turn-a {margin:0;white-space:pre-wrap}
+.butler-turn-meta {margin:.35rem 0 0;font-size:.82rem;color:var(--muted,#5a665f)}
+.butler-turn-actions {display:flex;gap:.5rem;margin-top:.5rem}
+.butler-mic[aria-pressed="true"] {background:#b42318;color:#fff;border-color:#b42318}
+.widget-chat-form {margin-top:.6rem;padding-top:.5rem;border-top:1px dashed var(--line,#d8ddd8)}

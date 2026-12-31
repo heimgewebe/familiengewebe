@@ -1,0 +1,100 @@
+<div class="chat-shell" data-chat-root data-messages-url="{% url 'chat_messages_json' household.id %}" data-butler-url="{% url 'butler_ask' household.id %}" data-butler-status-template="{% url 'butler_turn_status' household.id '00000000-0000-0000-0000-000000000000' %}" data-butler-action-template="{% url 'butler_turn_action' household.id '00000000-0000-0000-0000-000000000000' %}">
+  <section class="panel chat-room" aria-label="Familiengespräch">
+    {% if chat_more %}<p class="muted chat-more">Es werden die letzten 60 Nachrichten angezeigt.</p>{% endif %}
+    <div class="chat-log" data-chat-log aria-live="polite">
+      {% for msg in chat_messages %}
+      <article class="chat-msg{% if msg.mine %} chat-msg-mine{% endif %}{% if msg.sender_kind == 'butler' %} chat-msg-butler{% endif %}" data-msg-id="{{ msg.id }}" data-msg-sender="{{ msg.sender }}" data-msg-preview="{{ msg.body|default:'[Foto]'|truncatechars:140 }}">
+        <header class="chat-msg-head">
+          <strong class="chat-sender">{{ msg.sender }}</strong>
+          {% if msg.sender_meta %}<span class="chat-sender-meta">{{ msg.sender_meta }}</span>{% endif %}
+          <time class="chat-time" datetime="{{ msg.created_at }}">{{ msg.created_at|slice:":16"|cut:"T" }}</time>
+          <button type="button" class="quiet chat-ctx-btn" data-select-context="{{ msg.id }}" title="Diese Nachricht als Kontext für den Butler wählen">Als Kontext</button>
+        </header>
+        {% if msg.body %}<p class="chat-body">{{ msg.body|linebreaksbr }}</p>{% endif %}
+        {% if msg.photo_id %}
+        <p class="chat-photo"><a href="{% url 'document_file' household.id msg.photo_id %}" target="_blank" rel="noopener"><img src="{% url 'document_file' household.id msg.photo_id %}" alt="{{ msg.photo_name|default:'Foto' }}" loading="lazy"></a></p>
+        {% endif %}
+      </article>
+      {% empty %}
+      <p class="muted chat-empty" data-chat-empty>Noch keine Nachrichten im Haushalt. Schreib einfach los.</p>
+      {% endfor %}
+    </div>
+
+    <form method="post" action="{% url 'chat_send' household.id %}" enctype="multipart/form-data" class="chat-composer" data-chat-form>
+      {% csrf_token %}
+      <label class="sr-only" for="chat-body">Nachricht</label>
+      <textarea id="chat-body" name="body" rows="2" maxlength="4000" placeholder="Nachricht an den Haushalt …"></textarea>
+      <div class="chat-composer-bar">
+        <label class="chat-photo-pick">
+          <span>Foto</span>
+          <input type="file" name="photo" accept="image/png,image/jpeg,image/gif,image/webp">
+        </label>
+        <span class="muted chat-photo-hint" data-photo-name>Fotos sind für alle im Haushalt sichtbar.</span>
+        <button type="submit" class="primary">Senden</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="butler-panel" class="panel butler-panel{% if not butler_open %} is-hidden{% endif %}" data-butler-panel aria-label="Butler">
+    <div class="butler-head">
+      <div>
+        <h2>Butler</h2>
+        <p class="muted">Antworten siehst zuerst nur du. Der Butler liest den Chat nicht automatisch mit.</p>
+      </div>
+      <button type="button" class="quiet" data-butler-close aria-label="Butler schließen">Schließen</button>
+    </div>
+
+    <div class="butler-context is-hidden" data-butler-context>
+      <span>Kontext: <strong data-context-label></strong></span>
+      <button type="button" class="quiet" data-clear-context>Entfernen</button>
+    </div>
+
+    <form method="post" action="{% url 'butler_ask' household.id %}" enctype="multipart/form-data" class="butler-form" data-butler-form>
+      {% csrf_token %}
+      <input type="hidden" name="context_message_id" value="" data-context-input>
+      <label class="sr-only" for="butler-input">Anfrage an den Butler</label>
+      <textarea id="butler-input" name="input_text" rows="2" maxlength="4000" placeholder="z. B. „Setz Milch auf die Einkaufsliste“ oder „Leg Freitag um 17 Uhr einen Termin an“ …"></textarea>
+      <div class="butler-controls">
+        <button type="button" class="quiet butler-mic" data-butler-mic aria-pressed="false">Sprechen</button>
+        <span class="muted butler-status" data-butler-status role="status"></span>
+        <button type="submit" class="primary">Fragen</button>
+      </div>
+    </form>
+
+    <div class="butler-turns" data-butler-turns aria-live="polite">
+      {% for turn in butler_turns %}
+      <article class="butler-turn butler-status-{{ turn.status }}" data-turn-id="{{ turn.id }}" data-turn-status="{{ turn.status }}">
+        {% if turn.context_message %}<p class="butler-turn-ctx">Kontext ({{ turn.context_message.sender }}): {{ turn.context_message.body }}</p>{% endif %}
+        {% if turn.transcript %}<p class="butler-turn-q"><strong>Gesprochen:</strong> {{ turn.transcript }}</p>
+        {% elif turn.input_text %}<p class="butler-turn-q"><strong>Du:</strong> {{ turn.input_text }}</p>{% endif %}
+        {% if turn.reply_text %}<p class="butler-turn-a">{{ turn.reply_text|linebreaksbr }}</p>
+        {% elif turn.status == "pending" or turn.status == "confirmed" %}<p class="muted">Butler verarbeitet Anfrage …</p>{% endif %}
+        {% if turn.executed_summary %}<p class="butler-turn-meta">{{ turn.executed_summary }}</p>{% endif %}
+        {% if turn.can_confirm %}
+        <div class="butler-turn-actions">
+          <form method="post" action="{% url 'butler_turn_action' household.id turn.id %}" data-turn-action-form>
+            {% csrf_token %}<input type="hidden" name="action" value="confirm">
+            <button type="submit" class="primary">Bestätigen</button>
+          </form>
+          <form method="post" action="{% url 'butler_turn_action' household.id turn.id %}" data-turn-action-form>
+            {% csrf_token %}<input type="hidden" name="action" value="cancel">
+            <button type="submit" class="quiet">Abbrechen</button>
+          </form>
+        </div>
+        {% elif turn.can_share %}
+        <div class="butler-turn-actions">
+          <form method="post" action="{% url 'butler_turn_action' household.id turn.id %}" data-turn-action-form>
+            {% csrf_token %}<input type="hidden" name="action" value="share">
+            <button type="submit" class="quiet">Mit Haushalt teilen</button>
+          </form>
+        </div>
+        {% elif turn.shared %}
+        <p class="muted butler-turn-meta">Mit dem Haushalt geteilt.</p>
+        {% endif %}
+      </article>
+      {% empty %}
+      <p class="muted" data-butler-empty>Noch keine privaten Butler-Anfragen.</p>
+      {% endfor %}
+    </div>
+  </section>
+</div>

@@ -62,6 +62,8 @@ struct DeviceSettingsView: View {
             .onOpenURL { incoming in
                 // No caller-supplied host, path, query or login is accepted.
                 if incoming == familyWidgetOpenURL { openFamily() }
+                else if incoming == familyWidgetChatOpenURL { openChat(butler: false) }
+                else if incoming == familyWidgetButlerOpenURL { openChat(butler: true) }
             }
         }
     }
@@ -74,6 +76,15 @@ struct DeviceSettingsView: View {
         }
         // Regular browser authentication remains independent of widget access.
         openURL(home)
+    }
+
+    private func openChat(butler: Bool) {
+        guard let config = DeviceStore.read(), let target = try? familyChatURL(config.url, butler: butler) else {
+            connected = false
+            status = "Bitte zuerst Gerätezugang einrichten"
+            return
+        }
+        openURL(target)
     }
 
     private func connect() {

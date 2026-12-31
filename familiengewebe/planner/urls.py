@@ -1,5 +1,6 @@
 from django.urls import path
-from . import account_views, views, import_views, device_views, widget_views, pwa_views, offline_sync, appearance_views, document_views, invitation_api
+from . import (account_views, views, import_views, device_views, widget_views, pwa_views,
+               offline_sync, appearance_views, document_views, invitation_api, chat_views, butler_api)
 from .joining import join_household
 from .login import PrivateLoginView
 
@@ -33,11 +34,21 @@ urlpatterns = [
     path("h/<uuid:household_id>/appearance/", appearance_views.appearance_settings, name="appearance_settings"),
     path("h/<uuid:household_id>/account/", account_views.account, name="account"),
     path("h/<uuid:household_id>/notifications/", views.notification_preferences, name="notification_preferences"),
+    path("h/<uuid:household_id>/chat/send/", chat_views.chat_send, name="chat_send"),
+    path("h/<uuid:household_id>/chat/messages/", chat_views.chat_messages_json, name="chat_messages_json"),
+    path("h/<uuid:household_id>/chat/butler/", chat_views.butler_ask, name="butler_ask"),
+    path("h/<uuid:household_id>/chat/butler/<uuid:turn_id>/", chat_views.butler_turn_status, name="butler_turn_status"),
+    path("h/<uuid:household_id>/chat/butler/<uuid:turn_id>/action/", chat_views.butler_turn_action,
+         name="butler_turn_action"),
     path("api/v1/assistant/", widget_views.assistant_access, name="assistant_access"),
     path("api/v1/personal-assistant/", widget_views.assistant_access, {"personal": True}, name="personal_assistant_access"),
     path("api/v1/calendar-assistant/", widget_views.calendar_assistant, name="calendar_assistant"),
     path("api/v1/invitation-assistant/", invitation_api.invitation_assistant, name="invitation_assistant"),
     path("api/v1/widget/snapshot/", widget_views.widget_snapshot, name="widget_snapshot"),
+    path("api/v1/widget/chat/", widget_views.widget_chat, name="widget_chat"),
+    path("api/v1/butler/pending/", butler_api.butler_pending, name="butler_pending"),
+    path("api/v1/butler/turns/<uuid:turn_id>/audio/", butler_api.butler_turn_audio, name="butler_turn_audio"),
+    path("api/v1/butler/turns/<uuid:turn_id>/result/", butler_api.butler_turn_result, name="butler_turn_result"),
     path("api/v1/h/<uuid:household_id>/snapshot/", views.snapshot, name="snapshot"),
     path("api/v1/h/<uuid:household_id>/offline-sync/", offline_sync.offline_sync, name="offline_sync"),
 ]

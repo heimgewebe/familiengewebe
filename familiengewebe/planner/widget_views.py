@@ -16,6 +16,7 @@ from django.views.decorators.http import require_GET, require_http_methods
 from .appearance import appearance_requested, definition_appearance
 from .calendar_core import occurrence_value
 from .calendar_devices import _id, authenticate_device
+from .chat import chat_widget_payload
 from .document_views import EventInfoForm
 from .forms import EventForm, PreparationForm, ShoppingForm, TaskForm
 from .models import CalendarDevice, CreationReceipt, Event, EventInfo, Owned, ShoppingItem, Task, WidgetPrivateEvents
@@ -111,6 +112,21 @@ def widget_snapshot(request):
     return shared_snapshot(request, member, own_private_tasks=personal,
                            own_private_events=own_private_events, include_assignment=request.GET.get("assignment") == "1",
                            omit_housing=True)
+
+
+@require_GET
+def widget_chat(request):
+    """Read-only shared chat preview for the standalone conversation widget."""
+    credentials = _credentials(request)
+    if credentials is None:
+        return unauthorized()
+    login, secret = credentials
+    member = authenticate_device(login, secret, scope=(Scope.WIDGET, Scope.PERSONAL_WIDGET))
+    if member is None:
+        return unauthorized()
+    if request.GET or not _single_values(request):
+        return _invalid_query()
+    return JsonResponse(chat_widget_payload(member, _id(login)))
 
 
 # --- Assistant (shared create/complete, optionally own private events) -----

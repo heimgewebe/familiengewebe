@@ -1,11 +1,12 @@
-{% extends "planner/base.html" %}{% block title %}{% if section == "today" %}Heute{% elif section == "tasks" %}Aufgaben{% elif section == "shopping" %}Einkauf{% elif section == "wohnungssuche" %}Wohnungssuche{% elif section == "settings" %}Einstellungen{% else %}Kalender{% endif %} · {% endblock %}{% block content %}
+{% extends "planner/base.html" %}{% block title %}{% if section == "today" %}Heute{% elif section == "tasks" %}Aufgaben{% elif section == "shopping" %}Einkauf{% elif section == "chat" %}Gespräch{% elif section == "wohnungssuche" %}Wohnungssuche{% elif section == "settings" %}Einstellungen{% else %}Kalender{% endif %} · {% endblock %}{% block content %}
 <div data-live="heading" class="page-heading{% if section == "today" %} today-heading{% endif %}">
   <div>{% if section == "today" %}<h1>{{ start|date:"l, j. F Y" }}</h1>{% else %}<p class="eyebrow">{{ household.name }}</p>
-    <h1>{% if section == "tasks" %}Aufgaben{% elif section == "shopping" %}Einkauf{% elif section == "wohnungssuche" %}Wohnungssuche{% elif section == "settings" %}Einstellungen{% else %}{{ heading }}{% endif %}</h1>
+    <h1>{% if section == "tasks" %}Aufgaben{% elif section == "shopping" %}Einkauf{% elif section == "chat" %}Familiengespräch{% elif section == "wohnungssuche" %}Wohnungssuche{% elif section == "settings" %}Einstellungen{% else %}{{ heading }}{% endif %}</h1>
     {% endif %}
   </div>
   {% if section == "today" %}<a class="quiet-link" href="?section=today&amp;from={{ next|date:'Y-m-d' }}">{% if start == today %}Morgen{% else %}Weiter{% endif %} →</a>{% endif %}
   {% if section == "today" or section == "calendar" or not section %}<a class="button primary" href="?{{ nav_query }}&amp;create=event#new-event">+ Termin</a>{% endif %}
+  {% if section == "chat" %}<button type="button" class="button butler-toggle" data-butler-toggle aria-expanded="{% if butler_open %}true{% else %}false{% endif %}" aria-controls="butler-panel">Butler</button>{% endif %}
 </div>
 {% if has_housing %}<p><a class="button" href="?section=wohnungssuche">Wohnungssuche →</a></p>{% endif %}
 <div data-live="notice">{% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}</div>
@@ -32,6 +33,8 @@
   {% include "planner/list_panel.html" with kind="task" rows=open_tasks completed=done_tasks form=forms.task label="Aufgaben" more=task_open_more done_more=task_done_more dedicated=True %}
 {% elif section == "shopping" %}
   {% include "planner/list_panel.html" with kind="shopping" rows=open_shopping completed=done_shopping form=forms.shopping label="Einkauf" more=shopping_open_more done_more=shopping_done_more dedicated=True %}
+{% elif section == "chat" %}
+  {% include "planner/chat.html" %}
 {% endif %}
 <div data-live="limit">{% if truncated %}<p class="notice" role="status">Weitere Einträge vorhanden. Anzeige begrenzt.</p>{% endif %}</div>
 {% if section == "settings" %}

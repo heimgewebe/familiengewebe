@@ -27,7 +27,7 @@ class Command(BaseCommand):
             raise CommandError("Invalid change recipient.")
         if options["ack"] is not None:
             generations = options["ack"]
-            if not 1 <= len(generations) <= 3 or len(set(generations)) != len(generations):
+            if not 1 <= len(generations) <= 4 or len(set(generations)) != len(generations):
                 raise CommandError("Invalid acknowledgement.")
             ChangeNotice.objects.filter(member_id=member_id, generation__in=generations).delete()
             self.stdout.write('{"acknowledged":true}')
@@ -42,7 +42,7 @@ class Command(BaseCommand):
             Membership.objects.filter(pk=member_id).filter(
                 Q(push_checked_at__isnull=True) | Q(push_checked_at__lt=now - timedelta(hours=1))
             ).update(push_checked_at=now)
-        categories = [key for key in ("events", "tasks", "shopping") if getattr(member, "notify_" + key)]
+        categories = [key for key in ("events", "tasks", "shopping", "chat") if getattr(member, "notify_" + key)]
         rows = list(ChangeNotice.objects.filter(member=member, category__in=categories,
             queued_at__gte=timezone.now() - timedelta(hours=24)).order_by("category"))
         generations = [str(row.generation) for row in rows]

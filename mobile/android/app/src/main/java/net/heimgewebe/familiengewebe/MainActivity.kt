@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.text.InputType
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -54,7 +55,10 @@ class MainActivity : Activity() {
                 url.text.clear(); login.text.clear(); secret.text.clear()
                 status.text = "Gerätezugang gespeichert – Aktualisierung angefordert"
                 val app = applicationContext
-                CoroutineScope(Dispatchers.Main).launch { refreshWidgets(app) }
+                CoroutineScope(Dispatchers.Main).launch {
+                    refreshWidgets(app)
+                    refreshChatWidgets(app)
+                }
                 Refresh.schedule(this)
             } catch (_: Exception) {
                 Toast.makeText(this, "Ungültige Zugangsdaten oder URL", Toast.LENGTH_LONG).show()
@@ -66,9 +70,22 @@ class MainActivity : Activity() {
             Refresh.cancel(this)
             status.text = "Nicht verbunden. Zugang bei Bedarf auch auf dem Server widerrufen."
             val app = applicationContext
-            CoroutineScope(Dispatchers.Main).launch { refreshWidgets(app) }
+            CoroutineScope(Dispatchers.Main).launch {
+                refreshWidgets(app)
+                refreshChatWidgets(app)
+            }
         }
-        text("Widget über die Widget-Auswahl des Android-Startbildschirms hinzufügen. Hintergrundaktualisierungen werden vom Betriebssystem geplant; die Anzeige nennt den letzten Abrufzeitpunkt.")
+        val hidePreview = CheckBox(this).apply {
+            text = "Nachrichtentext im Gesprächs-Widget auf diesem Gerät ausblenden"
+            isChecked = WidgetStore.chatHidePreview(this@MainActivity)
+            setOnCheckedChangeListener { _, checked ->
+                WidgetStore.setChatHidePreview(this@MainActivity, checked)
+                val app = applicationContext
+                CoroutineScope(Dispatchers.Main).launch { refreshChatWidgets(app) }
+            }
+            column.addView(this)
+        }
+        text("Kalender- und Gesprächs-Widget lassen sich unabhängig über die Widget-Auswahl des Startbildschirms platzieren. Hintergrundaktualisierungen werden vom Betriebssystem geplant; die Anzeige nennt den letzten Abrufzeitpunkt.")
         setContentView(ScrollView(this).apply { addView(column) })
     }
 }

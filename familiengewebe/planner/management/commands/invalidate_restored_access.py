@@ -3,7 +3,7 @@ from django.contrib.sessions.models import Session
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
-from familiengewebe.planner.models import CalendarDevice, ChangeNotice, Household
+from familiengewebe.planner.models import ButlerTurn, CalendarDevice, ChangeNotice, Household
 
 
 class Command(BaseCommand):
@@ -20,5 +20,9 @@ class Command(BaseCommand):
             Household.objects.filter(join_digest__isnull=False).update(join_digest=None, join_until=None)
             # Restored delivery markers do not represent new live changes.
             ChangeNotice.objects.all().delete()
+            ButlerTurn.objects.filter(
+                status__in=[ButlerTurn.Status.PENDING, ButlerTurn.Status.CONFIRMED]
+            ).update(status=ButlerTurn.Status.CANCELLED, audio_data=None)
+            ButlerTurn.objects.filter(audio_data__isnull=False).update(audio_data=None)
             devices = CalendarDevice.objects.filter(revoked_at__isnull=True).update(revoked_at=timezone.now())
         self.stdout.write(f"Invalidated restored sessions={sessions}, devices={devices}")

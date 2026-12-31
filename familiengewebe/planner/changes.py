@@ -5,16 +5,17 @@ from datetime import timedelta
 
 from django.db import transaction
 from django.utils import timezone
-from .models import ChangeNotice, Membership, Event, Task, ShoppingItem
+from .models import ChangeNotice, Membership, Event, Task, ShoppingItem, ChatMessage
 
-CATEGORIES = {Event: "events", Task: "tasks", ShoppingItem: "shopping"}
+CATEGORIES = {Event: "events", Task: "tasks", ShoppingItem: "shopping", ChatMessage: "chat"}
 MODELS = {category: model for model, category in CATEGORIES.items()}
-LABELS = {"events": "Termin", "tasks": "Aufgabe", "shopping": "Einkaufsartikel"}
+LABELS = {"events": "Termin", "tasks": "Aufgabe", "shopping": "Einkaufsartikel", "chat": "Gespräch"}
 ACTIONS = {
     "added": "hinzugefügt", "updated": "geändert", "done": "erledigt",
     "reopened": "wieder geöffnet", "claimed": "übernommen", "released": "freigegeben",
     "shared": "geteilt", "withdrawn": "nicht mehr geteilt", "removed": "gelöscht",
     "assigned": "zugewiesen", "assigned_to_you": "dir zugewiesen",
+    "message": "neue Nachricht",
 }
 MAX_DETAILS = 5
 MAX_OVERFLOW = 9999
@@ -82,6 +83,8 @@ def _current_shared_entry(member, category, detail):
     except (TypeError, ValueError, AttributeError):
         return None
     model = MODELS[category]
+    if model is ChatMessage:
+        return None
     current = model.objects.filter(pk=entry_id, visibility="shared",
         owner__household_id=member.household_id,
         owner__active=True, owner__user__is_active=True)
@@ -95,6 +98,11 @@ def render_changes(member, rows):
     lines = []
     for row in rows:
         label = LABELS[row.category]
+        if row.category == "chat":
+            count = len(row.details[:MAX_DETAILS]) + row.overflow
+            lines.append("Neue Nachricht im Familiengespräch" if count <= 1 else
+                         f"{count} neue Nachrichten im Familiengespräch")
+            continue
         if not row.details:
             lines.append(label + " geändert")
         for detail in row.details[:MAX_DETAILS]:
