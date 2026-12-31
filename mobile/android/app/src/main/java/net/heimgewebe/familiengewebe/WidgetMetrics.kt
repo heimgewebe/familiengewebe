@@ -1,25 +1,54 @@
 package net.heimgewebe.familiengewebe
 
+import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.max
 import kotlin.math.min
 
-internal const val WIDGET_INSET = 6
-internal const val PANEL_INSET = 5
-internal const val SECTION_GAP = 4
-internal const val ROW_GAP = 2
-internal const val CELL_GAP = 3
-internal const val MARK_WIDTH = 12
+// Same look as mobile/scriptable/familienkalender.js. Every number below is
+// used for planning and for drawing. All values are dp unless noted.
+internal const val PAD_X = 10
+internal const val PAD_Y = 8
+internal const val CARD_GAP = 4
+internal const val SECTION_GAP = 6
+internal const val PANE_GAP = 8
+internal const val CELL_PAD = 4
+internal const val CELL_INSET = 5
+internal const val EMPTY_INSET = 3
+internal const val CELL_GAP = 2
+internal const val ENTRY_PAD_Y = 3
+internal const val ENTRY_PAD_X = 4
+internal const val ROW_GAP = 4
+internal const val CHIP_GAP = 5
+internal const val CHIP_PAD_Y = 3
+internal const val CHIP_PAD_X = 6
+internal const val MARK_GAP = 4
+internal const val HEAD_GAP = 4
+internal const val REFRESH_ICON = 12
+// Glance containers hold at most ten direct children.
+internal const val GLANCE_CHILDREN = 10
+
 private const val ROUNDING_ROOM = 2
-private const val MAX_TITLE_LINES = 4
-// A measured line can span two Glance rows, each with at most ten direct children.
-internal const val CELLS_PER_GLANCE_ROW = 5
-private const val MAX_CELLS = 2 * CELLS_PER_GLANCE_ROW
+private const val EMPTY_WIDTH = 34
+private const val MAX_WORD = 150
+private const val MIN_PANE = 110
+private const val UNBOUNDED = 4000
+// Android passes a widget on in one message of limited size. Beyond the first
+// week the calendar therefore ends once it holds this many entries.
+private const val MAX_ENTRIES = 60
+private const val FULL_DAYS = 7
+// The upper edge of the next day cards, without any text, shows that there is more below.
+private const val PEEK = 5
+private const val ENTRY_FRAME = 2 * (CELL_INSET + ENTRY_PAD_X)
+private val ENTRY_WIDTHS = listOf(68, 88, 112, 140)
 
 internal enum class WidgetFont(val sizeSp: Int, val bold: Boolean = false) {
-    TITLE(14, true), HEADING(11, true), DATE(10, true), BODY(11), META(10), COMPACT(8)
+    DATE(12, true), DAY(14, true), WEEKDAY(10, true), MONTH(10), TIME(9, true), TITLE(11, true),
+    PAST(11), HEADING(13, true), META(10), ITEM(12), URGENT(12, true), MESSAGE(13)
 }
 
 internal data class WidgetText(val value: String, val font: WidgetFont,
@@ -30,309 +59,367 @@ internal fun interface WidgetTextMeasurer {
     fun measure(value: String, font: WidgetFont, width: Int): WidgetText
 }
 
-internal data class WidgetCell(val text: WidgetText, val chip: WidgetChip? = null,
-                               val date: LocalDate? = null, val today: Boolean = false,
-                               val overdue: Boolean = false) {
-    val insetX get() = if (chip != null) 4 else if (date != null) 3 else 0
-    val insetY get() = if (chip != null) 1 else 0
-    val width get() = text.width + 2 * insetX + if (chip != null) MARK_WIDTH else 0
-    val height get() = text.height + 2 * insetY
+internal object WidgetColors {
+    const val CANVAS = 0x11161DL
+    const val INK = 0xF2F6FBL
+    const val MUTED = 0xB9C5D2L
+    const val ACCENT = 0xA6E5CDL
+    const val ACCENT_SOFT = 0x243A38L
+    const val CARD = 0x273440L
+    const val CARD_DARK = 0x1D2732L
+    const val WEEKEND = 0x18212BL
+    const val WARNING = 0xFFC0AEL
+    const val WARNING_SOFT = 0x462C2EL
+    const val ON_TINT = 0xFFFFFFL
+
+    /** The personal colour, mixed into slate so that white text stays readable on every choice. */
+    fun tint(rgb: Long): Long = listOf(16 to 35, 8 to 46, 0 to 58).fold(0L) { sum, (shift, slate) ->
+        sum or (((slate * 70 + (rgb shr shift and 0xFF) * 30 + 50) / 100) shl shift)
+    }
 }
 
-internal data class WidgetLine(val cells: List<WidgetCell>) {
-    val width get() = cells.sumOf { it.width } + (cells.size - 1) * CELL_GAP
-    val height get() = cells.maxOf { it.height }
-    val count get() = cells.count { it.chip != null }
+internal data class EntryBox(val entry: DayEntry, val time: WidgetText, val title: WidgetText) {
+    val height get() = 2 * ENTRY_PAD_Y + time.height + title.height
 }
 
-private fun List<WidgetLine>.height(gap: Int) = sumOf { it.height } + (size - 1).coerceAtLeast(0) * gap
-
-internal data class WidgetPanel(val section: WidgetSection, val width: Int, val heading: WidgetText,
-                                val rows: List<WidgetLine>, val overflow: String) {
-    val insetY get() = if (heading.font == WidgetFont.COMPACT) 0 else if (rows.isEmpty()) 1 else 3
-    val height get() = 2 * insetY + heading.height + rows.height(ROW_GAP) + if (rows.isEmpty()) 0 else ROW_GAP
-    val shown get() = rows.sumOf { it.count }
+internal data class DayCard(val date: LocalDate, val width: Int, val today: Boolean, val head: WidgetText,
+                            val number: WidgetText?, val month: WidgetText?, val monthBeside: Boolean,
+                            val entries: List<EntryBox>) {
+    val headHeight = if (monthBeside) max(head.height, month!!.height)
+        else head.height + (number?.let { CELL_GAP + it.height } ?: 0) + (month?.let { CELL_GAP + it.height } ?: 0)
+    val height = 2 * CELL_PAD + headHeight + entries.sumOf { CELL_GAP + it.height }
+    val weekend get() = date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
 }
 
-internal data class WidgetPlan(val width: Int, val header: List<WidgetLine>,
-                               val bands: List<List<WidgetPanel>>, val sectionGap: Int = SECTION_GAP) {
-    val height get() = header.height(ROW_GAP) + bands.sumOf { it.maxOf(WidgetPanel::height) + sectionGap }
+internal data class ItemChip(val chip: WidgetChip, val mark: WidgetText, val label: WidgetText,
+                             val overdue: Boolean, val today: Boolean) {
+    val width get() = 2 * CHIP_PAD_X + mark.width + MARK_GAP + label.width
+    val height get() = 2 * CHIP_PAD_Y + max(mark.height, label.height)
 }
 
-internal fun remainingLabel(hidden: Int, truncated: Boolean) = when {
-    truncated -> "≥${hidden + 1}"
-    hidden > 0 -> "+$hidden"
-    else -> ""
+/** One child of a scrolling list. top is the gap to the child before it. */
+internal sealed interface WidgetBlock {
+    val top: Int
+    val body: Int
+    val height get() = top + body
+
+    data class Days(val cards: List<DayCard>, override val top: Int) : WidgetBlock {
+        override val body = cards.maxOf { it.height }
+    }
+    data class Items(val section: WidgetSection, val chips: List<ItemChip>, override val top: Int) : WidgetBlock {
+        override val body = chips.maxOf { it.height }
+        val width get() = chips.sumOf { it.width } + (chips.size - 1) * CHIP_GAP
+    }
+    data class Head(val section: WidgetSection, val title: WidgetText, val count: WidgetText,
+                    override val top: Int = 0) : WidgetBlock {
+        override val body = max(title.height, count.height)
+        val width get() = title.width + HEAD_GAP + count.width
+    }
+    data class Note(val section: WidgetSection, val text: WidgetText, override val top: Int) : WidgetBlock {
+        override val body = text.height
+    }
+}
+
+/** A list that scrolls when its blocks need more than its height. */
+internal data class WidgetArea(val blocks: List<WidgetBlock>, val height: Int) {
+    val scrolls get() = blocks.sumOf { it.height } > height
+}
+
+internal data class WidgetPane(val width: Int, val head: WidgetBlock.Head?, val area: WidgetArea) {
+    val height get() = (head?.let { it.height + ROW_GAP } ?: 0) + area.height
+}
+
+/** stampIn: the pane whose heading has room for the fetch time. Otherwise it is the last line. */
+internal data class WidgetPlan(val width: Int, val calendar: WidgetArea?, val panes: List<WidgetPane>,
+                               val stamp: WidgetText?, val stampIn: Int, val message: WidgetText? = null) {
+    val height get() = (calendar?.let { it.height + SECTION_GAP } ?: 0) + (panes.maxOfOrNull { it.height } ?: 0) +
+        (if (stamp != null && stampIn < 0) ROW_GAP + stamp.height else 0) + (message?.height ?: 0)
 }
 
 internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
     private val month = DateTimeFormatter.ofPattern("MMMM", Locale.GERMAN)
-    private val weekday = DateTimeFormatter.ofPattern("EEE d.", Locale.GERMAN)
+    private val weekday = DateTimeFormatter.ofPattern("EEE", Locale.GERMAN)
     private val shortDate = DateTimeFormatter.ofPattern("dd.MM.", Locale.GERMAN)
 
-    private data class Option(val panel: WidgetPanel, val value: Int)
-    private data class Lists(val bands: List<List<WidgetPanel>>, val height: Int, val value: Int)
-    private data class Day(val date: LocalDate, val label: WidgetCell, val rows: List<WidgetLine>)
-
     fun plan(widthDp: Float, heightDp: Float, today: LocalDate, snapshot: Snapshot?,
-             stamp: String, status: String): WidgetPlan {
-        val width = (widthDp.toInt() - 2 * WIDGET_INSET - ROUNDING_ROOM).coerceAtLeast(1)
-        val height = (heightDp.toInt() - 2 * WIDGET_INSET - ROUNDING_ROOM).coerceAtLeast(0)
-        val brand = label("Familiengewebe", WidgetFont.TITLE, width)
+             stamp: String, status: String, now: Instant = Instant.now()): WidgetPlan {
+        val width = (widthDp.toInt() - 2 * PAD_X - ROUNDING_ROOM).coerceAtLeast(1)
+        val height = (heightDp.toInt() - 2 * PAD_Y - ROUNDING_ROOM).coerceAtLeast(1)
         if (snapshot == null) {
-            val statusLine = WidgetLine(listOf(label(status, WidgetFont.BODY, width)))
-            val full = listOf(WidgetLine(listOf(brand)), statusLine)
-            val header = when {
-                full.height(ROW_GAP) <= height -> full
-                statusLine.height <= height -> listOf(statusLine)
-                else -> listOf(WidgetLine(listOf(label(status, WidgetFont.COMPACT, width))))
-                    .filter { it.height <= height }
-            }
-            return WidgetPlan(width, header, emptyList())
+            return WidgetPlan(width, null, emptyList(), null, -1, measurer.measure(status, WidgetFont.MESSAGE, width))
+        }
+        var entries = 0
+        val days = snapshot.calendar(today, SNAPSHOT_DAYS, now).filterIndexed { index, day ->
+            entries += day.entries.size
+            index < FULL_DAYS || entries <= MAX_ENTRIES
+        }
+        val limited = days.isEmpty() || snapshot.eventsInvalid
+        val time = measurer.measure(stamp + if (limited) " · Kalender unvollständig" else "", WidgetFont.META,
+            width - REFRESH_ICON - HEAD_GAP)
+        val calendar = calendarBlocks(days, today, width)
+        val lists = listOf(WidgetSection.TASKS, WidgetSection.SHOPPING).map { ListSource(it, snapshot, today) }
+        // An empty list needs no column; the count in its heading says enough.
+        val filled = lists.filter { it.items.isNotEmpty() || it.truncated }
+        val shown = when (filled.size) {
+            2 -> columns(filled, width) ?: listOf(PanePlan(width, null, combined(filled, width)))
+            else -> (filled.ifEmpty { lists.take(1) }).map { PanePlan(width, it.head(), it.rows(width)) }
         }
 
-        val days = snapshot.calendar(today, 7)
-        val incomplete = snapshot.incomplete || days.isEmpty()
-        val meta = label(stamp + if (incomplete) " · unvollst." else "", WidgetFont.META, width)
-        val fullHeader = pack(listOf(brand, meta), width)
-        val shortHeader = listOf(WidgetLine(listOf(meta)))
-        val calendar = calendarOptions(days, today, width, height)
-        val listOptions = listLayouts(snapshot, today, width)
-        val listsByHeight = mutableMapOf<Int, Lists?>()
+        val footer = ROW_GAP + time.height
+        val stampIn = stampPane(shown, time)
+        val room = height - if (stampIn < 0) footer else 0
+        val divided = divide(calendar, shown, room)
+        if (divided != null) return WidgetPlan(width, divided.first, divided.second, time, stampIn)
 
-        fun withHeader(header: List<WidgetLine>): WidgetPlan? {
-            var best: WidgetPlan? = null
-            var bestValue = -1
-            for (option in calendar) {
-                val remaining = height - header.height(ROW_GAP) - SECTION_GAP - option.panel.height
-                val lists = if (remaining in listsByHeight) listsByHeight[remaining]
-                    else bestLists(listOptions, remaining).also { listsByHeight[remaining] = it }
-                if (lists == null) continue
-                val value = option.value + lists.value
-                val plan = WidgetPlan(width, header, listOf(listOf(option.panel)) + lists.bands)
-                if (value > bestValue || (value == bestValue && plan.height < (best?.height ?: Int.MAX_VALUE))) {
-                    best = plan
-                    bestValue = value
+        // Too low for separate parts: everything is one list, the coming week first.
+        val split = calendar.indexOfFirst { block ->
+            block is WidgetBlock.Days && block.cards.first().date >= today.plusDays(7) }
+            .let { if (it < 0) calendar.size else it }
+        val blocks = calendar.take(split) + gapBefore(combined(filled, width), SECTION_GAP) +
+            gapBefore(calendar.drop(split), SECTION_GAP)
+        val withTime = height - footer
+        val first = blocks.firstOrNull()?.height ?: 0
+        // On the smallest sizes the time must not take the place of the first day.
+        val keepTime = withTime >= min(first, height / 2)
+        val area = WidgetArea(blocks, if (keepTime) withTime.coerceAtLeast(1) else height)
+        return WidgetPlan(width, null, listOf(WidgetPane(width, null, area)), time.takeIf { keepTime }, -1)
+    }
+
+    private inner class ListSource(val section: WidgetSection, snapshot: Snapshot, private val today: LocalDate) {
+        val items = if (section == WidgetSection.TASKS) snapshot.taskChips else snapshot.shoppingChips
+        val truncated = if (section == WidgetSection.TASKS) snapshot.tasksTruncated else snapshot.shoppingTruncated
+        val title = natural(if (section == WidgetSection.TASKS) "Aufgaben" else "Einkäufe", WidgetFont.HEADING)
+        val count = natural("${items.size}" + if (truncated) "+" else "", WidgetFont.META)
+        private val texts = items.map { label(it) }
+        private val marks = items.map { natural(markOf(it), WidgetFont.URGENT) }
+        private val naturals = texts.mapIndexed { i, text -> natural(text, font(items[i])) }
+
+        private fun overdue(item: WidgetChip) = item.due != null && item.due < today
+        private fun font(item: WidgetChip) =
+            if (overdue(item) || item.due == today || item.mark.attention) WidgetFont.URGENT else WidgetFont.ITEM
+        private fun markOf(item: WidgetChip) = when {
+            overdue(item) || item.mark.attention -> "!"
+            item.mark.important -> "★"
+            section == WidgetSection.TASKS -> "•"
+            else -> "–"
+        }
+        private fun label(item: WidgetChip) = when {
+            item.due == today -> "Heute · ${item.title}"
+            item.due != null -> "${shortDate.format(item.due)} · ${item.title}"
+            item.quantity != null -> "${item.title} · ${item.quantity}"
+            else -> item.title
+        }
+
+        fun head(top: Int = 0) = WidgetBlock.Head(section, title, count, top)
+
+        fun rows(width: Int): List<WidgetBlock> {
+            val rows = mutableListOf<MutableList<ItemChip>>()
+            fun used(row: List<ItemChip>) = row.sumOf { it.width } + row.size * CHIP_GAP
+            items.forEachIndexed { index, item ->
+                val inner = (width - 2 * CHIP_PAD_X - marks[index].width - MARK_GAP).coerceAtLeast(1)
+                val text = naturals[index].takeIf { it.width <= inner && it.lines == 1 }
+                    ?: measurer.measure(texts[index], font(item), inner)
+                val chip = ItemChip(item, marks[index], text, overdue(item), item.due == today)
+                // Dated tasks stay in order; everything else may fill an earlier gap.
+                val row = (if (item.due != null) rows.takeLast(1) else rows).firstOrNull {
+                    it.first().label.lines == text.lines && it.size < GLANCE_CHILDREN && used(it) + chip.width <= width
                 }
+                if (row != null) row += chip else rows += mutableListOf(chip)
             }
-            return best
-        }
-
-        val normal = withHeader(fullHeader)
-        if (normal != null && normal.bands.flatten().any { it.shown > 0 }) return normal
-        val compact = withHeader(shortHeader)
-        if (compact != null && (normal == null || compact.bands.flatten().any { it.shown > 0 })) return compact
-        return normal ?: linksOnly(width, height, snapshot, calendar.first().panel.overflow,
-            stamp + if (incomplete) " · begr." else "")
-    }
-
-    private fun linksOnly(width: Int, height: Int, snapshot: Snapshot, calendarRest: String,
-                          freshness: String): WidgetPlan {
-        // At the minimum size with very large text, use a single line per section and
-        // keep the fetch time and counts. All three rows remain separate tap targets.
-        val header = listOf(WidgetLine(listOf(label(freshness, WidgetFont.COMPACT, width))))
-            .filter { it.height <= height }
-        val sections = listOf(
-            WidgetSection.CALENDAR to calendarRest,
-            WidgetSection.TASKS to remainingLabel(snapshot.taskChips.size, snapshot.tasksTruncated),
-            WidgetSection.SHOPPING to remainingLabel(snapshot.shoppingChips.size, snapshot.shoppingTruncated)
-        )
-        val bands = sections.map { (section, rest) ->
-            listOf(panel(section, width, emptyList(), rest, WidgetFont.COMPACT))
-        }
-        // Some launchers temporarily report a size below the provider minimum.
-        val fitting = bands.runningFold(emptyList<List<WidgetPanel>>()) { before, band -> before + listOf(band) }
-            .last { WidgetPlan(width, header, it, sectionGap = 1).height <= height }
-        return WidgetPlan(width, header, fitting, sectionGap = 1)
-    }
-
-    private fun calendarOptions(days: List<CalendarDay>, today: LocalDate, width: Int, height: Int): List<Option> {
-        val total = days.sumOf { it.chips.size }
-        val empty = Option(panel(WidgetSection.CALENDAR, width, emptyList(), remainingLabel(total, false)), 0)
-        if (days.isEmpty()) return listOf(empty)
-        val inner = width - 2 * PANEL_INSET
-        if (inner <= 0) return listOf(empty)
-        val prepared = days.map { day ->
-            val date = label(if (day.date == today) "Heute ${day.date.dayOfMonth}." else weekday.format(day.date),
-                WidgetFont.DATE, inner).copy(date = day.date, today = day.date == today)
-            // The date already supplies the context for an all-day entry.
-            val cells = day.chips.mapNotNull { chip(it, inner, today, it.title.removePrefix("Ganztägig · ")) }
-            Day(day.date, date, if (cells.isEmpty()) emptyList() else pack(listOf(date) + cells, inner))
-        }
-        val options = mutableListOf(empty)
-        // The small layout can show a real entry when a month heading and its dates would not fit.
-        for (day in days) {
-            val preview = day.chips.firstNotNullOfOrNull { entry ->
-                val title = entry.title.removePrefix("Ganztägig · ")
-                chip(entry, inner, today, "${shortDate.format(day.date)} · $title")
-            } ?: continue
-            options += Option(panel(WidgetSection.CALENDAR, width, listOf(WidgetLine(listOf(preview))),
-                remainingLabel(total - 1, false)), if (day.date == today) 28 else 17)
-            break
-        }
-        for (count in 1..prepared.size) {
-            val visible = prepared.take(count)
-            val maxRows = visible.maxOf { it.rows.size }
-            for (detail in 0..maxRows) {
-                val rows = mutableListOf<WidgetLine>()
-                // Date coverage pays for a compact agenda. A day's second and
-                // subsequent chips compete with list titles at progressively lower value.
-                var value = 12 * count
-                visible.groupBy { YearMonth.from(it.date) }.values.forEachIndexed { index, group ->
-                    val date = group.first().date
-                    val caption = month.format(date) + if (index == 0 || date.year != today.year) " ${date.year}" else ""
-                    rows += WidgetLine(listOf(label(caption, WidgetFont.DATE, inner)))
-                    val monthRows = mutableListOf<WidgetLine>()
-                    for (day in group) {
-                        val baseRows = if (day.rows.firstOrNull()?.count == 0) 2 else 1
-                        val chosen = if (day.rows.isEmpty()) listOf(WidgetLine(listOf(day.label)))
-                            else day.rows.take(baseRows + detail)
-                        for (line in chosen) {
-                            val previous = monthRows.lastOrNull()
-                            // Date labels can share free space next to a busy day. Keep
-                            // different days' appointment groups on separate lines.
-                            if (previous != null && (previous.count == 0 || line.count == 0) &&
-                                fitsBeside(previous, line, inner)) {
-                                monthRows[monthRows.lastIndex] = WidgetLine(previous.cells + line.cells)
-                            } else {
-                                monthRows += line
-                            }
-                        }
-                        val shown = chosen.sumOf { it.count }
-                        if (shown > 0) {
-                            value += (if (day.date == today) 30 else 18) +
-                                min(shown - 1, 1) * 4 + (shown - 2).coerceAtLeast(0) * 2
-                        }
-                    }
-                    rows += monthRows
-                }
-                val panel = panel(WidgetSection.CALENDAR, width, rows, remainingLabel(total - rows.sumOf { it.count }, false))
-                if (panel.height <= height) options += Option(panel, value)
-                if (panel.height > height || detail + 1 >= maxRows) break
+            val blocks: List<WidgetBlock> = rows.mapIndexed { index, row ->
+                WidgetBlock.Items(section, row, if (index == 0) 0 else ROW_GAP)
             }
+            val note = when {
+                truncated -> "Weitere in der Web-App ›"
+                items.isEmpty() -> if (section == WidgetSection.TASKS) "Keine offenen Aufgaben." else "Nichts einzukaufen."
+                else -> return blocks
+            }
+            return blocks + WidgetBlock.Note(section, measurer.measure(note, WidgetFont.META, width),
+                if (blocks.isEmpty()) 0 else ROW_GAP)
         }
-        return options
     }
 
-    private fun listLayouts(snapshot: Snapshot, today: LocalDate, width: Int): List<Pair<List<Option>, List<Option>>> {
-        fun tasks(w: Int) = listOptions(WidgetSection.TASKS, snapshot.taskChips, snapshot.tasksTruncated, w, today)
-        fun shopping(w: Int) = listOptions(WidgetSection.SHOPPING, snapshot.shoppingChips, snapshot.shoppingTruncated, w, today)
-        val layouts = mutableListOf(tasks(width) to shopping(width))
-        val available = width - SECTION_GAP
-        // Give the wider column to the section that can use it, or use the full width in two bands.
-        for (share in listOf(40, 50, 60)) {
+    private data class PanePlan(val width: Int, val head: WidgetBlock.Head?, val blocks: List<WidgetBlock>) {
+        val headHeight get() = head?.let { it.height + ROW_GAP } ?: 0
+        val natural get() = headHeight + blocks.sumOf { it.height }
+        // The heading and its first row.
+        val least get() = headHeight + blocks.take(if (head == null) 2 else 1).sumOf { it.height }
+    }
+
+    private fun natural(value: String, font: WidgetFont) = measurer.measure(value, font, UNBOUNDED)
+
+    private fun gapBefore(blocks: List<WidgetBlock>, gap: Int) = blocks.mapIndexed { index, block ->
+        if (index > 0) block else when (block) {
+            is WidgetBlock.Days -> block.copy(top = gap)
+            is WidgetBlock.Items -> block.copy(top = gap)
+            is WidgetBlock.Head -> block.copy(top = gap)
+            is WidgetBlock.Note -> block.copy(top = gap)
+        }
+    }
+
+    private fun combined(lists: List<ListSource>, width: Int) = lists.flatMapIndexed { index, list ->
+        listOf(list.head(if (index == 0) 0 else SECTION_GAP)) + gapBefore(list.rows(width), ROW_GAP)
+    }
+
+    /** Side by side, each list with its own scrolling. The split that needs the least height wins. */
+    private fun columns(lists: List<ListSource>, width: Int): List<PanePlan>? {
+        val available = width - PANE_GAP
+        return listOf(50, 45, 55, 40, 60, 35, 65).mapNotNull { share ->
             val left = available * share / 100
-            val right = available - left
-            if (left <= 2 * PANEL_INSET || right <= 2 * PANEL_INSET) continue
-            if (measurer.measure("Aufgaben", WidgetFont.HEADING, left - 2 * PANEL_INSET).lines != 1 ||
-                measurer.measure("Einkauf", WidgetFont.HEADING, right - 2 * PANEL_INSET).lines != 1) continue
-            layouts += tasks(left) to shopping(right)
-        }
-        return layouts
+            val widths = listOf(left, available - left)
+            if (widths.any { it < MIN_PANE } || lists.indices.any { lists[it].head().width > widths[it] }) null
+            else lists.mapIndexed { index, list -> PanePlan(widths[index], list.head(), list.rows(widths[index])) }
+        }.minByOrNull { panes -> panes.maxOf { it.natural } }
     }
 
-    private fun listOptions(section: WidgetSection, values: List<WidgetChip>, truncated: Boolean,
-                            width: Int, today: LocalDate): List<Option> {
-        val inner = width - 2 * PANEL_INSET
-        val cells = if (inner > 0) values.mapNotNull { chip(it, inner, today) } else emptyList()
-        val rows = pack(cells, inner, fillEarlierGaps = section == WidgetSection.SHOPPING)
-        // A denser alternative can skip wrapped undated entries. Keep dated
-        // tasks in order even when their titles need more than one line.
-        val shortRows = rows.filter { row ->
-            row.cells.any { it.chip?.due != null } || row.cells.all { it.text.lines == 1 }
-        }
-        return listOf(rows, shortRows).distinct().flatMap { candidates ->
-            (0..candidates.size).map { count ->
-                val shownRows = candidates.take(count)
-                val shown = shownRows.sumOf { it.count }
-                val urgent = shownRows.sumOf { row ->
-                    row.cells.count { it.chip?.due?.let { due -> due <= today } == true }
-                }
-                val overflow = remainingLabel(values.size - shown, truncated)
-                Option(panel(section, width, shownRows, if (values.isEmpty() && !truncated) "0" else overflow),
-                    shown * 5 + if (shown == 0) 0 else 16 + min(urgent, 3) * 4)
-            }
-        }
+    /** Last heading with room for the fetch time and the refresh symbol. */
+    private fun stampPane(panes: List<PanePlan>, time: WidgetText) = panes.indexOfLast { pane ->
+        pane.head != null && time.lines == 1 &&
+            pane.head.width + PANE_GAP + time.width + HEAD_GAP + REFRESH_ICON <= pane.width
     }
 
-    private fun bestLists(layouts: List<Pair<List<Option>, List<Option>>>, height: Int): Lists? {
-        if (height <= 0) return null
-        var best: Lists? = null
-        layouts.forEachIndexed { index, (tasks, shopping) ->
-            for (task in tasks) {
-                val split = index == 0
-                val left = height - SECTION_GAP - if (split) task.panel.height + SECTION_GAP else 0
-                if (!split && task.panel.height > left) continue
-                val shop = shopping.asSequence().filter { it.panel.height <= left }
-                    .maxWithOrNull(compareBy<Option> { it.value }.thenByDescending { it.panel.height }) ?: continue
-                val bands = if (split) listOf(listOf(task.panel), listOf(shop.panel))
-                    else listOf(listOf(task.panel, shop.panel))
-                val used = bands.sumOf { it.maxOf(WidgetPanel::height) + SECTION_GAP }
-                val value = task.value + shop.value
-                val previous = best
-                if (previous == null || value > previous.value || (value == previous.value && used < previous.height)) {
-                    best = Lists(bands, used, value)
-                }
-            }
+    /**
+     * One height budget: the first days get their natural height up to 55 percent, the lists what they
+     * need of the rest. Height the lists cannot use shows more days. Null when that is too little.
+     */
+    private fun divide(calendar: List<WidgetBlock>, panes: List<PanePlan>, height: Int): Pair<WidgetArea?, List<WidgetPane>>? {
+        val budget = height - if (calendar.isEmpty()) 0 else SECTION_GAP
+        val least = panes.maxOf { min(it.least, it.natural) }
+        val need = panes.maxOf { it.natural }
+        val first = calendar.firstOrNull()?.height ?: 0
+        val lists = min(need, budget - min(first + CARD_GAP + PEEK, budget * 55 / 100))
+        if (lists < least) return null
+        fun rows(room: Int) = panes.map {
+            WidgetPane(it.width, it.head, WidgetArea(it.blocks, wholeBlocks(it.blocks, room - it.headHeight)))
         }
-        return best
+        if (calendar.isEmpty()) return null to rows(budget)
+        val days = calendarHeight(calendar, budget - lists) ?: return null
+        val shown = rows(budget - days)
+        // Height too small for one more list row goes back to the calendar.
+        val more = calendarHeight(calendar, budget - shown.maxOf { it.height }) ?: days
+        return WidgetArea(calendar, max(days, more)) to shown
     }
 
-    private fun panel(section: WidgetSection, width: Int, rows: List<WidgetLine>, overflow: String,
-                      font: WidgetFont = WidgetFont.HEADING): WidgetPanel {
-        val title = when (section) {
-            WidgetSection.CALENDAR -> "Kalender"
-            WidgetSection.TASKS -> "Aufgaben"
-            WidgetSection.SHOPPING -> "Einkauf"
+    /** Height of the blocks that fit completely, so that nothing is cut before scrolling. */
+    private fun wholeBlocks(blocks: List<WidgetBlock>, room: Int): Int {
+        var used = 0
+        for (block in blocks) {
+            if (used + block.height > room) break
+            used += block.height
         }
-        val text = if (overflow.isEmpty()) title else "$title  $overflow"
-        val heading = measurer.measure(text, font, (width - 2 * PANEL_INSET).coerceAtLeast(1))
-        return WidgetPanel(section, width, heading, rows, overflow)
+        // A single title can be taller than its list; it is still reachable by scrolling.
+        return if (used == 0) room.coerceAtLeast(1) else used
     }
 
-    private fun label(value: String, font: WidgetFont, width: Int) =
-        WidgetCell(measurer.measure(value, font, width))
-
-    private fun chip(value: WidgetChip, width: Int, today: LocalDate, title: String = value.title): WidgetCell? {
-        val inner = width - MARK_WIDTH - 8
-        if (inner < 1) return null
-        val due = value.due
-        val overdue = due != null && due < today
-        val prefix = when {
-            due == today -> "Heute · "
-            due != null -> "${shortDate.format(due)} · "
-            else -> ""
+    private fun calendarHeight(blocks: List<WidgetBlock>, room: Int): Int? {
+        var used = 0
+        var count = 0
+        for (block in blocks) {
+            if (used + block.height > room) break
+            used += block.height
+            count++
         }
-        val rendered = buildString {
-            if (overdue) append("! ")
-            if (value.mark.important) append("★ ")
-            append(prefix)
-            append(title)
+        if (count > 0) return if (count < blocks.size && used + CARD_GAP + PEEK <= room) used + CARD_GAP + PEEK else used
+        // A very full first row: end between entries, if possible in every card.
+        val cards = (blocks.first() as WidgetBlock.Days).cards
+        val spans = cards.map { card ->
+            var y = CELL_PAD + card.headHeight
+            card.entries.map { y += CELL_GAP; val start = y; y += it.height; start to y }
         }
-        val plain = measurer.measure(rendered, WidgetFont.BODY, inner)
-        if (plain.lines > MAX_TITLE_LINES) return null
-        val quantity = value.quantity?.let { measurer.measure("$rendered · $it", WidgetFont.BODY, inner) }
-        val text = quantity?.takeIf { it.lines == 1 } ?: plain
-        return WidgetCell(text, chip = value, overdue = overdue)
+        val ends = spans.flatten().map { it.second + 1 }.filter { it <= room }
+        return ends.filter { end -> spans.flatten().none { (start, stop) -> start < end && end < stop } }.maxOrNull()
+            ?: spans.maxBy { it.size }.map { it.second + 1 }.filter { it <= room }.maxOrNull()
     }
 
-    private fun fitsBeside(first: WidgetLine, second: WidgetLine, width: Int) =
-        first.cells.size + second.cells.size <= MAX_CELLS && first.width + CELL_GAP + second.width <= width - ROUNDING_ROOM
+    private data class DaySource(val day: CalendarDay, val today: Boolean, val times: List<WidgetText>)
 
-    private fun pack(cells: List<WidgetCell>, width: Int, fillEarlierGaps: Boolean = false): List<WidgetLine> {
-        val rows = mutableListOf<WidgetLine>()
-        for (cell in cells) {
-            val next = WidgetLine(listOf(cell))
-            val index = if (fillEarlierGaps) rows.indexOfFirst { row ->
-                row.height >= cell.height && fitsBeside(row, next, width)
-            } else rows.lastIndex
-            val row = rows.getOrNull(index)
-            if (row != null && fitsBeside(row, next, width)) {
-                rows[index] = WidgetLine(row.cells + cell)
-            } else {
-                rows += next
-            }
+    private fun calendarBlocks(days: List<CalendarDay>, today: LocalDate, width: Int): List<WidgetBlock> {
+        val sources = days.map { day ->
+            DaySource(day, day.date == today, day.entries.map { natural(timeText(it), WidgetFont.TIME) })
         }
-        return rows
+        val blocks = mutableListOf<WidgetBlock>()
+        var from = 0
+        while (from < sources.size) {
+            val rest = sources.subList(from, sources.size)
+            // Narrow cards show more days, wide ones wrap less: take the least height per day.
+            val cards = ENTRY_WIDTHS.map { row(rest, today, width, it) }.distinctBy { row -> row.map { it.width } }
+                .minBy { row -> (row.maxOf { it.height } + CARD_GAP).toDouble() / row.size }
+            blocks += WidgetBlock.Days(cards, if (from == 0) 0 else CARD_GAP)
+            from += cards.size
+        }
+        if (days.isEmpty()) return emptyList()
+        return blocks + WidgetBlock.Note(WidgetSection.CALENDAR,
+            measurer.measure("Weitere Termine in der Web-App ›", WidgetFont.META, width), ROW_GAP)
     }
+
+    private fun row(days: List<DaySource>, today: LocalDate, width: Int, cap: Int): List<DayCard> {
+        val cards = mutableListOf<DayCard>()
+        var used = 0
+        var previous: YearMonth? = null
+        for (source in days.take(GLANCE_CHILDREN)) {
+            val date = source.day.date
+            val label = if (YearMonth.from(date) == previous) null else natural(
+                month.format(date) + if (date > today.plusDays(300)) " ${date.year}" else "", WidgetFont.MONTH)
+            val wanted = min(width, cardWidth(source, label, cap))
+            if (cards.isNotEmpty() && used + CARD_GAP + wanted > width) break
+            used += wanted + if (cards.isEmpty()) 0 else CARD_GAP
+            cards += card(source, label, wanted)
+            previous = YearMonth.from(date)
+        }
+        val sources = days.take(cards.size)
+        var spare = width - used
+        fun widen(index: Int, by: Int) = card(sources[index], cards[index].month, cards[index].width + by)
+        // Spare width first shortens the tallest day, then goes to all days alike.
+        while (spare > 0) {
+            val index = cards.indices.maxBy { cards[it].height }
+            val step = (4..spare step 4).firstOrNull { widen(index, it).height < cards[index].height } ?: break
+            cards[index] = widen(index, step)
+            spare -= step
+        }
+        val share = spare / cards.size
+        return cards.indices.map { index -> widen(index, share + if (index < spare - share * cards.size) 1 else 0) }
+    }
+
+    private fun cardWidth(source: DaySource, month: WidgetText?, cap: Int): Int {
+        val date = source.day.date
+        if (source.day.entries.isEmpty()) {
+            return maxOf(EMPTY_WIDTH, 2 * EMPTY_INSET + max(natural(weekdayText(date), WidgetFont.WEEKDAY).width,
+                natural("${date.dayOfMonth}.", WidgetFont.DAY).width), 2 * EMPTY_INSET + (month?.width ?: 0))
+        }
+        val head = natural("${weekdayText(date)} ${date.dayOfMonth}.", WidgetFont.DATE).width
+        val entries = source.day.entries.indices.maxOf { entryWidth(source.day.entries[it], source.times[it], cap) }
+        return maxOf(2 * CELL_INSET + max(head, month?.width ?: 0), entries + ENTRY_FRAME)
+    }
+
+    /** Narrowest entry that keeps whole words and needs no more lines than at cap. */
+    private fun entryWidth(entry: DayEntry, time: WidgetText, cap: Int): Int {
+        val font = titleFont(entry)
+        val word = entry.title.split(' ').maxOf { min(MAX_WORD, natural(it, font).width) }
+        val least = max(word, time.width)
+        val most = max(cap, least)
+        val lines = measurer.measure(entry.title, font, most).lines
+        return (least until most step 6).firstOrNull { measurer.measure(entry.title, font, it).lines <= lines } ?: most
+    }
+
+    private fun card(source: DaySource, month: WidgetText?, width: Int): DayCard {
+        val (day, today) = source
+        if (day.entries.isEmpty()) {
+            return DayCard(day.date, width, today, natural(weekdayText(day.date), WidgetFont.WEEKDAY),
+                natural("${day.date.dayOfMonth}.", WidgetFont.DAY), month, false, emptyList())
+        }
+        val head = natural("${weekdayText(day.date)} ${day.date.dayOfMonth}.", WidgetFont.DATE)
+        val inner = (width - ENTRY_FRAME).coerceAtLeast(1)
+        return DayCard(day.date, width, today, head, null, month,
+            month != null && head.width + HEAD_GAP + month.width <= width - 2 * CELL_INSET,
+            day.entries.mapIndexed { index, entry ->
+                EntryBox(entry, source.times[index].takeIf { it.width <= inner }
+                    ?: measurer.measure(timeText(entry), WidgetFont.TIME, inner),
+                    measurer.measure(entry.title, titleFont(entry), inner))
+            })
+    }
+
+    private fun weekdayText(date: LocalDate) = weekday.format(date).removeSuffix(".")
+    private fun titleFont(entry: DayEntry) = if (entry.past) WidgetFont.PAST else WidgetFont.TITLE
+    private fun timeText(entry: DayEntry) = (if (entry.mark.attention) "! " else if (entry.mark.important) "★ " else "") +
+        (if (entry.next) "→ " else "") + entry.time
 }

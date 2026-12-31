@@ -7,6 +7,7 @@ import org.json.JSONObject
 import java.time.LocalDate
 
 class SnapshotTest {
+    private fun CalendarDay.texts() = entries.map { "${it.time} · ${it.title}" }
     @Test fun endpointIsExactAndHttps() {
         assertEquals("https://family.invalid/api/v1/widget/snapshot/",
             endpoint("https://family.invalid/api/v1/widget/snapshot/").toString())
@@ -67,10 +68,10 @@ class SnapshotTest {
             "tasks":{"items":[{"title":"Anrufen","due":"2027-01-01"},{"title":"Ohne Frist"}],"truncated":false},
             "shopping":{"items":[],"truncated":false}}""")
         val today = java.time.LocalDate.parse("2026-12-31")
-        val days = snapshot.calendar(today, 4)
+        val days = snapshot.calendar(today, 4, java.time.Instant.parse("2027-01-01T12:00:00Z"))
         assertEquals(3, days.size)
-        assertEquals(listOf("Ganztägig · Reise", "23:30 · Abends"), days[0].entries)
-        assertEquals(listOf("Ganztägig · Reise", "Fortsetzung · Abends", "Fällig · Anrufen"), days[1].entries)
+        assertEquals(listOf("Ganztägig · Reise", "23:30 · Abends"), days[0].texts())
+        assertEquals(listOf("Ganztägig · Reise", "Fortsetzung · Abends", "Fällig · Anrufen"), days[1].texts())
         assertTrue(days[2].entries.isEmpty())
         assertTrue(snapshot.calendar(today.minusDays(1), 4).isEmpty())
         assertTrue(snapshot.calendar(today.plusDays(3), 4).isEmpty())
@@ -80,8 +81,8 @@ class SnapshotTest {
         assertEquals("https://family.invalid:8443/?section=calendar", widgetPage(url, WidgetSection.CALENDAR).toString())
         assertEquals("https://family.invalid:8443/?section=tasks", widgetPage(url, WidgetSection.TASKS).toString())
         assertEquals("https://family.invalid:8443/?section=shopping", widgetPage(url, WidgetSection.SHOPPING).toString())
-        assertEquals("$url?appearance=1&assignment=1", snapshotWithAppearance(url).toString())
-        assertEquals("$url?appearance=1", snapshotWithAppearance(url, false).toString())
+        assertEquals("$url?days=31&appearance=1&assignment=1", snapshotWithAppearance(url).toString())
+        assertEquals("$url?days=31&appearance=1", snapshotWithAppearance(url, false).toString())
         assertThrows(Exception::class.java) { widgetPage("$url?pw=x", WidgetSection.CALENDAR) }
     }
     @Test fun customColorsAndImportanceAreAdditive() {
@@ -108,7 +109,7 @@ class SnapshotTest {
         assertTrue(parsed.incomplete)
         assertEquals(listOf(from, from.plusDays(1)), parsed.calendar(from, 7).map { it.date })
         assertEquals(listOf(cutoff), parsed.calendar(cutoff, 7).map { it.date })
-        assertEquals(26, parsed.calendar(cutoff, 7).single().chips.size)
+        assertEquals(26, parsed.calendar(cutoff, 7).single().entries.size)
         raw.getJSONObject("events").put("truncated", false)
         assertEquals(7, Snapshot.parse(raw.toString()).calendar(from, 7).size)
     }
@@ -125,5 +126,38 @@ class SnapshotTest {
         assertEquals("$title · $name", parsed.taskChips.single().title)
         assertEquals("$title · $name", parsed.shoppingChips.single().title)
         assertEquals("2 l", parsed.shoppingChips.single().quantity)
+    }
+
+    @Test fun onlyACompleteCalendarNamesANextAppointmentAndPastOnesStepBack() {
+        val day = "2026-12-31"
+        fun event(title: String, start: String, end: String) = JSONObject().put("title", title).put("all_day", false)
+            .put("start", day).put("end", "2027-01-01").put("start_at", "${day}T$start:00Z").put("end_at", "${day}T$end:00Z")
+        val raw = JSONObject(this.raw).put("from", day).put("to_exclusive", "2027-01-07")
+        raw.getJSONObject("events").put("items", JSONArray(listOf(event("Vorbei", "06:00", "07:00"),
+            event("Läuft", "08:00", "12:00"), event("Gleich", "11:00", "11:00"), event("Später", "15:00", "16:00"))))
+        val today = LocalDate.parse(day)
+        val now = java.time.Instant.parse("${day}T10:00:00Z")
+        val entries = Snapshot.parse(raw.toString(), now).calendar(today, 7, now).first().entries
+        assertEquals(listOf("Gleich", "Läuft", "Später", "Vorbei"), entries.map { it.title })
+        assertEquals(listOf(true, false, false, false), entries.map { it.next })
+        assertEquals(listOf(false, false, false, true), entries.map { it.past })
+        assertEquals("ab 12:00", entries.first().time)
+        raw.getJSONObject("events").put("truncated", true)
+        assertTrue(Snapshot.parse(raw.toString(), now).calendar(today, 7, now).first().entries.none { it.next })
+    }
+
+    @Test fun warningsNeedAnImportantEntryAndAValidWindow() {
+        val at = java.time.Instant.parse("2026-12-31T12:00:00Z")
+        val look = JSONObject().put("important", true).put("attention_at", "2026-12-31T12:00:00+00:00")
+            .put("warning_minutes", 60).put("expires", false).put("done", false)
+        fun mark(change: JSONObject.() -> Unit = {}, minutes: Long) =
+            widgetMark(JSONObject().put("appearance", JSONObject(look.toString()).apply(change)), at.plusSeconds(minutes * 60))
+        assertFalse(mark(minutes = -61).attention)
+        assertTrue(mark(minutes = -60).near)
+        assertTrue(mark(minutes = 0).late)
+        assertFalse(mark({ put("expires", true) }, 0).attention)
+        assertFalse(mark({ put("important", false) }, -30).attention)
+        assertFalse(mark({ put("warning_minutes", 0) }, -30).attention)
+        assertFalse(mark({ put("attention_at", "") }, -30).attention)
     }
 }

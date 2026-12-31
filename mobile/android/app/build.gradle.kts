@@ -45,8 +45,8 @@ android {
         applicationId = "net.heimgewebe.familiengewebe"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.6.0"
+        versionCode = 8
+        versionName = "0.7.0"
     }
     signingConfigs {
         if (releaseCredentials != null && releaseKeyStore != null) {
@@ -69,6 +69,11 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        // Real text measurement instead of Robolectric's placeholder.
+        unitTests.all { it.systemProperty("robolectric.graphicsMode", "NATIVE") }
+    }
 }
 // Never accidentally publish an unsigned APK under the release build type.
 tasks.matching { it.name == "preReleaseBuild" }.configureEach {
@@ -85,4 +90,5 @@ dependencies {
     implementation("androidx.compose.runtime:runtime:1.7.8")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250107")
+    testImplementation("org.robolectric:robolectric:4.14.1")
 }
