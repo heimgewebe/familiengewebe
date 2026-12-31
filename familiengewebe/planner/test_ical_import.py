@@ -5,7 +5,7 @@ from django.contrib.auth import get_user_model
 from django.urls import reverse
 from .models import Household, Membership, Event, EventInfo, CreationReceipt, Document
 from .tests import PlannerClient
-from . import ical_import
+from . import ical_import, ical_source
 from .ical_source import MAX_FILE, parse_calendar
 
 
@@ -256,12 +256,13 @@ class CalendarImportTests(TestCase):
 
     def test_costly_rules_and_many_equal_series_are_bounded(self):
         rule = "RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=30;COUNT=3"
-        with self.assertRaisesMessage(ValueError, "zu viele besondere Wiederholungsregeln"):
-            parse_calendar(ics(*(entry(f"never-{n}@example.invalid", extra=rule) for n in range(6))), "private")
+        many = parse_calendar(ics(*(entry(f"never-{n}@example.invalid", extra=rule) for n in range(7)), entry("ok")), "private")
+        self.assertIn("zu viele besondere Wiederholungsregeln", many[6]["problem"])
+        self.assertEqual(many[7]["problem"], "")
         self.assertEqual(parse_calendar(ics(entry(extra=rule)), "private")[0]["problem"],
                          "Die Wiederholungsregel ergibt keinen Termin.")
         leap = parse_calendar(ics(entry(extra="RRULE:FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29;UNTIL=20400101")), "private")
-        self.assertEqual([e["fields"]["start"] for e in leap], ["2028-02-29", "2032-02-29", "2036-02-29"])
+        self.assertEqual([e["fields"]["start"] for e in leap], ["2027-01-02", "2028-02-29", "2032-02-29", "2036-02-29"])
         with patch.object(ical_import, "MAX_SIMILAR", 1):
             rows = ical_import.plan_import(self.ma, parse_calendar(ics(*(
                 entry(f"{n}@example.invalid", dates=[f"DTSTART;VALUE=DATE:2027010{n}"], extra="RRULE:FREQ=WEEKLY")
@@ -296,7 +297,65 @@ class CalendarImportTests(TestCase):
         raw = ics(*(entry(uid=str(n), title=f"Termin {n}") for n in range(3)))
         with patch("familiengewebe.planner.ical_import.MAX_CANDIDATES", 2):
             self.assertEqual(self.preview(raw, "shared").status_code, 400)
+        with patch("familiengewebe.planner.ical_import.MAX_PROJECTED", 2):
+            self.assertEqual(self.preview(raw, "shared").status_code, 400)
             self.assertEqual(self.preview(raw).status_code, 200)
+        endless = ics(entry(uid="weekly", title="Woche", extra="RRULE:FREQ=WEEKLY"))
+        with patch("familiengewebe.planner.ical_import.MAX_PROJECTED", 50):
+            self.assertEqual(self.preview(endless, "shared").status_code, 400)
+
+    def test_private_import_never_blocks_the_calendar_view(self):
+        years = [f"DTSTART;VALUE=DATE:20{n}0102" for n in (27, 28, 29, 31)]
+        with patch("familiengewebe.planner.ical_import.MAX_CANDIDATES", 2):
+            self.assertEqual(self.preview(ics(*(entry(uid=y, title=y, dates=[y]) for y in years))).status_code, 200)
+            self.assertEqual(self.preview(ics(*(entry(uid=y, title=y, dates=[y], extra="RRULE:FREQ=YEARLY")
+                                               for y in years))).status_code, 400)
+
+    def test_unreadable_lines_affect_only_their_own_entry(self):
+        rows = parse_calendar(ics(entry("a", extra="X-MY_PROP:1"), entry("b", extra="RRULE FREQ=DAILY"), entry("c")), "private")
+        self.assertEqual([row["problem"] for row in rows], ["", "Eine wichtige Angabe ist in der Quelle nicht lesbar.", ""])
+        self.assertEqual(rows[0]["notes"], ["Unlesbare Zeilen ausgelassen: X-MY_PROP"])
+
+    def test_limits_and_exclusions_follow_the_time_of_the_series(self):
+        def days(rule, start="DTSTART;VALUE=DATE:20270104", extra=()):
+            rows = parse_calendar(ics(entry(dates=[start], extra="\r\n".join(["RRULE:" + rule, *extra]))), "private")
+            return [(r["fields"]["start"], r["frequency"], r["repeat_count"], r["cancelled"]) for r in rows]
+        # 18 January begins in Berlin at 23:00 UTC on the day before.
+        self.assertEqual(days("FREQ=WEEKLY;UNTIL=20270117T230000Z", extra=["EXDATE:20270110T230000Z"]),
+                         [("2027-01-04", "weekly", 3, ["2027-01-11"])])
+        self.assertEqual(days("FREQ=WEEKLY;UNTIL=20270204T190000", "DTSTART;TZID=America/New_York:20270107T190000"),
+                         [("2027-01-07", "weekly", 5, [])])
+        # The first appointment counts even when the rule skips it.
+        self.assertEqual(days("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO;COUNT=3", "DTSTART;VALUE=DATE:20270106"),
+                         [("2027-01-06", "none", 1, []), ("2027-01-18", "none", 1, []), ("2027-02-01", "none", 1, [])])
+        self.assertEqual(days("FREQ=WEEKLY;BYDAY=MO", "DTSTART;VALUE=DATE:20270106"),
+                         [("2027-01-06", "none", 1, []), ("2027-01-11", "weekly", None, [])])
+        self.assertEqual(days("FREQ=YEARLY;BYMONTHDAY=4"), [("2027-01-04", "monthly", None, [])])
+        dead = parse_calendar(ics(*(entry(str(n), extra="RRULE:FREQ=WEEKLY;UNTIL=20261201") for n in range(20)), entry("ok")), "private")
+        self.assertEqual({row["problem"] for row in dead[:20]}, {"Die Serie endet in der Quelle vor ihrem ersten Termin."})
+        self.assertEqual(dead[20]["problem"], "")
+
+    def test_many_exclusions_stay_cheap(self):
+        with patch("familiengewebe.planner.ical_source.occurrence_days", wraps=ical_source.occurrence_days) as expand:
+            row = parse_calendar(ics(entry(extra="RRULE:FREQ=DAILY;COUNT=100\r\nEXDATE;VALUE=DATE:" + ",".join(
+                f"2027{m:02}{d:02}" for m in range(1, 13) for d in range(2, 29)))), "private")[0]
+            self.assertLess(expand.call_count, 5)
+        self.assertEqual(len(row["cancelled"]), 91)
+        with patch("familiengewebe.planner.ical_source.MAX_EXDATES", 1):
+            self.assertIn("Zu viele Ausnahmen", parse_calendar(ics(entry(
+                extra="RRULE:FREQ=DAILY\r\nEXDATE;VALUE=DATE:20270103,20270104")), "private")[0]["problem"])
+
+    def test_changed_details_of_a_known_entry_are_shown(self):
+        self.take(ics(entry(extra="LOCATION:Praxis A")))
+        self.assertEqual(self.rows(self.preview(ics(entry(extra="LOCATION:Praxis A")))), [("known", "Familientermin")])
+        self.assertEqual(self.rows(self.preview(ics(entry(extra="LOCATION:Praxis B")))), [("conflict", "Familientermin")])
+        self.assertEqual(EventInfo.objects.get().location, "Praxis A")
+
+    def test_parts_of_one_series_never_conflict_with_each_other(self):
+        time = "DTSTART;TZID=Europe/Berlin:20270104T100000"
+        moved = entry(dates=["RECURRENCE-ID;TZID=Europe/Berlin:20270104T100000", "DTSTART;TZID=Europe/Berlin:20270106T100000"])
+        preview = self.preview(ics(entry(dates=[time], extra="RRULE:FREQ=WEEKLY;BYDAY=MO,WE;COUNT=6"), moved))
+        self.assertEqual([status for status, _ in self.rows(preview)], ["new", "new"])
 
     def test_confirmation_csrf_expiry_and_live_membership(self):
         import time
@@ -332,7 +391,7 @@ class CalendarImportTests(TestCase):
         cases = [
             b"", b"x" * (MAX_FILE + 1), b"BEGIN:VCALENDAR\r\n", b"\xff", b"hello", ics(), ics(entry()) + ics(entry()),
             ics(entry()).replace(b"END:VEVENT", b"END:VTODO"), ics(entry()).replace(b"VERSION:2.0", b"VERSION:1.0"),
-            ics(entry(extra="SUMMARY without colon")), ics(entry(title="a\x01b")), ics(entry(title="x" * 70000)),
+            ics(entry()).replace(b"BEGIN:VEVENT", b"BEGIN"), ics(entry(title="a\x01b")), ics(entry(title="x" * 70000)),
             ics(entry()).replace(b"BEGIN:VEVENT", b"METHOD:REQUEST\r\nBEGIN:VEVENT"),
             ics(entry()).replace(b"BEGIN:VEVENT", b"METHOD:CANCEL\r\nBEGIN:VEVENT"),
             ics(entry()).replace(b"BEGIN:VEVENT", b"CALSCALE:JULIAN\r\nBEGIN:VEVENT"),

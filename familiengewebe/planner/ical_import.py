@@ -5,7 +5,7 @@ so its creation receipt makes repeated or interrupted imports safe.
 """
 import re
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import islice
 from time import monotonic
 from uuid import UUID, uuid5
@@ -14,8 +14,8 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.http import Http404
 
-from .calendar_core import (MAX_CANDIDATES, MAX_COUNT, SERIES_HORIZON, event_zone, expand, find_occurrence,
-                            occurrence_value, series_contains, series_days)
+from .calendar_core import (HOUSEHOLD_ZONE, MAX_CANDIDATES, MAX_COUNT, MAX_PROJECTED, SERIES_HORIZON, event_zone,
+                            expand, find_occurrence, occurrence_value, projection_window, series_contains, series_days)
 from .forms import EventForm
 from .models import CreationReceipt, Event, EventInfo, Membership
 from .services import create_entry, creation_digest, occurrence_form, occurrence_form_changes, visible
@@ -154,6 +154,8 @@ def _similar(row, others):
         # Every comparison expands both rules; keep the cost of one file bounded.
         raise ValueError(f"Schon mehr als {MAX_SIMILAR} Serien mit diesem Titel.")
     for other in others:
+        if getattr(other, "source_uid", None) == row.source_uid:
+            continue  # Another part of the same source series.
         ends = _common(row, other)
         if ends is None:
             continue
@@ -169,10 +171,57 @@ def _similar(row, others):
     return None
 
 
+# --- Limits ----------------------------------------------------------------
+
+def _check_views(events):
+    """No view may cover more definitions than one calendar query allows."""
+    # The longest view spans 366 days, a query adds two days on either side.
+    window = timedelta(days=370)
+    changes = []
+    for event in events:
+        begin, last = event.calculate_series_bounds()
+        changes.append((begin - window, 1))
+        if last is not None:
+            changes.append((last + timedelta(days=1), -1))
+    active = 0
+    for _, change in sorted(changes):
+        active += change
+        if active > MAX_CANDIDATES:
+            raise ValueError(f"Mit diesem Import lägen mehr als {MAX_CANDIDATES} Einträge in einem Jahr, dann ließe "
+                             "sich der Kalender nicht mehr öffnen. Bitte eine kleinere Datei wählen.")
+
+
+def _check_subscriptions(events):
+    """Calendar subscriptions fail as a whole beyond these limits."""
+    today, projected = datetime.now(HOUSEHOLD_ZONE).date(), 0
+    for event in events:
+        try:
+            projected += sum(1 for _ in expand(event, *projection_window(event, today)))
+        except (ValueError, OverflowError):
+            continue
+        if projected > MAX_PROJECTED:
+            break
+    if len(events) > MAX_CANDIDATES or projected > MAX_PROJECTED:
+        raise ValueError(f"Mit diesem Import hätte der gemeinsame Kalender mehr als {MAX_CANDIDATES} Einträge oder "
+                         f"{MAX_PROJECTED} Termine. Kalender-Apps erhielten dann nichts mehr. "
+                         "Bitte eine kleinere Datei wählen.")
+
+
+def _check_limits(member, rows, visibility):
+    new = [row.form.instance for row in rows if row.status == NEW]
+    if not new:
+        return
+    _check_views([*visible(Event, member).filter(removed=False), *new])
+    if visibility == "shared":
+        _check_subscriptions([*visible(Event, member, shared_only=True).filter(removed=False), *new])
+
+
 def plan_import(member, entries, visibility):
     """Classify every entry against receipts, the visible calendar and the file itself."""
     receipts = {r.operation_id: r for r in CreationReceipt.objects.filter(
         member=member, operation_id__in=[operation_id(e) for e in entries])}
+    details = {info.event_id: info for info in EventInfo.objects.filter(
+        event__in=[r.item_id for r in receipts.values() if r.kind == "event"])}
     calendar = {}
     for event in visible(Event, member).filter(removed=False):
         calendar.setdefault(_normal(event.title), []).append(event)
@@ -183,32 +232,36 @@ def plan_import(member, entries, visibility):
             continue
         try:
             form = _form(member, entry, visibility)
-            row = Row(entry, *_classify(member, entry, form.instance, visibility, receipts, calendar), form)
+            form.instance.source_uid = entry["uid"]
+            row = Row(entry, *_classify(member, entry, form.instance, visibility, receipts, details, calendar), form)
         except (ValueError, OverflowError, ValidationError) as error:
             rows.append(Row(entry, UNSUPPORTED, _message(error) or "Termin nicht abbildbar."))
             continue
         if row.status == NEW:
             calendar.setdefault(_normal(form.instance.title), []).append(form.instance)
         rows.append(row)
-    if visibility == "shared":
-        # Calendar subscriptions fail as a whole beyond this many definitions.
-        shared = visible(Event, member, shared_only=True).filter(removed=False).count()
-        if shared + sum(r.status == NEW for r in rows) > MAX_CANDIDATES:
-            raise ValueError(f"Mit diesem Import hätte der gemeinsame Kalender mehr als {MAX_CANDIDATES} Einträge. "
-                             "Bitte eine kleinere Datei wählen.")
+    _check_limits(member, rows, visibility)
     return rows
 
 
-def _classify(member, entry, row, visibility, receipts, calendar):
+def _known(entry, row, receipt, details):
+    if receipt.kind != "event" or receipt.payload_digest != creation_digest(row):
+        return CONFLICT, "Schon früher mit anderen Angaben übernommen. Der vorhandene Termin bleibt unverändert."
+    current = details.get(receipt.item_id)
+    if any(getattr(current, name, "") != value for name, value in entry["info"].items()):
+        return CONFLICT, ("Schon früher übernommen, aber Ort, Beschreibung, Organisation oder Teilnehmer weichen ab. "
+                          "Der vorhandene Termin bleibt unverändert.")
+    return KNOWN, ""
+
+
+def _classify(member, entry, row, visibility, receipts, details, calendar):
     match = OWN_UID.fullmatch(entry["uid"])
     own = _own_export(member, match, row, visibility) if match else None
     if own is not None:
         return own, "" if own == KNOWN else "Der eigene Termin wurde seit dem Export geändert oder entfernt."
     receipt = receipts.get(operation_id(entry))
     if receipt is not None:
-        if receipt.kind == "event" and receipt.payload_digest == creation_digest(row):
-            return KNOWN, ""
-        return CONFLICT, "Schon früher mit anderen Angaben übernommen. Der vorhandene Termin bleibt unverändert."
+        return _known(entry, row, receipt, details)
     return _similar(row, calendar.get(_normal(row.title), ())) or (NEW, "")
 
 

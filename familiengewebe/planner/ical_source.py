@@ -22,10 +22,12 @@ MAX_EVENTS = 1000
 MAX_DEPTH = 4
 MAX_SINGLES = 100
 MAX_DAYS = 1000
-# Work allowed per file for rules the planner has no frequency for. A rule
-# without any match costs far more than one that ends.
-MAX_WORK = 100
-EMPTY_WORK = 20
+MAX_EXDATES = 5000
+# Work allowed per file for rules the planner has no frequency for. Filters
+# may search centuries for the next match, rules without any match even more.
+MAX_WORK = 1000
+FILTER_WORK = 10
+EMPTY_WORK = 200
 # Rules without any match are searched to the year 9999. The calendar repeats
 # every 400 years, so evaluating them this much later shortens that search.
 RULE_SHIFT = 7600
@@ -37,6 +39,10 @@ WEEKDAYS = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 SILENT = {"UID", "SUMMARY", "DTSTART", "DTEND", "DURATION", "DTSTAMP", "CREATED", "LAST-MODIFIED", "SEQUENCE",
           "CLASS", "STATUS", "TRANSP", "LOCATION", "DESCRIPTION", "ORGANIZER", "ATTENDEE", "COLOR", "URL",
           "RRULE", "EXDATE", "RECURRENCE-ID"}
+
+
+# Without these an entry would change its meaning.
+ESSENTIAL = {"UID", "SUMMARY", "DTSTART", "DTEND", "DURATION", "RRULE", "EXDATE", "RECURRENCE-ID", "CLASS", "STATUS"}
 
 
 class Unsupported(ValueError):
@@ -72,9 +78,18 @@ def _unfold(raw):
 def _property(line):
     match = LINE.fullmatch(line)
     if match is None:
-        raise ValueError("Die Datei enthält eine ungültige Zeile.")
+        return None
     params = {name.upper(): value for name, value in PARAM.findall(match[2])}
     return match[1].upper(), params, match[3]
+
+
+def _unreadable(line, current, stack):
+    """Remember a malformed line; only structure and essential fields matter."""
+    name = re.match(r"[\w-]*", line)[0].upper()
+    if not stack or name in ("BEGIN", "END"):
+        raise ValueError("Die Datei enthält eine ungültige Zeile.")
+    if len(stack) == 2:
+        current["unreadable"].add(name[:40] or "ohne Namen")
 
 
 def _components(raw):
@@ -82,14 +97,18 @@ def _components(raw):
     calendar, zones, events, ignored = {}, {}, [], set()
     stack, current, finished = [], None, False
     for line in _unfold(raw):
-        name, params, value = _property(line)
+        parsed = _property(line)
+        if parsed is None:
+            _unreadable(line, current, stack)
+            continue
+        name, params, value = parsed
         if name == "BEGIN":
             kind = value.strip().upper()
             if finished or len(stack) >= MAX_DEPTH or (kind == "VCALENDAR") != (not stack):
                 raise ValueError("Erwartet wird genau ein Kalender.")
             stack.append(kind)
             if len(stack) == 2:
-                current = {"properties": [], "alarm": False}
+                current = {"properties": [], "alarm": False, "unreadable": set()}
                 if kind == "VEVENT":
                     events.append(current)
                 elif kind != "VTIMEZONE":
@@ -154,8 +173,11 @@ def _when(params, value, zones, notes):
 
 
 def _in_zone(when, zone):
-    """The same moment in another zone; plain dates stay dates."""
+    """The same moment in another zone ("" for an all-day series); plain dates stay dates."""
     day, clock, own = when
+    if not zone and own == "UTC":
+        # Some programs write limits of all-day series as the UTC time of a local midnight.
+        zone = HOUSEHOLD_ZONE.key
     if clock is None or own == zone or not zone:
         return when
     local = series_instant(day, clock, event_zone(own)).astimezone(event_zone(zone))
@@ -199,6 +221,9 @@ class _Source:
             self.single.setdefault(name, (params, value))
         if component["alarm"]:
             self.notes.add("Alarm nicht übernommen, es gelten deine Erinnerungen")
+        if component["unreadable"]:
+            self.notes.add("Unlesbare Zeilen ausgelassen: " + ", ".join(sorted(component["unreadable"]))[:200])
+        self.damaged = bool(component["unreadable"] & ESSENTIAL)
         lost = sorted({n for n, _, _ in self.properties if n not in SILENT and not n.startswith("X-")})
         if lost:
             self.notes.add("Nicht übernommen: " + ", ".join(lost)[:200])
@@ -207,9 +232,9 @@ class _Source:
         return self.single.get(name, ({}, default))[1].strip()
 
     def spend(self, amount):
+        if sum(self.work) >= MAX_WORK:
+            raise Unsupported("Die Datei hat zu viele besondere Wiederholungsregeln. Bitte die Datei aufteilen.")
         self.work.append(amount)
-        if sum(self.work) > MAX_WORK:
-            raise ValueError("Die Datei hat zu viele besondere Wiederholungsregeln. Bitte die Datei aufteilen.")
 
     def all(self, name):
         return [(params, value) for key, params, value in self.properties if key == name]
@@ -219,8 +244,10 @@ class _Source:
 
     def days(self, name, zone):
         """Local days of a date list such as EXDATE."""
-        return {_in_zone(_when(params, item, self.zones, self.notes), zone)[0]
-                for params, value in self.all(name) for item in value.split(",") if item.strip()}
+        items = [(params, item) for params, value in self.all(name) for item in value.split(",") if item.strip()]
+        if len(items) > MAX_EXDATES:
+            raise Unsupported("Zu viele Ausnahmen in einer Serie.")
+        return {_in_zone(_when(params, item, self.zones, self.notes), zone)[0] for params, item in items}
 
     def info(self):
         description = _text(self.value("DESCRIPTION"))
@@ -337,7 +364,8 @@ def _native(rule, start, by_day):
         return "weekly", sorted({d.weekday for d in by_day} or {start.weekday()})
     if by_day or days not in ([], [start.day]):
         return None, ()
-    if freq == "MONTHLY":
+    if freq == "MONTHLY" or (days and not months):
+        # A yearly rule with only a day of the month applies to every month.
         return (None if months else "monthly"), ()
     return ("yearly" if months in ([], [start.month]) else None), ()
 
@@ -346,15 +374,23 @@ def _shifted(day, years):
     return day.replace(year=day.year + years)
 
 
-def _rule_days(rule, by_day, start, zones):
+def _until(rule, start, zones):
+    """Last local day and time of the rule, or None. Without own zone it is local time of the series."""
+    if "UNTIL" not in rule:
+        return None
+    until = _when({}, rule["UNTIL"], zones, set())
+    if rule["UNTIL"].strip().endswith("Z"):
+        until = _in_zone(until, start[2])
+    return until[0], until[1] if until[1] and start[1] else time(23, 59)
+
+
+def _rule_days(rule, by_day, start, until):
     """All days of a finite rule, evaluated in the local time of the series."""
-    day, clock, zone = start
+    day, clock, _ = start
     options = {"until": datetime(2100 + RULE_SHIFT, 12, 31, 23, 59)}
-    if "UNTIL" in rule:
-        until = _when({}, rule["UNTIL"], zones, set())
-        until = _in_zone(until, zone)
+    if until:
         last = min(until[0], datetime(2100, 12, 31).date())
-        options["until"] = datetime.combine(_shifted(last, RULE_SHIFT), until[1] if until[1] and clock else time(23, 59))
+        options["until"] = datetime.combine(_shifted(last, RULE_SHIFT), until[1])
     if "COUNT" in rule:
         options["count"] = _numbers(rule, "COUNT", 1, 9999)[0]
     rows = rrule({"DAILY": DAILY, "WEEKLY": WEEKLY, "MONTHLY": MONTHLY, "YEARLY": YEARLY}[rule["FREQ"]],
@@ -369,24 +405,44 @@ def _rule_days(rule, by_day, start, zones):
     return days
 
 
+def _finite_days(source, rule, by_day, start, frequency):
+    until = _until(rule, start, source.zones)
+    if until and until < (start[0], start[1] or time()):
+        raise Unsupported("Die Serie endet in der Quelle vor ihrem ersten Termin.")
+    if frequency is None:
+        source.spend(FILTER_WORK if {"BYMONTH", "BYMONTHDAY", "BYSETPOS"} & set(rule) else 1)
+    days = _rule_days(rule, by_day, start, until)
+    if not days:
+        if frequency is None:
+            source.spend(EMPTY_WORK)
+        raise Unsupported("Die Wiederholungsregel ergibt keinen Termin.")
+    return days
+
+
+def _unmatched_start(source, first, matches):
+    """The first appointment always counts, even when its own rule skips it."""
+    if matches:
+        return []
+    source.notes.add("Der erste Termin passt nicht zur Wiederholungsregel und steht einzeln")
+    return [(first, "none", 1)]
+
+
 def _pieces(source, start):
     """Split a rule into planner series: (first day, frequency, count or None for no end)."""
     rule, first = _rule(source.value("RRULE")), start[0]
     by_day = _by_day(rule)
     frequency, weekdays = _native(rule, first, by_day)
-    if weekdays and first.weekday() not in weekdays:
-        source.notes.add("Der erste Tag passt nicht zur Wiederholungsregel")
     if "COUNT" not in rule and "UNTIL" not in rule:
         if frequency is None:
             raise Unsupported("Eine Serie ohne Ende mit dieser Wiederholungsregel ist nicht abbildbar.")
-        return [(first + timedelta(days=(w - first.weekday()) % 7), frequency, None)
-                for w in weekdays or [first.weekday()]] if frequency == "weekly" else [(first, frequency, None)]
-    if frequency is None:
-        source.spend(1)
-    days = _rule_days(rule, by_day, start, source.zones)
-    if not days:
-        source.spend(EMPTY_WORK)
-        raise Unsupported("Die Wiederholungsregel ergibt keinen Termin.")
+        if frequency != "weekly":
+            return [(first, frequency, None)]
+        pieces = [(first + timedelta(days=(w - first.weekday()) % 7), frequency, None) for w in weekdays]
+        return sorted(pieces + _unmatched_start(source, first, first.weekday() in weekdays))
+    days = _finite_days(source, rule, by_day, start, frequency)
+    extra = _unmatched_start(source, first, first in days)
+    if extra and "COUNT" in rule:
+        days = days[:-1]
     if frequency == "weekly":
         groups = [[d for d in days if d.weekday() == w] for w in weekdays]
     else:
@@ -403,14 +459,16 @@ def _pieces(source, start):
             raise Unsupported(f"Mit dieser Wiederholungsregel sind höchstens {MAX_SINGLES} Termine möglich.")
         source.notes.add("Besondere Wiederholung, als Einzeltermine übernommen")
         result = [(d, "none", 1) for d in days]
-    return sorted(result)
+    return sorted(result + extra)
 
 
-def _contains(piece, day):
+def _covered(piece, days):
+    """Those of the given days on which this piece takes place, in order."""
     first, frequency, count = piece
-    if frequency == "none":
-        return day == first
-    return series_contains(SimpleNamespace(start=first, frequency=frequency, repeat_count=count), [day.isoformat()])
+    if count is not None:
+        return sorted(set(occurrence_days(first, frequency, count)) & set(days))
+    series = SimpleNamespace(start=first, frequency=frequency, repeat_count=None)
+    return sorted(day for day in days if series_contains(series, [day.isoformat()]))
 
 
 # --- Entries ---------------------------------------------------------------
@@ -452,8 +510,8 @@ def _series(source, changes):
     entries = []
     for piece in pieces:
         first, frequency, count = piece
-        own = {day: moved.pop(day) for day in sorted(moved) if _contains(piece, day)}
-        skipped = sorted(day.isoformat() for day in excluded if _contains(piece, day))
+        own = {day: moved.pop(day) for day in _covered(piece, moved)}
+        skipped = [day.isoformat() for day in _covered(piece, excluded)]
         if len(own) > MAX_OVERRIDES or len(skipped) > MAX_CANCELLED:
             raise Unsupported("Zu viele Ausnahmen in einer Serie.")
         if frequency == "none" and skipped:
@@ -478,6 +536,8 @@ def _group(sources, visibility):
     """Entries of all components sharing one UID."""
     masters = [s for s in sources if "RECURRENCE-ID" not in s.single]
     changes = [s for s in sources if "RECURRENCE-ID" in s.single]
+    if any(s.damaged for s in sources):
+        raise Unsupported("Eine wichtige Angabe ist in der Quelle nicht lesbar.")
     if any("DTSTART" not in s.single for s in sources):
         raise Unsupported("Der Beginn fehlt in der Quelle.")
     if len(masters) > 1:
