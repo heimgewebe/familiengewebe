@@ -2,10 +2,10 @@
 // These must be at the very top of the file. Do not edit.
 // icon-color: deep-green; icon-glyph: calendar-alt;
 // Familiengewebe: read-only presentation of the existing shared widget API.
-// Version 14: one height budget; free height first completes the visible days.
+// Version 15: page through days, tasks and purchases by tapping arrows.
 // No remote script updates or additional credentials.
 // Keep the existing credential namespace; do not re-enroll this device.
-const VERSION = 14;
+const VERSION = 15;
 const KEY = 'net.heimgewebe.familiengewebe.scriptable.widget.v2';
 const LEGACY_KEYS = [
   'net.heimgewebe.familiengewebe.scriptable.widget.v1',
@@ -60,6 +60,10 @@ function readOptionalDate(item) {
     }
   }
   return null;
+}
+// Short stable key, so that a page keeps its place when other entries change.
+function entryKey(item, index) {
+  return typeof item.id === 'string' && /^[0-9a-f]{8}/.test(item.id) ? item.id.slice(0,8) : '#' + String(index).padStart(7,'0');
 }
 function entryAssignment(item) {
   const a = item && item.assignment;
@@ -138,10 +142,10 @@ function project(raw, now = new Date()) {
   // The widget contract already excludes completed entries. Defensive filtering
   // also prevents displaying a completed row if supplied with an explicit flag.
   const tasks = raw.tasks.items.filter(item => item && item.done !== true)
-    .map(item => {
+    .map((item, index) => {
       const date = readOptionalDate(item);
       const urgency = !date ? 'undated' : date < raw.from ? 'overdue' : date === raw.from ? 'today' : 'later';
-      return { title: readTitle(item, 'Aufgabe'), date, urgency, appearance: entryAppearance(item, now), ...(entryAssignment(item) ? {assignment: entryAssignment(item)} : {}) };
+      return { key: entryKey(item, index), title: readTitle(item, 'Aufgabe'), date, urgency, appearance: entryAppearance(item, now), ...(entryAssignment(item) ? {assignment: entryAssignment(item)} : {}) };
     })
     .sort((a,b) => (a.date || '9999-12-31').localeCompare(b.date || '9999-12-31'));
   for (const task of tasks) {
@@ -152,7 +156,7 @@ function project(raw, now = new Date()) {
     }
   }
   const shopping = raw.shopping.items.filter(item => item && item.done !== true)
-    .map(item => ({ title: readTitle(item, 'Einkauf'),
+    .map((item, index) => ({ key: entryKey(item, index), title: readTitle(item, 'Einkauf'),
       quantity: typeof item.quantity === 'string' ? item.quantity.trim().replace(/\s+/g, ' ').slice(0, 100) : '', appearance: entryAppearance(item, now), ...(entryAssignment(item) ? {assignment: entryAssignment(item)} : {}) }));
   return { days, tasks, shopping, fetchedAt: +now, tasksTruncated: raw.tasks.truncated,
     shoppingTruncated: raw.shopping.truncated,
@@ -206,7 +210,51 @@ function loadConfig() {
   return null;
 }
 function clearConfig() {
-  for (const key of LEGACY_KEYS) if (Keychain.contains(key)) Keychain.remove(key);
+  for (const key of [...LEGACY_KEYS, ...PAGED.map(viewKey)]) if (Keychain.contains(key)) Keychain.remove(key);
+}
+// Paging. Widgets cannot scroll; a tap on an arrow runs this script again and
+// iOS redraws the widget without opening the app (Scriptable 1.8, iOS 17).
+// Every arrow carries the complete view it leads to, so a double tap cannot
+// skip a page. Only positions and key prefixes are stored, never titles.
+const PAGED = ['large','extraLarge'], VIEW_MINUTES = 10;
+function viewKey(family) { return 'net.heimgewebe.familiengewebe.scriptable.view.' + family; }
+function firstView(from) { return {from, days:[0], tasks:[], shopping:[]}; }
+function readView(text) {
+  try {
+    const v = JSON.parse(text);
+    const pages = list => Array.isArray(list) && list.length <= 50 && list.every(s => typeof s === 'string' && /^(?:[0-9a-f#]{8}){1,50}$/.test(s));
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v.from) || !pages(v.tasks) || !pages(v.shopping)) return null;
+    if (!Array.isArray(v.days) || v.days[0] !== 0 || !v.days.every((n,i) => Number.isInteger(n) && n < 31 && (!i || n > v.days[i-1]))) return null;
+    return {from:v.from, days:v.days, tasks:v.tasks, shopping:v.shopping, ...(Number.isFinite(v.at) ? {at:v.at} : {})};
+  } catch (_) { return null; }
+}
+function saveView(family, id, now = Date.now()) {
+  const view = PAGED.includes(family) && typeof id === 'string' ? readView(id) : null;
+  if (view) Keychain.set(viewKey(family), JSON.stringify({...view, at:now}));
+}
+// Back to today after a while or on the next day.
+function loadView(family, from, now = Date.now()) {
+  if (!PAGED.includes(family)) return null;
+  try {
+    const view = Keychain.contains(viewKey(family)) ? readView(Keychain.get(viewKey(family))) : null;
+    if (view && view.from === from && now >= view.at && now-view.at < VIEW_MINUTES*60000) return view;
+  } catch (_) { /* A lost position is no reason to lose the widget. */ }
+  return firstView(from);
+}
+function isPaged(view) { return view.days.length > 1 || view.tasks.length > 0 || view.shopping.length > 0; }
+// The part of the data a view shows. Pages that became empty are dropped.
+function pageData(data, view) {
+  const days = view.days.filter(n => n < data.days.length), start = days[days.length-1];
+  const rest = (items, pages) => {
+    for (pages = [...pages]; ; pages.pop()) {
+      const seen = new Set(pages.flatMap(s => s.match(/.{8}/g))), left = items.filter(item => !seen.has(item.key));
+      if (left.length || !pages.length) return {pages, left};
+    }
+  };
+  const tasks = rest(data.tasks,view.tasks), shopping = rest(data.shopping,view.shopping);
+  return {...data, days:data.days.slice(start), tasks:tasks.left, shopping:shopping.left,
+    total:{tasks:data.tasks.length, shopping:data.shopping.length},
+    view:{from:view.from, days, tasks:tasks.pages, shopping:shopping.pages}};
 }
 function palette() {
   // Always dark on the Home Screen, even when iPadOS uses light appearance.
@@ -525,6 +573,7 @@ function addDayCell(parent, cell, height, p, isFirst) {
 // Lists: chips wrap at the available width, rows are paid for in points.
 const TASK_GAP = 5, ROW_GAP = 4, ROW_PAD = 3, TASK_INSET = 6, MARK_GAP = 4;
 const LIST_GAP = 8, SECTION_GAP = 6, META_FONT = 10;
+const ARROW_WIDTH = 34, ARROW_HEIGHT = 22, ARROW_GAP = 4, BAR_WIDTH = 24;
 function itemMark(item, fallback) {
   const a = item.appearance;
   return item.urgency === 'overdue' || a && (a.near || a.overdue) ? '!' : a && a.important ? '★' : fallback;
@@ -555,7 +604,7 @@ function planTasks(items, width, budget, format = formatTaskLine, font = 12, bul
     const gap = rows.length ? ROW_GAP : 0;
     // No break inside a word where a wider column could keep it whole.
     const tooLong = lines > (urgent ? 5 : 3) || lines > 1 && word+overhead > width && width < 240, tooHigh = height+gap+rowHeight(lines,font) > budget;
-    const chip = {label, mark, lines, width:Math.min(ideal,width), urgency:item.urgency, appearance:item.appearance, assignment:item.assignment};
+    const chip = {key:item.key, label, mark, lines, width:Math.min(ideal,width), urgency:item.urgency, appearance:item.appearance, assignment:item.assignment};
     // Dated tasks stay in order; everything else may fill an earlier gap.
     let row = !tooLong && (item.date ? rows.slice(-1) : rows).find(r => r.lines === lines && r.used+TASK_GAP+chip.width <= width);
     if (!row) {
@@ -581,8 +630,17 @@ function listSpec(kind, data, width, budget, font) {
   const tasks = kind === 'tasks';
   const items = tasks ? data.tasks : data.shopping, truncated = tasks ? data.tasksTruncated : data.shoppingTruncated;
   const spec = {kind, title:tasks ? 'Aufgaben' : 'Einkäufe', width, items, truncated, font, headFont:font < 12 || budget < 80 ? 11 : 13};
-  const head = lineHeight(spec.headFont);
-  spec.plan = planTasks(items,width,budget-head-ROW_GAP,tasks ? formatTaskLine : formatShoppingLine,font,tasks ? '•' : '–');
+  const plan = head => planTasks(items,width,budget-head-ROW_GAP,tasks ? formatTaskLine : formatShoppingLine,font,tasks ? '•' : '–');
+  let head = lineHeight(spec.headFont);
+  spec.plan = plan(head);
+  spec.pages = data.view ? data.view[kind] : [];
+  spec.total = data.view ? data.total[kind] : items.length;
+  // Arrows appear only where there is something to turn to.
+  if (data.view && (spec.pages.length || spec.plan.shown < items.length)) {
+    head = Math.max(head,ARROW_HEIGHT);
+    spec.plan = plan(head);
+    spec.arrows = [...(spec.pages.length ? ['up'] : []), ...(spec.plan.shown && spec.plan.shown < items.length ? ['down'] : [])];
+  } else spec.arrows = [];
   // The count alone already says that a list is empty.
   spec.note = !items.length && !truncated && head+ROW_GAP+lineHeight(font) <= budget;
   spec.height = head + (spec.note ? ROW_GAP+lineHeight(font) : spec.plan.shown ? ROW_GAP+spec.plan.height : 0);
@@ -592,14 +650,16 @@ function listSpec(kind, data, width, budget, font) {
 // short form is used where the long one, or the time beside it, has no room.
 function listHeader(spec, stamps = []) {
   const hidden = spec.items.length-spec.plan.shown;
-  const counts = hidden || spec.truncated ? [overflowText(hidden,spec.truncated),overflowText(hidden,spec.truncated,true)] : [String(spec.items.length)];
-  const free = spec.width-textWidth(spec.title,spec.headFont,true)-4;
+  // On later pages the position says more than the rest.
+  const before = spec.total-spec.items.length, range = `${before+1}${spec.plan.shown > 1 ? `–${before+spec.plan.shown}` : ''}`, all = `${spec.total}${spec.truncated ? '+' : ''}`;
+  const counts = spec.pages.length ? [`${range} von ${all}`,`${range}/${all}`] : hidden || spec.truncated ? [overflowText(hidden,spec.truncated),overflowText(hidden,spec.truncated,true)] : [String(spec.items.length)];
+  const free = spec.width-textWidth(spec.title,spec.headFont,true)-4-spec.arrows.length*(ARROW_WIDTH+ARROW_GAP);
   for (const stamp of [...stamps,'']) {
     for (const count of counts) {
       if (textWidth(count,META_FONT)+(stamp ? 8+textWidth(stamp,META_FONT) : 0) <= free) return {count, stamp};
     }
   }
-  return {count:counts[counts.length-1], stamp:''};
+  return {count:counts[counts.length-1], stamp:'', tight:true};
 }
 function stampText(data) {
   return `${STAMP.format(new Date(data.fetchedAt))}${data.calendarIncomplete ? ' · Kalenderdaten begrenzt' : ''}`;
@@ -622,6 +682,8 @@ function planLists(data, width, budget, family) {
     // Both lists should show something, urgent tasks first, then most titles.
     const value = specs.reduce((n,s) => n + s.plan.shown + 4*(1-0.6**s.plan.shown) - 2*s.plan.missed
       - (s.items.length && !s.plan.shown ? 20 : 8*s.plan.shortened),0)
+      // With arrows both lists stay reachable: share the room, keep headings whole.
+      - (data.view ? specs.reduce((n,s) => n + 10*(1-s.plan.shown/Math.max(1,s.items.length))**2 + (s.arrows.length && listHeader(s).tight ? 15 : 0),0) : 0)
       + 0.5*font - (layout === 'vertical' ? 0.1 : 0) - height/1000 - penalty;
     if (!best || value > best.value) best = {layout, font, specs, height, value, inHead, headAt, stamp};
   };
@@ -655,10 +717,12 @@ const STRIP_GAP = 6, CHIP_HEIGHT = CELL_GAP + 2*CHIP_PAD + lineHeight(TIME_FONT)
 // One height budget for the whole widget. The strip is exactly as tall as its
 // fullest visible day. Points the lists cannot use complete the visible days;
 // a further day should not cost an entry that the free height could have shown.
-function planLayout(data, family, screen) {
+function planLayout(data, family, screen, later = !!data.view) {
   const box = widgetMetrics(family,screen), listPlans = new Map();
+  const earlier = !!data.view && data.view.days.length > 1;
+  const strip = box.width-(earlier ? BAR_WIDTH+GAP : 0)-(later ? BAR_WIDTH+GAP : 0);
   let best = null, smallest = null;
-  for (const calendar of calendarPlans(data.days,box.width,family)) {
+  for (const calendar of calendarPlans(data.days,strip,family)) {
     if (!smallest) smallest = calendar;
     if (calendar.height > box.height) break;
     const budget = box.height-calendar.height-STRIP_GAP;
@@ -671,9 +735,21 @@ function planLayout(data, family, screen) {
     const value = calendarValue(calendar)+lists.value-4*wasted;
     if (!best || value > best.value) best = {value, calendar, lists, box, spare};
   }
-  return best || {calendar:smallest, lists:null, box, spare:box.height-smallest.height};
+  best = best || {calendar:smallest, lists:null, box, spare:box.height-smallest.height};
+  // Nothing follows the last day: give the arrow's width back to the days.
+  if (later && best.calendar.cells.length === data.days.length) return planLayout(data,family,screen,false);
+  return {...best, earlier, later};
 }
-function addList(parent, spec, p, stamp, home) {
+// A sized stack with a background is the button: iOS draws it as it is.
+function addArrow(parent, sign, label, view, width, height, font, p) {
+  const arrow = parent.addStack();
+  arrow.layoutHorizontally(); arrow.centerAlignContent();
+  arrow.size = new Size(width, height);
+  arrow.backgroundColor = p.accentSoft; arrow.cornerRadius = 7;
+  arrow.addSpacer(); txt(arrow, sign, font, p.accent, true); arrow.addSpacer();
+  arrow.setAction(label, {id:JSON.stringify(view)});
+}
+function addList(parent, spec, p, stamp, home, view) {
   const box = parent.addStack();
   box.layoutVertically(); box.size = new Size(spec.width, 0); box.spacing = ROW_GAP;
   // Section URLs are same-origin, contain no credentials, and retain browser
@@ -685,6 +761,12 @@ function addList(parent, spec, p, stamp, home) {
   header.addSpacer(4); txt(header, count, META_FONT, p.muted);
   header.addSpacer();
   if (stamp) txt(header, stamp, META_FONT, p.muted);
+  for (const way of spec.arrows) {
+    header.addSpacer(ARROW_GAP);
+    const shown = spec.plan.rows.flatMap(row => row.items.map(item => item.key)).join('');
+    const pages = way === 'up' ? spec.pages.slice(0,-1) : [...spec.pages,shown];
+    addArrow(header, way === 'up' ? '▲' : '▼', `${spec.title}: ${way === 'up' ? 'zurück' : 'weitere'}`, {...view,[spec.kind]:pages}, ARROW_WIDTH, ARROW_HEIGHT, 11, p);
+  }
   if (spec.note) txt(box, 'Keine offenen Aufgaben.', spec.font, p.muted);
   for (const packed of spec.plan.rows) {
     const row = box.addStack(); row.layoutHorizontally(); row.topAlignContent(); row.spacing = TASK_GAP;
@@ -706,11 +788,11 @@ function addList(parent, spec, p, stamp, home) {
     row.addSpacer();
   }
 }
-function addLists(parent, lists, p, home) {
+function addLists(parent, lists, p, home, view) {
   const box = parent.addStack();
   if (lists.layout === 'vertical') { box.layoutVertically(); box.spacing = SECTION_GAP; }
   else { box.layoutHorizontally(); box.topAlignContent(); box.spacing = LIST_GAP; }
-  lists.specs.forEach((spec,i) => addList(box, spec, p, i === lists.headAt ? lists.inHead : '', home));
+  lists.specs.forEach((spec,i) => addList(box, spec, p, i === lists.headAt ? lists.inHead : '', home, view));
   if (!lists.inHead) { parent.addSpacer(ROW_GAP); txt(parent, lists.stamp, META_FONT, p.muted); }
 }
 // iOS never refreshes before this time and may take longer. It grants roughly
@@ -728,7 +810,7 @@ function nextRefresh(data, now = Date.now(), failed = false) {
   }
   return new Date(next);
 }
-function makeWidget(c, data, message, family) {
+function makeWidget(c, data, message, family, view = null) {
   const w = new ListWidget();
   const p = palette();
   w.backgroundColor = p.bg;
@@ -740,19 +822,37 @@ function makeWidget(c, data, message, family) {
     w.addSpacer(); txt(w, message || 'Bitte in Scriptable verbinden.', 13, p.muted, false, 4); w.addSpacer();
     return w;
   }
-  const {calendar, lists, spare} = planLayout(data, family, Device.screenSize());
+  // Without tappable stacks (Scriptable before 1.8) nothing changes.
+  if (view && PAGED.includes(family) && typeof new ListWidget().addStack().setAction === 'function') {
+    data = pageData(data, view);
+    if (isPaged(data.view)) w.refreshAfterDate = new Date(Math.min(+w.refreshAfterDate, (view.at || Date.now()) + VIEW_MINUTES*60000));
+  }
+  const {calendar, lists, spare, earlier, later} = planLayout(data, family, Device.screenSize());
   const row = w.addStack(); row.layoutHorizontally(); row.topAlignContent(); row.spacing = GAP;
-  calendar.cells.forEach((cell, i) => addDayCell(row, cell, calendar.height, p, i === 0));
+  const days = data.view ? data.view.days : [0], start = days[days.length-1];
+  const turn = (sign, label, next) => addArrow(row, sign, label, {...data.view,days:next}, BAR_WIDTH, calendar.height, 16, p);
+  if (earlier) turn('‹', 'Frühere Tage', days.slice(0,-1));
+  calendar.cells.forEach((cell, i) => addDayCell(row, cell, calendar.height, p, i === 0 && start === 0));
+  if (later) turn('›', 'Spätere Tage', [...days,start+calendar.cells.length]);
   if (lists) {
     w.addSpacer(STRIP_GAP);
     // A small widget has a single tap target.
-    addLists(w, lists, p, family === 'small' ? null : c && c.home);
+    addLists(w, lists, p, family === 'small' ? null : c && c.home, data.view);
   }
   fillRest(w, spare);
   return w;
 }
 async function main() {
   let c = null, data = null, message = null;
+  const screen = Device.screenSize();
+  const previewFamily = Math.min(screen.width,screen.height) >= 700 ? 'extraLarge' : 'large';
+  const family = config.widgetFamily || previewFamily;
+  try {
+    // A tap runs the script with the arrow's id. Keep the position first, then
+    // draw as usual: iOS may show this run or the reload that follows.
+    const action = typeof args === 'undefined' ? null : args.widgetAction;
+    if (action) saveView(family, action.id);
+  } catch (_) { /* The widget still shows the first page. */ }
   try {
     c = loadConfig();
     if (config.runsInApp && !config.runsInWidget) {
@@ -779,9 +879,7 @@ async function main() {
     message = typeof e.message === 'string' && /^(Bitte die|Ungültig|Unbekannter|Kalender|Keine |Gerätezugang)/.test(e.message) ? e.message : 'Einrichtung oder Abruf fehlgeschlagen.';
     data = null;
   }
-  const screen = Device.screenSize();
-  const previewFamily = Math.min(screen.width,screen.height) >= 700 ? 'extraLarge' : 'large';
-  const w = makeWidget(c, data, message, config.widgetFamily || previewFamily);
+  const w = makeWidget(c, data, message, family, data && loadView(family, data.days[0].date.toISOString().slice(0,10)));
   if (config.runsInWidget) Script.setWidget(w);
   else if (config.runsInApp) {
     if (previewFamily === 'extraLarge') await w.presentExtraLarge();

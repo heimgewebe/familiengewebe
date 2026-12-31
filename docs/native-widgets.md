@@ -306,6 +306,29 @@ Platz frei, während ein Tag Einträge verbarg und einen Titel abschnitt.
 Die Größen aus Apples Tabelle stimmen auf dem geprüften iPad Air: iPadOS
 zeichnet auf 715,5 × 342 pt und verkleinert das Ergebnis auf 627,5 × 300 pt.
 
+### Scriptable V15 – Blättern per Tipp
+
+iOS-Widgets können nicht scrollen oder wischen, erlaubt sind nur Knöpfe und
+Schalter. V15 blättert deshalb mit Pfeilen: `‹ ›` am Rand der Tagesleiste,
+`▲ ▼` im Kopf von Aufgaben und Einkäufen. Pfeile erscheinen nur, wo es etwas zu
+blättern gibt, und nur auf großen und extragroßen Widgets.
+
+- Voraussetzung ist Scriptable ab 1.8 auf iOS/iPadOS 17 (`WidgetStack.setAction`,
+  `args.widgetAction`). Fehlt die Funktion, bleibt die Darstellung wie in V14.
+- Der Kalender reicht von heute bis 30 Tage voraus, so weit wie der Abruf.
+  Vergangene Tage liefert die Schnittstelle nicht. Listen enden nach den 50
+  Einträgen, die der Server höchstens überträgt.
+- Jeder Pfeil enthält die vollständige Zielansicht. Ein Doppeltipp überspringt
+  daher keine Seite. Im Schlüsselbund liegen je Widget-Größe nur Positionen und
+  gekürzte Eintrags-IDs, keine Titel; zwei gleich große Widgets blättern gemeinsam.
+- Zehn Minuten nach dem letzten Tipp und am nächsten Tag gilt wieder die erste
+  Seite, sichtbar bei der nächsten Aktualisierung durch iOS.
+- Jeder Tipp ruft die Daten neu ab. Titel werden weiterhin nicht zwischengespeichert.
+
+Bekanntes Risiko: Ein öffentlicher Erfahrungsbericht zu Scriptable 1.8 nennt
+Geräte, auf denen `args.widgetAction` leer bleibt. Dann zeichnet ein Tipp nur
+dieselbe Seite neu. Die Abnahme erfolgt auf dem Gerät.
+
 ### Zuständigkeit (Scriptable V12.7)
 
 Aufgaben und Einkäufe zeigen den Namen des Zuständigen und dessen aktuell

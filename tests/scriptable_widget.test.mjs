@@ -25,9 +25,9 @@ const keychain = new Map();
 const ctx = vm.createContext({
   ListWidget: Stack, Color, Size, Font: { semiboldSystemFont: n => n, systemFont: n => n },
   Device: { screenSize: () => ({width:820,height:1180}) },
-  Keychain: { contains: k => keychain.has(k), get: k => keychain.get(k) }
+  Keychain: { contains: k => keychain.has(k), get: k => keychain.get(k), set: (k,v) => keychain.set(k,v), remove: k => keychain.delete(k) }
 });
-vm.runInContext(body + '\nthis.api={nextRefresh, project, planDays, planTasks, planLists, planLayout, measureCell, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, textWidth, wrappedLines, lineHeight, rowHeight, orderedEvents, formatTaskLine, fetchSnapshot, berlinDate};', ctx);
+vm.runInContext(body + '\nthis.api={nextRefresh, project, planDays, planTasks, planLists, planLayout, measureCell, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, textWidth, wrappedLines, lineHeight, rowHeight, orderedEvents, formatTaskLine, fetchSnapshot, berlinDate, pageData, readView, saveView, loadView, viewKey, clearConfig};', ctx);
 const api = ctx.api;
 const now = new Date('2026-03-29T10:00:00Z'); // Berlin DST transition
 const group = (items = [], truncated = false) => ({items,truncated});
@@ -95,7 +95,7 @@ const json = x => JSON.parse(JSON.stringify(x));
 test('open shopping titles and optional quantities, done rows excluded', () => {
   const d = api.project(snapshot([],[],[{title:' Testbrot  ',quantity:' 2 Stück '},
     {title:'Testapfel',quantity:''},{title:'Abgehakt',done:true}]),now);
-  assert.deepEqual(json(d.shopping), [{title:'Testbrot',quantity:'2 Stück'},{title:'Testapfel',quantity:''}]);
+  assert.deepEqual(json(d.shopping).map(({key,...item})=>item), [{title:'Testbrot',quantity:'2 Stück'},{title:'Testapfel',quantity:''}]);
   const texts = labels(widget(d,'extraLarge'));
   assert.ok(texts.includes('Einkäufe'));
   assert.ok(texts.includes('Testbrot · 2 Stück'));
@@ -586,4 +586,125 @@ test('one list count and no misleading global truncation indicator',()=>{
   assert.ok(!texts.some(x=>x.includes('unvollständig')||x.includes('Kalenderdaten begrenzt')));
   raw.events.truncated=true;
   assert.ok(labels(widget(api.project(raw,now),'extraLarge')).some(x=>x.includes('Kalenderdaten begrenzt')));
+});
+
+// Scriptable 1.8 and later: stacks can carry a widget action.
+class TapStack extends Stack {
+  addStack() { const s = new TapStack(); this.children.push(s); return s; }
+  setAction(label, {id}) {
+    assert.ok(label && id && this.size?.width && this.size?.height && this.backgroundColor,'iOS only reacts to a sized stack with a background');
+    this.action = {label, id};
+  }
+}
+const withTaps = run => { const old = ctx.ListWidget; ctx.ListWidget = TapStack; try { return run(); } finally { ctx.ListWidget = old; } };
+const every = node => node.children ? [node,...node.children.flatMap(every)] : [node];
+const arrows = w => Object.fromEntries(every(w).filter(n=>n.action).map(n=>[n.action.label,n.action.id]));
+const manyDays = () => {
+  const on=o=>new Date(Date.parse('2026-03-29T00:00:00Z')+o*86400000).toISOString().slice(0,10);
+  return api.project({...snapshot(Array.from({length:20},(_,i)=>allDay('Termin '+i,on(i),on(i+1))),
+    Array.from({length:50},(_,i)=>({id:(0xabc00000+i).toString(16)+'-0000-4000-8000-000000000000',title:'Aufgabe Nummer '+i,due:i<6?on(i-2):null})),
+    Array.from({length:45},(_,i)=>({id:(0xdef00000+i).toString(16)+'-0000-4000-8000-000000000000',title:'Artikel Nummer '+i}))),to_exclusive:'2026-04-29'},now);
+};
+const page = (d, family, view) => {
+  const w = withTaps(()=>api.makeWidget({home:'https://example.invalid/'},d,null,family,view));
+  return {w, texts:labels(w), strip:labels(w.children[0]), lists:w.children.slice(1).flatMap(labels), arrows:arrows(w)};
+};
+
+test('arrows turn through every task, purchase and day exactly once and back again',()=>{
+  const d=manyDays();
+  for (const [screen,family] of [[IPAD,'extraLarge'],[IPAD,'large'],[IPHONE,'large'],[{width:320,height:568},'large']]) onScreen(screen,()=>{
+    const box=api.widgetMetrics(family,screen);
+    for (const [next,back,pattern,total] of [['Aufgaben: weitere','Aufgaben: zurück',/Aufgabe Nummer \d+$/,50],['Einkäufe: weitere','Einkäufe: zurück',/^Artikel Nummer \d+$/,45],
+      ['Spätere Tage','Frühere Tage',/^(Mo|Di|Mi|Do|Fr|Sa|So)( \d+\.)?$/,31]]) {
+      const seen=[], views=[api.loadView(family,'2026-03-29',+now)];
+      for (let n=0; n<40; n++) {
+        const {w,strip:days,lists,arrows:a}=page(d,family,views.at(-1));
+        seen.push((next==='Spätere Tage'?days:lists).filter(t=>pattern.test(t)));
+        assert.ok(drawnHeight(w)<=box.height+16,`${family} page ${n} stays inside`);
+        const strip=w.children[0], width=strip.children.reduce((sum,c)=>sum+c.size.width,0)+4*(strip.children.length-1);
+        assert.equal(width,box.width,`${family} page ${n} strip ends flush`);
+        for (const cell of strip.children) assert.ok(drawnHeight({...cell,size:null})<=cell.size.height+1);
+        for (const title of ['Aufgaben','Einkäufe']) {
+          const header=every(w).find(x=>x.children?.[0]?.text===title), taps=header.children.filter(c=>c.action);
+          const used=api.textWidth(title,header.children[0].font,true)+4+api.textWidth(header.children[2].text,10)+taps.length*38;
+          assert.ok(!taps.length || used<=box.width && every(w).some(x=>x.children?.includes(header) && used<=x.size.width),`${family} page ${n} ${title} heading is whole`);
+        }
+        assert.equal(back in a,n>0,'the way back exists from the second page on');
+        if (n) assert.deepEqual(json(api.readView(a[back])),json(views.at(-2)),'back leads to the page before');
+        if (!(next in a)) break;
+        views.push(api.readView(a[next]));
+        assert.ok(views.at(-1),'every arrow carries a valid view');
+      }
+      const all=seen.flat().map(t=>t.replace(/^.* · /,''));
+      assert.equal(all.length,total,`${family} ${next}`);
+      if (next!=='Spätere Tage') assert.equal(new Set(all).size,total);
+      assert.ok(seen.length>1);
+    }
+  });
+});
+
+test('a later page names its position and is not marked as today',()=>{
+  const d=manyDays(), first=page(d,'extraLarge',api.loadView('extraLarge','2026-03-29',+now));
+  const accent=w=>w.children[0].children.filter(c=>!c.action && c.backgroundColor.hex==='#243A38').length;
+  assert.equal(accent(first.w),1);
+  const tasks=page(d,'extraLarge',api.readView(first.arrows['Aufgaben: weitere']));
+  const count=x=>x.lists.filter(t=>/Aufgabe Nummer/.test(t)).length;
+  const range=tasks.lists.find(t=>/ von 50$|\/50$/.test(t));
+  assert.ok(range.startsWith(`${count(first)+1}–${count(first)+count(tasks)}`),range);
+  const later=page(d,'extraLarge',api.readView(first.arrows['Spätere Tage']));
+  assert.equal(accent(later.w),0);
+});
+
+test('nothing to turn to, small families and older Scriptable versions show no arrows',()=>{
+  const few=api.project(snapshot([],[{title:'Eine'}],[{title:'Zwei'}]),now), view=api.loadView('extraLarge','2026-03-29',+now);
+  assert.deepEqual(page(few,'extraLarge',view).arrows,{});
+  for (const family of ['small','medium']) {
+    assert.equal(api.loadView(family,'2026-03-29',+now),null);
+    assert.deepEqual(page(manyDays(),family,view).arrows,{});
+  }
+  const old=api.makeWidget({home:'https://example.invalid/'},manyDays(),null,'extraLarge',view);
+  assert.deepEqual(labels(old),labels(widget(manyDays(),'extraLarge')));
+});
+
+test('a stored position survives changed entries, ends after ten minutes and rejects foreign input',()=>{
+  const d=manyDays(), first=page(d,'large',api.loadView('large','2026-03-29',+now)), id=first.arrows['Aufgaben: weitere'];
+  api.saveView('large',id,+now);
+  assert.ok(!/Aufgabe/.test(keychain.get(api.viewKey('large'))),'no titles are stored');
+  const view=api.loadView('large','2026-03-29',+now+60000);
+  assert.equal(view.tasks.length,1);
+  assert.equal(api.loadView('large','2026-03-29',+now+10*60000).tasks.length,0);
+  assert.equal(api.loadView('large','2026-03-30',+now+60000).tasks.length,0);
+  // An entry of the first page is done meanwhile: the second page stays.
+  const before=json(api.pageData(d,view).tasks.map(t=>t.title));
+  assert.deepEqual(json(api.pageData({...d,tasks:d.tasks.slice(1)},view).tasks.map(t=>t.title)),before);
+  // All later entries are gone: fall back to the page before.
+  assert.equal(api.pageData({...d,tasks:d.tasks.slice(0,2)},view).view.tasks.length,0);
+  for (const bad of ['','null','{}','[]',42,undefined,'{"from":"2026-03-29","days":[0,99],"tasks":[],"shopping":[]}','{"from":"2026-03-29","days":[0],"tasks":["<x>"],"shopping":[]}']) api.saveView('large',bad,+now+5);
+  assert.equal(api.loadView('large','2026-03-29',+now+60000).tasks.length,1,'invalid taps change nothing');
+  api.clearConfig();
+  assert.ok(!keychain.has(api.viewKey('large')));
+});
+
+test('the complete script: a tap keeps the position, an unknown or failing tap still draws',async()=>{
+  const from=api.berlinDate(new Date()), to=n=>new Date(Date.parse(from+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+  const raw={schema_version:1,display_zone:'Europe/Berlin',from,to_exclusive:to(31),events:group(),shopping:group(),
+    tasks:group(Array.from({length:50},(_,i)=>({id:(0xabc00000+i).toString(16)+'-0000',title:'Aufgabe Nummer '+i})))};
+  const store=new Map([['net.heimgewebe.familiengewebe.scriptable.widget.v2',JSON.stringify({url:'https://example.invalid/api/v1/widget/snapshot/',login:'a',secret:'b'})]]);
+  const run=async(widgetAction,{broken=false}={})=>{
+    let shown=null;
+    const c=vm.createContext({ListWidget:TapStack,Color,Size,Font:ctx.Font,Device:{screenSize:()=>IPAD},console,
+      args:{widgetAction},config:{runsInWidget:true,widgetFamily:'extraLarge'},Script:{setWidget:w=>{shown=w;},complete(){}},
+      Data:{fromString:()=>({toBase64String:()=>'x'})},
+      Keychain:{contains:k=>store.has(k),get:k=>store.get(k),set:(k,v)=>{ if(broken) throw new Error('locked'); store.set(k,v); }},
+      Request:class { constructor(url){this.url=url;} async loadString(){ this.response={statusCode:200,url:this.url}; return JSON.stringify(raw); } }});
+    await vm.runInContext(`(async()=>{${source}\n})()`,c);
+    return {texts:labels(shown),arrows:arrows(shown)};
+  };
+  const first=await run(null), id=first.arrows['Aufgaben: weitere'];
+  assert.ok(first.texts.includes('Aufgabe Nummer 0'));
+  assert.deepEqual((await run({id},{broken:true})).texts.filter(t=>/Nummer/.test(t)),first.texts.filter(t=>/Nummer/.test(t)));
+  assert.deepEqual((await run({id:'fremd'})).texts.filter(t=>/Nummer/.test(t)),first.texts.filter(t=>/Nummer/.test(t)));
+  const tapped=await run({id}), reload=await run(null);
+  assert.ok(!tapped.texts.includes('Aufgabe Nummer 0') && tapped.texts.includes('Aufgabe Nummer 49') || 'Aufgaben: weitere' in tapped.arrows);
+  assert.deepEqual(reload.texts.filter(t=>/Nummer/.test(t)),tapped.texts.filter(t=>/Nummer/.test(t)),'the reload after the tap shows the same page');
 });
