@@ -41,10 +41,9 @@ internal fun validSecret(value: String) = Regex("[A-Za-z0-9_-]{43}").matches(val
 private fun String.takeCodePoints(limit: Int): String =
     substring(0, offsetByCodePoints(0, minOf(limit, codePointCount(0, length))))
 
-internal fun listCount(loaded: Int, truncated: Boolean) = "$loaded" + if (truncated) "+" else ""
-
 internal data class WidgetMark(val rgb: Long? = null, val important: Boolean = false)
-internal data class WidgetChip(val title: String, val mark: WidgetMark)
+internal data class WidgetChip(val title: String, val mark: WidgetMark,
+                               val due: LocalDate? = null, val quantity: String? = null)
 internal data class CalendarEvent(val title: String, val date: LocalDate, val end: LocalDate,
                                   val time: String, val mark: WidgetMark)
 internal data class CalendarDeadline(val title: String, val date: LocalDate, val mark: WidgetMark)
@@ -75,12 +74,18 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
                              val from: LocalDate?, val until: LocalDate?,
                              val calendarEvents: List<CalendarEvent>, val deadlines: List<CalendarDeadline>,
                              val taskChips: List<WidgetChip>, val shoppingChips: List<WidgetChip>,
-                             val tasksTruncated: Boolean, val shoppingTruncated: Boolean) {
+                             val tasksTruncated: Boolean, val shoppingTruncated: Boolean,
+                             val eventsCapped: Boolean) {
     fun calendar(today: LocalDate, maxDays: Int): List<CalendarDay> {
         val end = until ?: return emptyList()
         val start = from ?: return emptyList()
         if (today < start || today >= end) return emptyList()
-        return (0 until maxDays).map { today.plusDays(it.toLong()) }.takeWhile { it < end }.map { day ->
+        // The API orders occurrences by start date. From the last delivered date
+        // onward, an apparently free day can be an artefact of the server cap.
+        val knownEnd = if (eventsCapped) {
+            minOf(end, maxOf(today.plusDays(1), calendarEvents.maxOfOrNull { it.date } ?: today))
+        } else end
+        return (0 until maxDays).map { today.plusDays(it.toLong()) }.takeWhile { it < knownEnd }.map { day ->
             val events = calendarEvents.filter { day >= it.date && day < it.end }.map {
                 WidgetChip((if (day > it.date && it.time != "Ganztägig") "Fortsetzung" else it.time) + " · " + it.title, it.mark)
             }
@@ -126,19 +131,28 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
                 val time = if (row.getBoolean("all_day")) "Ganztägig" else clock.format(Instant.parse(row.getString("start_at")))
                 CalendarEvent(title(row), day, end, time, widgetMark(row))
             }
-            val deadlines = tasks.indices.mapNotNull { i ->
-                val row = root.getJSONObject("tasks").getJSONArray("items").getJSONObject(i)
+            val taskRows = root.getJSONObject("tasks").getJSONArray("items")
+            val taskChips = tasks.indices.mapNotNull { i ->
+                val row = taskRows.getJSONObject(i)
                 if (row.optBoolean("done")) return@mapNotNull null
-                date(row, "due")?.let { CalendarDeadline(assignedTitle(row, title(row)), it, widgetMark(row)) }
+                WidgetChip(assignedTitle(row, title(row)), widgetMark(row), due = date(row, "due"))
+            }.sortedWith(compareBy(nullsLast(naturalOrder<LocalDate>())) { it.due })
+            val deadlines = taskChips.mapNotNull { chip ->
+                chip.due?.let { CalendarDeadline(chip.title, it, chip.mark) }
             }
+            val shoppingRows = root.getJSONObject("shopping").getJSONArray("items")
+            val shoppingChips = shopping.indices.mapNotNull { i ->
+                val row = shoppingRows.getJSONObject(i)
+                if (row.optBoolean("done")) return@mapNotNull null
+                val quantity = row.getString("quantity").trim().replace(Regex("\\s+"), " ")
+                    .takeCodePoints(100).takeIf { it.isNotBlank() }
+                WidgetChip(assignedTitle(row, title(row)), widgetMark(row), quantity = quantity)
+            }
+            val eventsCapped = root.getJSONObject("events").getBoolean("truncated") && events.size == 50
             return Snapshot(events, tasks, shopping, incomplete, date(root, "from"),
-                date(root, "to_exclusive"), calendarEvents, deadlines,
-                tasks.mapIndexed { i, label -> WidgetChip(label, widgetMark(
-                    root.getJSONObject("tasks").getJSONArray("items").getJSONObject(i))) },
-                shopping.mapIndexed { i, label -> WidgetChip(label, widgetMark(
-                    root.getJSONObject("shopping").getJSONArray("items").getJSONObject(i))) },
+                date(root, "to_exclusive"), calendarEvents, deadlines, taskChips, shoppingChips,
                 root.getJSONObject("tasks").getBoolean("truncated"),
-                root.getJSONObject("shopping").getBoolean("truncated"))
+                root.getJSONObject("shopping").getBoolean("truncated"), eventsCapped)
         }
     }
 }
