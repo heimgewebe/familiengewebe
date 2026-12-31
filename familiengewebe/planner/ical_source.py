@@ -286,6 +286,12 @@ def _end(source, start):
             end = (day + days + hours, None, "")
         else:
             local = (series_instant(day + days, clock, event_zone(zone)) + hours).astimezone(event_zone(zone))
+            if "RRULE" in source.single:
+                # A series has one end in wall time; the clock change of its first day must not shift all others.
+                nominal = datetime.combine(day, clock) + days + hours
+                if nominal != local.replace(tzinfo=None):
+                    source.notes.add("Dauer in Ortszeit übernommen, bei Zeitumstellung kann das Ende abweichen")
+                local = nominal
             end = (local.date(), local.time().replace(second=0), zone)
     elif clock is None:
         end = (day + timedelta(days=1), None, "")

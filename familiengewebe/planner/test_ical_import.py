@@ -355,6 +355,9 @@ class CalendarImportTests(TestCase):
         for duration, end in (("P1D", "12:00"), ("PT24H", "13:00")):
             row, = parse_calendar(ics(entry(dates=["DTSTART;TZID=Europe/Berlin:20270327T120000", "DURATION:" + duration])), "private")
             self.assertEqual((row["fields"]["end"], row["fields"]["end_time"]), ("2027-03-28", end))
+        series, = parse_calendar(ics(entry(dates=["DTSTART;TZID=Europe/Berlin:20270327T120000", "DURATION:PT24H"],
+                                           extra="RRULE:FREQ=DAILY;COUNT=3")), "private")
+        self.assertEqual((series["fields"]["end_time"], len(series["notes"])), ("12:00", 1))
 
     def test_equal_series_with_other_exceptions_is_a_conflict(self):
         rule = "RRULE:FREQ=WEEKLY;COUNT=4"
