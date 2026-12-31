@@ -54,7 +54,7 @@ CAPABILITIES = {
     Scope.PERSONAL_ASSISTANT: frozenset({"assistant", "own_private_events"}),
     Scope.CALENDAR_ASSISTANT: frozenset({"calendar"}),
     Scope.FULL_ASSISTANT: frozenset({"calendar", "lists", "day_plan", "task_deadlines",
-                                     "appearance_write", "list_operations", "invitations"}),
+                                     "appearance_write", "list_operations", "invitations", "event_details"}),
 }
 assert set(CAPABILITIES) == set(Scope.values)
 

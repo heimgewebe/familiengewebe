@@ -2,22 +2,29 @@
 <p><a class="quiet-link" href="{% url 'dashboard' household.id %}?section=settings">← Einstellungen</a></p>
 <p class="eyebrow">{{ household.name }}</p><h1>Kalender importieren</h1>
 {% if error %}<p role="alert">{{ error }}</p>{% endif %}
-{% if success %}<p role="status">Import abgeschlossen. Bereits übernommene Termine wurden nicht dupliziert oder überschrieben.</p>{% endif %}
-{% if token %}
-<section class="panel"><h2>Vorschau: {{ items|length }} Termine</h2>
+{% if done %}<p role="status">{% if remaining %}{{ created }} Einträge übernommen, {{ remaining }} stehen noch aus.{% else %}Import abgeschlossen, {{ created }} Einträge übernommen. Bereits vorhandene Termine wurden nicht dupliziert oder überschrieben.{% endif %}</p>
+{% if remaining %}<form method="post">{% csrf_token %}<input type="hidden" name="action" value="confirm"><input type="hidden" name="token" value="{{ token }}"><button>Import fortsetzen</button></form>{% endif %}
+{% elif groups %}
+<section class="panel"><h2>Vorschau: {{ new }} von {{ total }} Einträgen neu</h2>
 <p>Sichtbarkeit: {% if visibility == "shared" %}<strong>Gemeinsam – alle Haushaltsmitglieder können diese Termine sehen.</strong>{% else %}Privat – nur für dich.{% endif %}</p>
-<ul>{% for item in items %}<li>{{ item.title }} – {{ item.start }} {{ item.start_time }} bis {{ item.end }} {{ item.end_time }} {% if item.zone %}({{ item.zone }}){% else %}(Ganztag, Ende exklusiv){% endif %}</li>{% endfor %}</ul>
-<p>Eine wiederholt importierte UID mit gleichem Inhalt erzeugt keinen weiteren Termin. Bei abweichendem Inhalt wird der gesamte Import abgelehnt. Keine laufende Synchronisation.</p>
-<form method="post">{% csrf_token %}<input type="hidden" name="action" value="confirm"><input type="hidden" name="token" value="{{ token }}"><button>Diese Termine übernehmen</button></form>
-<p><a href="{% url 'calendar_import' household.id %}">Abbrechen</a></p></section>
+{% for label, rows, status in groups %}<details{% if status != "known" and status != "duplicate" %} open{% endif %}><summary>{{ label }}: {{ rows|length }}</summary>
+<ul>{% for row in rows %}<li>{% with item=row.entry.fields entry=row.entry %}{{ item.title }} – {{ item.start }} {{ item.start_time }}{% if item.open_end %} (Ende offen){% elif item.start_time %} bis {% if item.end != item.start %}{{ item.end }} {% endif %}{{ item.end_time }}{% elif row.form %} (ganztägig, Ende exklusiv {{ item.end }}){% endif %}{% if item.zone and item.zone != "Europe/Berlin" %} ({{ item.zone }}){% endif %}
+{% if entry.frequency != "none" %}<br><small>{% if entry.frequency == "daily" %}Täglich{% elif entry.frequency == "weekly" %}Wöchentlich{% elif entry.frequency == "monthly" %}Monatlich{% else %}Jährlich{% endif %}, {% if entry.repeat_count %}{{ entry.repeat_count }} Termine{% else %}ohne Ende{% endif %}{% if entry.cancelled %}, {{ entry.cancelled|length }} ausgelassen{% endif %}{% if entry.overrides %}, {{ entry.overrides|length }} geändert{% endif %}</small>{% endif %}
+{% if entry.info.location %}<br><small>Ort: {{ entry.info.location }}</small>{% endif %}{% if entry.info.organizer %}<br><small>Organisation: {{ entry.info.organizer }}</small>{% endif %}{% if entry.info.participants %}<br><small>Teilnehmer: {{ entry.info.participants }}</small>{% endif %}{% if entry.info.description %}<br><small>Beschreibung: {{ entry.info.description|truncatechars:120 }}</small>{% endif %}
+{% if row.reason %}<br><strong>{{ row.reason }}</strong>{% endif %}{% for note in entry.notes %}<br><small>Hinweis: {{ note }}</small>{% endfor %}{% endwith %}</li>{% endfor %}</ul></details>{% endfor %}
+<p>Übernommen werden nur die neuen Einträge. Vorhandene Termine bleiben unverändert, es werden keine Einladungen verschickt. Keine laufende Synchronisation.</p>
+{% if token %}<p>Die Originaldatei liegt privat in deinen <a href="{% url 'documents' household.id %}">Unterlagen</a>.</p>
+<form method="post">{% csrf_token %}<input type="hidden" name="action" value="confirm"><input type="hidden" name="token" value="{{ token }}"><button>Neue Einträge übernehmen</button></form>{% endif %}
+<p><a href="{% url 'calendar_import' household.id %}">{% if token %}Abbrechen{% else %}Andere Datei wählen{% endif %}</a></p></section>
 {% else %}
 <section class="panel"><h2>ICS-Datei auswählen</h2>
-<p>Bis zu 64 KiB und 100 Einzeltermine, ohne Serien und Alarme. Vor dem Übernehmen siehst du eine Vorschau.</p>
+<p>Bis zu 2 MB und 1000 Termine, auch Serien. Vor dem Übernehmen siehst du eine Vorschau.</p>
 <form method="post" enctype="multipart/form-data">{% csrf_token %}<input type="hidden" name="action" value="preview">
 <p><label for="calendar">Kalenderdatei</label> <input id="calendar" type="file" name="calendar" accept=".ics,text/calendar" required></p>
 <p><label><input type="radio" name="visibility" value="private" checked> Privat</label> <label><input type="radio" name="visibility" value="shared"> Gemeinsam</label></p>
 <button>Vorschau anzeigen</button></form>
 <details><summary>Was wird übernommen?</summary>
-<p>Bis zu 64 KiB und 100 Einzeltermine. Serien, eigene Zeitzonendefinitionen, Zusatzfelder und Alarme werden noch nicht übernommen. Leere Orts-/Beschreibungsfelder und Standardwerte für bestätigte, belegende Termine sind zulässig. Als privat gekennzeichnete Termine können nur privat importiert werden; andere unterstützte Klassifizierungen werden nicht separat gespeichert. Kalendername, Zeitzonenhinweise und externe Revisionsnummern werden nicht gespeichert; Uhrzeiten benötigen weiterhin eine eindeutige eigene Zeitzone.</p>
-<p>Duplikate werden je Mitglied und Quell-UID erkannt. Importiere gemeinsame Kalender nicht separat durch mehrere Mitglieder.</p></details></section>
+<p>Titel, Zeiten mit Zeitzone, Serien samt ausgelassenen und geänderten Terminen, Farbe, Ort, Beschreibung, Organisation und Teilnehmer. Teilnehmer sind nur eine Notiz, niemand wird benachrichtigt. Besondere Wiederholungen mit Ende werden in passende Serien oder Einzeltermine aufgeteilt.</p>
+<p>Alarme, Anhänge und Kategorien werden nicht übernommen, die Vorschau nennt sie beim Termin. Abgesagte Termine und Serien ohne Ende mit besonderer Wiederholung, etwa alle zwei Wochen, bleiben außen vor.</p>
+<p>Schon übernommene Termine erkennt der Import an ihrer Kennung, gleiche Termine aus anderer Quelle an Titel und Zeit. Beide werden nicht doppelt angelegt.</p></details></section>
 {% endif %}{% endblock %}

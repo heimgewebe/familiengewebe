@@ -24,6 +24,7 @@ PERSONAL_API_PATH = "/api/v1/personal-assistant/"
 CALENDAR_API_PATH = "/api/v1/calendar-assistant/"
 INVITATION_API_PATH = "/api/v1/invitation-assistant/"
 APPEARANCE_FIELDS = frozenset(("color", "important", "warning_minutes"))
+DETAIL_FIELDS = frozenset(("location", "program", "description", "organizer", "participants"))
 LOGIN = re.compile(r"device-[0-9a-f]{32}", re.ASCII)
 SECRET = re.compile(r"[A-Za-z0-9_-]{43}")
 
@@ -152,8 +153,13 @@ class FamilyClient:
                     or (minutes is not None and (type(minutes) is not int or not 1 <= minutes <= 10080))
                     or (payload["kind"] == "shopping" and "warning_minutes" in style)):
                 raise FamilyError("Ungültige Farbangabe, Wichtigkeit oder Vorwarnzeit.")
+        info = payload.get("fields", {}).get("info")
         try:
             result = check(self._request(payload=payload))
+            if info and not result.get("replayed"):
+                stored = result["event"].get("info")
+                if not isinstance(stored, dict) or any(stored.get(k) != v.strip() for k, v in info.items()):
+                    raise UncertainWrite("Schreibergebnis unklar: Ort oder Texte weichen im Readback ab.")
             if style:
                 # A compatible success response is not enough for a new style
                 # write: the actual owned definition must confirm the new fields.
@@ -371,6 +377,12 @@ class FamilyClient:
         if fields and set(fields) & APPEARANCE_FIELDS and (
                 not self.full_access or action not in ("create", "update")):
             raise FamilyError("Farben und Wichtigkeit benötigen Vollassistenz und eine Seriendefinition.")
+        if fields and "info" in fields and (
+                not self.full_access or action not in ("create", "update") or not isinstance(fields["info"], dict)
+                or not fields["info"] or set(fields["info"]) - DETAIL_FIELDS
+                or not all(isinstance(v, str) for v in fields["info"].values())):
+            raise FamilyError("Ort, Programm, Beschreibung, Organisation und Teilnehmer benötigen Vollassistenz "
+                              "und gelten für den ganzen Termin oder die ganze Serie.")
         if action not in ("create", "update", "remove", "cancel", "restore", "edit_occurrence", "reset_occurrence"):
             raise FamilyError("Ungültige Kalenderoperation.")
         operation = operation_identity(operation_id)
@@ -831,7 +843,8 @@ def _invitation_tools(server, client, gmail, ocr):
                               end: str | None = None, start_time: str | None = None,
                               end_time: str | None = None, open_end: bool = False,
                               location: str | None = None, program: str | None = None,
-                              description: str | None = None, participants: str | None = None,
+                              description: str | None = None, organizer: str | None = None,
+                              participants: str | None = None,
                               zone: str | None = None,
                               reply: Literal["", "open", "replied", "yes", "maybe", "no"] | None = None,
                               reply_due: str | None = None,
@@ -855,7 +868,8 @@ def _invitation_tools(server, client, gmail, ocr):
         if open_end:
             event["open_end"] = True
         details = {k: v for k, v in (("location", location), ("program", program),
-                                     ("description", description), ("participants", participants),
+                                     ("description", description), ("organizer", organizer),
+                                     ("participants", participants),
                                      ("reply_due", reply_due), ("reply", reply)) if v is not None}
         try:
             return invitation_action(client, gmail, action, gmail_id, fields=event, info=details,
@@ -893,7 +907,8 @@ def make_server(client, gmail=None, ocr=None):
             offene Aufgaben nach Frist, Einkauf und zeitliche Überschneidungen. Zeitlücken
             sind nur unbelegte sichtbare Uhrzeitbereiche, keine garantierte
             persönliche Verfügbarkeit. Bei unvollständigem Kalender keine Lücken.
-            search: Zeitraum und optionale Titelsuche q. get: item_id oder eindeutiges q.
+            search: Zeitraum und optionale Titelsuche q. get: item_id oder eindeutiges q;
+            Vollassistenz liefert dabei info (Ort, Programm, Beschreibung, Organisation, Teilnehmer).
             Mehrere Definitionen oder unvollständige Suche liefern eine Auswahl.
             operation: eigene Operations-ID nach unklarem Schreiben lesen; committed
             bedeutet Receipt vorhanden, not_observed bedeutet nicht nachgewiesen."""
@@ -916,6 +931,9 @@ def make_server(client, gmail=None, ocr=None):
                                 repeat_count: int | None = None,
                                 color: str | None = None, important: bool | None = None,
                                 warning_minutes: int | None = None,
+                                location: str | None = None, program: str | None = None,
+                                description: str | None = None, organizer: str | None = None,
+                                participants: str | None = None,
                                 visibility: Literal["shared", "private"] | None = None,
                                 occurrence_date: str | None = None, revision: int | None = None,
                                 operation_id: str | None = None) -> dict:
@@ -927,6 +945,9 @@ def make_server(client, gmail=None, ocr=None):
             series_ends=count mit repeat_count (2–100). „Ohne Ende“ ist nicht open_end.
             Vollassistenz: color (#RRGGBB, leer = persönliche Farbe), important,
             warning_minutes (1–10080, 0 = Standard) bei Anlage oder Serienänderung.
+            Vollassistenz: location, program, description, organizer, participants als Notizen
+            zum ganzen Termin bei create/update (leer = entfernen); niemand wird eingeladen
+            oder benachrichtigt. Vorhandene Texte vorher mit kalender_lesen(action=get) lesen.
             update/remove: item_id oder eindeutiges q mit Suchzeitraum und scope als Suchfilter;
             bei Mehrdeutigkeit Auswahl statt Mutation.
             cancel/restore/edit_occurrence/reset_occurrence: occurrence_date ist das ursprüngliche
@@ -943,6 +964,11 @@ def make_server(client, gmail=None, ocr=None):
                 "repeat_count": repeat_count, "color": color, "important": important}.items() if v is not None}
             if warning_minutes is not None:
                 fields["warning_minutes"] = None if warning_minutes == 0 else warning_minutes
+            info = {k: v for k, v in {
+                "location": location, "program": program, "description": description,
+                "organizer": organizer, "participants": participants}.items() if v is not None}
+            if info:
+                fields["info"] = info
             try:
                 return client.calendar_action(action, item_id=item_id, q=q, days=days,
                                               from_date=from_date, scope=scope, fields=fields,

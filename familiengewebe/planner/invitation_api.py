@@ -24,7 +24,7 @@ from .widget_views import _credentials, unauthorized
 
 MAX_REQUEST_JSON = 8192
 EVENT_FIELDS = {"title", "start", "end", "start_time", "end_time", "open_end", "zone"}
-INFO_FIELDS = {"location", "program", "description", "participants", "reply", "reply_due"}
+INFO_FIELDS = {"location", "program", "description", "organizer", "participants", "reply", "reply_due"}
 MAX_TEXT_EXCERPT = 4000
 
 

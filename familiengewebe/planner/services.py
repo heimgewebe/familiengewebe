@@ -141,29 +141,16 @@ def create_preparation(member, event, data):
     return create_entry(member, task, preparation=(event, data["lead_days"]))
 
 
-@transaction.atomic
-def create_entry(member, form, *, preparation=None):
-    row = form.save(commit=False)
-    if form.cleaned_data.get("theme") and form.appearance_member_id != member.pk:
-        raise PermissionDenied
-    row.owner = member
-    if preparation is not None:
-        event, lead_days = preparation
-        if (not isinstance(row, Task) or event.owner_id != member.pk or event.removed
-                or event.frequency != "none" or row.visibility != event.visibility
-                or not 0 <= lead_days <= 365 or row.due != event.start - timedelta(days=lead_days)):
-            raise ValueError("Invalid preparation")
-        row.preparation_for, row.lead_days = preparation
-    row.full_clean()
+def creation_digest(row):
+    """Stable digest of a validated new entry, as stored in its creation receipt."""
     fields = {
         Event: ("start", "end", "start_at", "end_at", "zone", "frequency", "repeat_count", "cancelled_dates"),
         Task: ("due", "done"),
         ShoppingItem: ("quantity", "done"),
     }[type(row)]
-    kind = {Event: "event", Task: "task", ShoppingItem: "shopping"}[type(row)]
     payload = {key: getattr(row, key) for key in ("title", "visibility", *fields)}
-    if preparation is not None:
-        payload.update(preparation_for=event.pk, lead_days=lead_days)
+    if isinstance(row, Task) and row.preparation_for_id is not None:
+        payload.update(preparation_for=row.preparation_for_id, lead_days=row.lead_days)
     # The ordinary-task digest stays exactly compatible with old receipts.
     if isinstance(row, Task) and row.frequency != "none":
         payload["frequency"] = row.frequency
@@ -180,9 +167,30 @@ def create_entry(member, form, *, preparation=None):
         value = getattr(row, field, default)
         if value != default:
             payload[field] = value
+    # Only imported series are created together with changed occurrences.
+    if getattr(row, "occurrence_overrides", None):
+        payload["occurrence_overrides"] = row.occurrence_overrides
     canonical = json.dumps(payload, cls=DjangoJSONEncoder, sort_keys=True,
                            separators=(",", ":"), ensure_ascii=False)
-    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+@transaction.atomic
+def create_entry(member, form, *, preparation=None):
+    row = form.save(commit=False)
+    if form.cleaned_data.get("theme") and form.appearance_member_id != member.pk:
+        raise PermissionDenied
+    row.owner = member
+    if preparation is not None:
+        event, lead_days = preparation
+        if (not isinstance(row, Task) or event.owner_id != member.pk or event.removed
+                or event.frequency != "none" or row.visibility != event.visibility
+                or not 0 <= lead_days <= 365 or row.due != event.start - timedelta(days=lead_days)):
+            raise ValueError("Invalid preparation")
+        row.preparation_for, row.lead_days = preparation
+    row.full_clean()
+    kind = {Event: "event", Task: "task", ShoppingItem: "shopping"}[type(row)]
+    digest = creation_digest(row)
     receipt, created = CreationReceipt.objects.get_or_create(
         member=member, operation_id=form.cleaned_data["operation_id"],
         defaults={"kind": kind, "payload_digest": digest, "item_id": row.pk})

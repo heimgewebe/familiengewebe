@@ -1,228 +1,221 @@
-"""Bounded, intentionally loss-aware first iCalendar import."""
+"""Calendar import: compare a parsed file with the household and create only what is new.
+
+Identity is the source UID: every entry gets the same operation id on each run,
+so its creation receipt makes repeated or interrupted imports safe.
+"""
 import re
-from datetime import datetime, timedelta
+from dataclasses import dataclass
+from datetime import datetime
+from itertools import islice
+from time import monotonic
 from uuid import UUID, uuid5
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.http import Http404
-from icalendar import Calendar
 
-from .calendar_core import event_zone, local_instant, expand, find_occurrence
+from .calendar_core import (MAX_CANDIDATES, MAX_COUNT, SERIES_HORIZON, event_zone, expand, find_occurrence,
+                            occurrence_value, series_contains, series_days)
 from .forms import EventForm
-from .models import Event, Membership
-from .services import create_entry, OperationConflict
+from .models import CreationReceipt, Event, EventInfo, Membership
+from .services import create_entry, creation_digest, occurrence_form, occurrence_form_changes, visible
 
-MAX_FILE = 64 * 1024
-MAX_EVENTS = 100
-MAX_REQUEST = 256 * 1024
-MAX_TOKEN = 180 * 1024
+BATCH = 100
+MAX_SIMILAR = 100
 NAMESPACE = UUID("a4862921-ecf2-4c1a-9690-6a83c1eaa921")
-CAL_FIELDS = {"VERSION", "PRODID", "CALSCALE", "METHOD", "X-WR-CALNAME", "X-WR-TIMEZONE"}
-EVENT_FIELDS = {"UID", "SUMMARY", "DTSTART", "DTEND", "DTSTAMP", "SEQUENCE",
-                "CLASS", "CREATED", "LAST-MODIFIED", "STATUS", "TRANSP",
-                "LOCATION", "DESCRIPTION"}
 OWN_UID = re.compile(r"([0-9a-f-]{36})(?::(\d{4}-\d{2}-\d{2}))?@familiengewebe\.invalid")
+NEW, KNOWN, DUPLICATE, CONFLICT, UNSUPPORTED = "new", "known", "duplicate", "conflict", "unsupported"
 
 
-def _unfold(raw):
-    """Bounded RFC 5545 line unfolding."""
-    if not raw or len(raw) > MAX_FILE or b"\x00" in raw:
-        raise ValueError("ICS-Datei fehlt oder überschreitet 64 KiB.")
-    lines = []
-    for line in raw.replace(b"\r\n", b"\n").split(b"\n"):
-        if b"\r" in line or len(line) > 4096:
-            raise ValueError("Ungültige oder zu lange ICS-Zeile.")
-        if line.startswith((b" ", b"\t")):
-            if not lines:
-                raise ValueError("Ungültige Zeilenfaltung.")
-            lines[-1] += line[1:]
-        else:
-            lines.append(line)
-    if lines and lines[-1] == b"":
-        lines.pop()
-    if len(lines) > 2000:
-        raise ValueError("Zu viele ICS-Eigenschaften.")
-    return lines
+@dataclass
+class Row:
+    entry: dict
+    status: str
+    reason: str = ""
+    form: object = None
 
 
-def _property(line, state, target):
-    key, sep, value = line.partition(":")
-    bits = key.split(";")
-    name = bits[0].upper()
-    allowed = CAL_FIELDS if state == "calendar" else EVENT_FIELDS
-    if not sep or name not in allowed or name in target:
-        raise ValueError("Nicht unterstützte oder mehrfache ICS-Eigenschaft/Komponente.")
-    params = {}
-    for bit in bits[1:]:
-        param, eq, val = bit.partition("=")
-        param = param.upper()
-        if (not eq or name not in ("DTSTART", "DTEND")
-                or param not in ("VALUE", "TZID") or param in params
-                or not re.fullmatch(r"[A-Za-z0-9_+./-]{1,80}", val)):
-            raise ValueError("Nicht unterstützter ICS-Parameter.")
-        params[param] = val
-    target[name] = (params, value)
+def operation_id(entry):
+    # A UID cannot contain a line break, so parts never collide with other UIDs.
+    return uuid5(NAMESPACE, entry["uid"] + ("\n" + entry["part"] if entry["part"] else ""))
 
 
-# (current state, upper-cased line) -> next state for component boundaries.
-TRANSITIONS = {
-    ("start", "BEGIN:VCALENDAR"): "calendar",
-    ("calendar", "BEGIN:VEVENT"): "event",
-    ("event", "END:VEVENT"): "calendar",
-    ("calendar", "END:VCALENDAR"): "end",
-}
+def _message(error):
+    if isinstance(error, ValidationError):
+        return " ".join(error.messages)
+    return str(error)
 
 
-def _check_supported(cal, events):
-    if cal.get("VERSION") != ({}, "2.0") or not events:
-        raise ValueError("Erwartet wird ein ICS-2.0-Kalender mit Terminen.")
-    if cal.get("CALSCALE", ({}, "GREGORIAN"))[1].upper() != "GREGORIAN":
-        raise ValueError("Nur gregorianischer Kalender unterstützt.")
-    # These explicit defaults carry no information beyond the current model.
-    # Calendar-name/timezone hints are not event timezone authority; floating
-    # times still fail in _time. Never import scheduling instructions.
-    if cal.get("METHOD", ({}, "PUBLISH"))[1].upper() != "PUBLISH":
-        raise ValueError("Keine Kalender-Einladungen oder Stornierungen importieren.")
-    for spec in events:
-        if (spec.get("STATUS", ({}, "CONFIRMED"))[1].upper() != "CONFIRMED"
-                or spec.get("TRANSP", ({}, "OPAQUE"))[1].upper() != "OPAQUE"
-                or spec.get("LOCATION", ({}, ""))[1] != ""
-                or spec.get("DESCRIPTION", ({}, ""))[1] != ""):
-            raise ValueError("Termin enthält nicht abbildbare Status-, Orts- oder Textangaben.")
-
-
-def _structure(raw):
-    """Bound and reject unsupported structures before calling external parser."""
-    state = "start"
-    cal = {}
-    events = []
-    for raw_line in _unfold(raw):
-        if len(raw_line) > 4096:
-            raise ValueError("Zu lange ICS-Eigenschaft.")
-        line = raw_line.decode("utf-8")
-        if any(ord(ch) < 32 or ord(ch) == 127 for ch in line):
-            raise ValueError("Ungültiges Steuerzeichen.")
-        following = TRANSITIONS.get((state, line.upper()))
-        if following == "event":
-            events.append({})
-            if len(events) > MAX_EVENTS:
-                raise ValueError("Maximal 100 Termine pro Import.")
-        if following:
-            state = following
-        elif state in ("calendar", "event"):
-            _property(line, state, cal if state == "calendar" else events[-1])
-        else:
-            raise ValueError("Ungültige ICS-Komponentenfolge.")
-    if state != "end":
-        raise ValueError("Erwartet wird ein ICS-2.0-Kalender mit Terminen.")
-    _check_supported(cal, events)
-    return events
-
-
-def _time(spec):
-    params, value = spec
-    kind = params.get("VALUE", "DATE-TIME").upper()
-    zone = params.get("TZID")
-    if kind == "DATE" and not zone and re.fullmatch(r"\d{8}", value):
-        return datetime.strptime(value, "%Y%m%d").date(), "", None
-    if kind != "DATE-TIME":
-        raise ValueError("Nicht unterstützter Zeittyp.")
-    if not zone and re.fullmatch(r"\d{8}T\d{6}Z", value):
-        zone = "UTC"
-        naive = datetime.strptime(value, "%Y%m%dT%H%M%SZ")
-    elif zone and re.fullmatch(r"\d{8}T\d{6}", value):
-        naive = datetime.strptime(value, "%Y%m%dT%H%M%S")
-    else:
-        raise ValueError("Uhrzeittermine benötigen UTC oder eine IANA-Zeitzone.")
-    if naive.second:
-        raise ValueError("Nur minutengenaue Uhrzeittermine unterstützt.")
-    instant = local_instant(naive.date(), naive.time(), event_zone(zone))
-    return naive.date(), zone, instant
-
-
-def _form(item, visibility):
-    data = {"title": item["title"], "visibility": visibility,
-            "start": item["start"], "end": item["end"], "zone": item["zone"],
-            "start_time": item["start_time"], "end_time": item["end_time"],
-            "frequency": "none", "repeat_count": 1,
-            "operation_id": str(uuid5(NAMESPACE, item["uid"]))}
-    if item.get("open_end"):
-        data["open_end"] = "on"
-    form = EventForm(data)
+def _form(member, entry, visibility):
+    """A validated creation form including exclusions and changed occurrences."""
+    fields = {**entry["fields"], "visibility": visibility, "frequency": entry["frequency"],
+              "operation_id": str(operation_id(entry))}
+    if entry["frequency"] != "none":
+        count = entry["repeat_count"]
+        fields.update({"series_ends": "never"} if count is None else {"series_ends": "count", "repeat_count": count})
+    form = EventForm(fields, instance=Event(owner=member, cancelled_dates=entry["cancelled"]))
     if not form.is_valid():
-        raise ValueError("Termin kann nicht verlustfrei übernommen werden.")
+        raise ValueError(" ".join(message for messages in form.errors.values() for message in messages))
+    row = form.instance
+    for day, changed in entry["overrides"].items():
+        occurrence = occurrence_form(row, day, changed)
+        if not occurrence.is_valid():
+            raise ValueError(f"Der geänderte Serientermin vom {day} ist nicht abbildbar.")
+        row.occurrence_overrides = occurrence_form_changes(row, day, occurrence)["occurrence_overrides"]
+    if entry["overrides"]:
+        row.clean()
     return form
 
 
-def parse_calendar(raw, visibility):
-    if visibility not in ("private", "shared"):
-        raise ValueError("Ungültige Sichtbarkeit.")
-    # Decode time lexemes ourselves, so floating times, custom zones and
-    # ambiguous wall times cannot silently be normalized by the parser.
-    specs = _structure(raw)
-    validated_times = []
-    for spec in specs:
-        if not {"UID", "SUMMARY", "DTSTART"} <= spec.keys():
-            raise ValueError("UID, Titel und Beginn sind erforderlich.")
-        classification = spec.get("CLASS", ({}, "PUBLIC"))[1].upper()
-        if classification not in ("PUBLIC", "PRIVATE", "CONFIDENTIAL"):
-            raise ValueError("Nicht unterstützte Termin-Klassifizierung.")
-        if classification == "PRIVATE" and visibility != "private":
-            raise ValueError("Als privat gekennzeichnete Termine nur privat importieren.")
-        start, zone, first = _time(spec["DTSTART"])
-        if "DTEND" in spec:
-            end, end_zone, last = _time(spec["DTEND"])
-        elif zone:
-            # RFC 5545: a timed event without DTEND has no known end ("Ende offen").
-            end, end_zone, last = start, zone, None
-        else:
-            end, end_zone, last = start + timedelta(days=1), zone, None
-        if zone != end_zone:
-            raise ValueError("Beginn und Ende benötigen dieselbe Zeitsemantik.")
-        if not 1900 <= start.year <= 2100 or not 1900 <= end.year <= 2100:
-            raise ValueError("Termin außerhalb des unterstützten Zeitraums.")
-        validated_times.append((start, end, zone, first, last))
-    # Do not let the external parser resolve unknown or invalid time lexemes.
-    calendar = Calendar.from_ical(raw)
-    components = calendar.subcomponents
-    if len(components) != len(specs) or calendar.errors:
-        raise ValueError("Ungültiger Kalender.")
-    result = []
-    seen = set()
-    for times, event in zip(validated_times, components, strict=True):
-        if event.name != "VEVENT" or event.errors or event.subcomponents:
-            raise ValueError("Ungültiger Termin.")
-        uid, title = str(event["UID"]), str(event["SUMMARY"])
-        if (not uid or len(uid) > 512 or uid != uid.strip()
-                or any(ord(c) < 32 or ord(c) == 127 for c in uid)
-                or uid in seen):
-            raise ValueError("Ungültige oder mehrfache Termin-UID.")
-        seen.add(uid)
-        if not title or len(title) > 200 or title != title.strip() or any(
-                ord(c) < 32 or ord(c) == 127 for c in title):
-            raise ValueError("Ungültiger oder nicht verlustfrei abbildbarer Titel.")
-        start, end, zone, first, last = times
-        item = {"uid": uid, "title": title, "start": start.isoformat(),
-                "end": end.isoformat(), "zone": zone,
-                "start_time": first.astimezone(event_zone(zone)).strftime("%H:%M") if first else "",
-                "end_time": last.astimezone(event_zone(zone)).strftime("%H:%M") if last else ""}
-        if first and last is None:
-            item["open_end"] = True
-        _form(item, visibility)
-        result.append(item)
-    return result
+# --- Comparison ------------------------------------------------------------
+
+def _normal(title):
+    return " ".join(title.split()).casefold()
 
 
-def _exported_occurrence(event, day):
-    """Exports name single events by id alone and series occurrences by original date."""
-    if event.removed or (day is None) != (event.frequency == "none"):
+def _span(event):
+    return (event.start, event.end) if event.start_at is None else (event.start_at, event.end_at)
+
+
+def _own_export(member, match, row, visibility):
+    """Compare with the entry this file was exported from, or None if it is not ours."""
+    try:
+        original = Event.objects.filter(pk=UUID(match[1]), owner=member).first()
+    except ValueError:
+        return CONFLICT
+    if original is None:
         return None
-    return next(expand(event), None) if day is None else find_occurrence(event, day)
+    # Exports name single events by id alone and series occurrences by original date.
+    if original.removed or row.frequency != "none" or (match[2] is None) != (original.frequency == "none"):
+        return CONFLICT
+    occurrence = find_occurrence(original, match[2]) if match[2] else next(expand(original), None)
+    if (occurrence is None or (occurrence.title, occurrence.visibility) != (row.title, visibility)
+            or _span(occurrence) != _span(row)):
+        return CONFLICT
+    return KNOWN
 
+
+def _moments(event):
+    """Beginning and end of every occurrence, or None for a series without end."""
+    if event.repeat_count is None:
+        return None
+    if not hasattr(event, "import_moments"):
+        # Compared with every other entry of this title, so expand it only once.
+        try:
+            event.import_moments = dict(_span(o) for o in expand(event))
+        except (ValueError, OverflowError):
+            event.import_moments = {}
+    return event.import_moments
+
+
+def _span_on(series, day):
+    if day.isoformat() in series.cancelled_dates or not series_contains(series, [day.isoformat()]):
+        return None
+    return _span(occurrence_value(series, day.isoformat()))
+
+
+def _in_series(series, moments):
+    """Pairs of ends for moments that also occur in a series without end."""
+    for begin, end in moments.items():
+        if (series.start_at is None) == isinstance(begin, datetime):
+            continue
+        day = begin.astimezone(event_zone(series.zone)).date() if isinstance(begin, datetime) else begin
+        span = _span_on(series, day)
+        if span is not None and span[0] == begin:
+            return span[1], end
+    return None
+
+
+def _in_both(a, b):
+    """The same for two series without end; the next 100 days of the rule decide."""
+    if (a.start_at is None) != (b.start_at is None) or (
+            a.frequency == b.frequency == "weekly" and a.zone == b.zone and a.start.weekday() != b.start.weekday()):
+        return None
+    days = islice(series_days(a.start, a.frequency, max(a.start, b.start), SERIES_HORIZON), MAX_COUNT)
+    return _in_series(b, dict(span for span in (_span_on(a, day) for day in days) if span))
+
+
+def _common(row, other):
+    """Ends of the first shared beginning, or None."""
+    mine, theirs = _moments(row), _moments(other)
+    if mine is None and theirs is None:
+        return _in_both(row, other)
+    if mine is None:
+        return _in_series(row, theirs)
+    if theirs is None:
+        return _in_series(other, mine)
+    begin = next(iter(mine.keys() & theirs.keys()), None)
+    return None if begin is None else (mine[begin], theirs[begin])
+
+
+def _similar(row, others):
+    """Compare with entries of the same title: (status, reason) or None."""
+    if sum(other.frequency != "none" for other in others) > MAX_SIMILAR:
+        # Every comparison expands both rules; keep the cost of one file bounded.
+        raise ValueError(f"Schon mehr als {MAX_SIMILAR} Serien mit diesem Titel.")
+    for other in others:
+        ends = _common(row, other)
+        if ends is None:
+            continue
+        if row.frequency == "none":
+            if ends[0] == ends[1]:
+                return DUPLICATE, "Gleicher Titel und gleiche Zeit sind schon vorhanden."
+            return CONFLICT, "Gleicher Titel und Beginn mit anderem Ende sind schon vorhanden."
+        if other.frequency == "none":
+            return CONFLICT, "Einzelne Termine dieser Serie stehen schon im Kalender."
+        if (_span(row), row.frequency, row.repeat_count) == (_span(other), other.frequency, other.repeat_count):
+            return DUPLICATE, "Dieselbe Serie ist schon vorhanden."
+        return CONFLICT, "Eine Serie mit gleichem Titel und gemeinsamen Terminen ist schon vorhanden."
+    return None
+
+
+def plan_import(member, entries, visibility):
+    """Classify every entry against receipts, the visible calendar and the file itself."""
+    receipts = {r.operation_id: r for r in CreationReceipt.objects.filter(
+        member=member, operation_id__in=[operation_id(e) for e in entries])}
+    calendar = {}
+    for event in visible(Event, member).filter(removed=False):
+        calendar.setdefault(_normal(event.title), []).append(event)
+    rows = []
+    for entry in entries:
+        if entry["problem"]:
+            rows.append(Row(entry, UNSUPPORTED, entry["problem"]))
+            continue
+        try:
+            form = _form(member, entry, visibility)
+            row = Row(entry, *_classify(member, entry, form.instance, visibility, receipts, calendar), form)
+        except (ValueError, OverflowError, ValidationError) as error:
+            rows.append(Row(entry, UNSUPPORTED, _message(error) or "Termin nicht abbildbar."))
+            continue
+        if row.status == NEW:
+            calendar.setdefault(_normal(form.instance.title), []).append(form.instance)
+        rows.append(row)
+    if visibility == "shared":
+        # Calendar subscriptions fail as a whole beyond this many definitions.
+        shared = visible(Event, member, shared_only=True).filter(removed=False).count()
+        if shared + sum(r.status == NEW for r in rows) > MAX_CANDIDATES:
+            raise ValueError(f"Mit diesem Import hätte der gemeinsame Kalender mehr als {MAX_CANDIDATES} Einträge. "
+                             "Bitte eine kleinere Datei wählen.")
+    return rows
+
+
+def _classify(member, entry, row, visibility, receipts, calendar):
+    match = OWN_UID.fullmatch(entry["uid"])
+    own = _own_export(member, match, row, visibility) if match else None
+    if own is not None:
+        return own, "" if own == KNOWN else "Der eigene Termin wurde seit dem Export geändert oder entfernt."
+    receipt = receipts.get(operation_id(entry))
+    if receipt is not None:
+        if receipt.kind == "event" and receipt.payload_digest == creation_digest(row):
+            return KNOWN, ""
+        return CONFLICT, "Schon früher mit anderen Angaben übernommen. Der vorhandene Termin bleibt unverändert."
+    return _similar(row, calendar.get(_normal(row.title), ())) or (NEW, "")
+
+
+# --- Writing ---------------------------------------------------------------
 
 @transaction.atomic
-def import_events(member, items, visibility):
-    # Serialize import batches for this member and recheck active membership.
+def _create(member, rows):
     try:
         # NO KEY UPDATE serializes imports for this member but permits
         # recipient FK key-share checks from another member's import.
@@ -231,28 +224,26 @@ def import_events(member, items, visibility):
         raise Http404 from None
     if not member.user.is_active:
         raise Http404
-    for item in items:
-        form = _form(item, visibility)
-        match = OWN_UID.fullmatch(item["uid"])
-        if match:
-            try:
-                own_id = UUID(match[1])
-            except ValueError:
-                raise OperationConflict from None
-            original = Event.objects.select_for_update().filter(pk=own_id, owner=member).first()
-            if original is not None:
-                # A roundtrip into the same owner's calendar must not clone
-                # an existing occurrence or resurrect a removed/cancelled one.
-                candidate = form.instance
-                occurrence = _exported_occurrence(original, match[2])
-                if occurrence is None:
-                    raise OperationConflict
-                if (occurrence.title, occurrence.visibility, occurrence.start_at,
-                        occurrence.end_at) != (candidate.title, visibility,
-                                              candidate.start_at, candidate.end_at):
-                    raise OperationConflict
-                if occurrence.all_day and (occurrence.start, occurrence.end) != (
-                        candidate.start, candidate.end):
-                    raise OperationConflict
-                continue
-        create_entry(member, form)
+    for row in rows:
+        event_id = create_entry(member, row.form)
+        if row.entry["info"]:
+            EventInfo.objects.get_or_create(event_id=event_id, defaults=row.entry["info"])
+
+
+def import_events(member, entries, visibility, *, selected=None, seconds=None):
+    """Create the new entries in batches; returns (created, remaining).
+
+    Each batch is one transaction. After an interruption, the same call resumes:
+    finished entries are recognised by their receipts. ``selected`` holds the
+    positions confirmed in the preview; nothing beyond them is created.
+    """
+    pending = [row for n, row in enumerate(plan_import(member, entries, visibility))
+               if row.status == NEW and (selected is None or n in selected)]
+    deadline = None if seconds is None else monotonic() + seconds
+    created = 0
+    while created < len(pending) and (deadline is None or not created or monotonic() < deadline):
+        batch = pending[created:created + BATCH]
+        _create(member, batch)
+        created += len(batch)
+    return created, len(pending) - created
+

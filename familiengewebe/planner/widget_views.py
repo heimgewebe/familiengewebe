@@ -16,8 +16,9 @@ from django.views.decorators.http import require_GET, require_http_methods
 from .appearance import appearance_requested, definition_appearance
 from .calendar_core import occurrence_value
 from .calendar_devices import _id, authenticate_device
+from .document_views import EventInfoForm
 from .forms import EventForm, PreparationForm, ShoppingForm, TaskForm
-from .models import CalendarDevice, CreationReceipt, Event, Owned, ShoppingItem, Task, WidgetPrivateEvents
+from .models import CalendarDevice, CreationReceipt, Event, EventInfo, Owned, ShoppingItem, Task, WidgetPrivateEvents
 from .operations import (CREATE_FIELDS, InvalidOperation, appearance_fields, bounded_text,
                          check_field_values, create_operation, json_api_errors, parse_json, parse_uuid,
                          payload_digest, record_receipt, revision_value, shared_update_operation,
@@ -35,6 +36,7 @@ ASSISTANT_CREATE_FIELDS = {
     "task": {"title", "due"},
     "shopping": {"title", "quantity"},
 }
+DETAIL_FIELDS = ("location", "program", "description", "organizer", "participants")
 LIST_MODELS = {"task": (Task, TaskForm), "shopping": (ShoppingItem, ShoppingForm)}
 BASE_KEYS = {"action", "kind", "operation_id"}
 EVENT_ACTIONS = {"update": {"fields"}, "remove": set(), "cancel": {"occurrence_date"},
@@ -179,6 +181,11 @@ def _assistant_write(request, credentials, scope):
 
 # --- Calendar assistant and full personal assistant ------------------------
 
+def _details(row):
+    info = EventInfo.objects.filter(event_id=row.pk).first() or EventInfo()
+    return {name: getattr(info, name) for name in DETAIL_FIELDS}
+
+
 def _definition(row, member, *, appearance=False):
     return {"id": str(row.pk), "title": row.title, "visibility": row.visibility,
             "owned": row.owner_id == member.pk, "revision": row.revision,
@@ -190,6 +197,7 @@ def _definition(row, member, *, appearance=False):
             "series_ends": row.series_ends, "repeat_until": row.repeat_until,
             "cancelled_dates": row.cancelled_dates, "occurrence_overrides": row.occurrence_overrides,
             "removed": row.removed,
+            **({"info": _details(row)} if "event_details" in member.capabilities else {}),
             **({"appearance": definition_appearance(row, member)} if appearance else {})}
 
 
@@ -301,7 +309,29 @@ def _calendar_write(request, credentials):
     return _event_change(member, raw, operation, with_appearance)
 
 
+def _split_details(member, raw):
+    """Take the descriptive notes out of the event fields; they never notify anyone."""
+    fields = raw.get("fields")
+    if not isinstance(fields, dict) or "info" not in fields:
+        return None, raw
+    info = fields["info"]
+    if ("event_details" not in member.capabilities or not isinstance(info, dict) or not info
+            or set(info) - set(DETAIL_FIELDS) or not all(isinstance(v, str) for v in info.values())):
+        raise InvalidOperation
+    return info, {**raw, "fields": {k: v for k, v in fields.items() if k != "info"}}
+
+
+def _save_details(row, info):
+    """Change only the given notes; an empty text clears one."""
+    current = EventInfo.objects.filter(event=row).first() or EventInfo(event=row)
+    form = EventInfoForm({**{name: getattr(current, name) for name in EventInfoForm.Meta.fields}, **info}, instance=current)
+    if not form.is_valid():
+        raise InvalidOperation
+    form.save()
+
+
 def _event_create(member, raw, operation, with_appearance):
+    info, raw = _split_details(member, raw)
     if set(raw) != BASE_KEYS | {"fields", "visibility"}:
         raise InvalidOperation
     visibility = raw["visibility"]
@@ -313,9 +343,12 @@ def _event_create(member, raw, operation, with_appearance):
         fields["end"] = (start if fields.get("start_time") else start + timedelta(days=1)).isoformat()
     if fields.get("start_time"):
         fields.setdefault("zone", "Europe/Berlin")
+    replayed = CreationReceipt.objects.filter(member=member, operation_id=operation).exists()
     item_id = create_operation(member, "event", operation, {**{k: raw[k] for k in BASE_KEYS}, "fields": fields},
                                visibility=visibility, allow_appearance="appearance_write" in member.capabilities)
     row = Event.objects.get(pk=item_id, owner=member)
+    if info and not replayed:
+        _save_details(row, info)
     return _event_response(operation, row, member, with_appearance)
 
 
@@ -339,10 +372,14 @@ def _event_change(member, raw, operation, with_appearance):
     revision = revision_value(raw.get("revision", row.revision))
     if revision != row.revision:
         raise OperationConflict
-    changes = _event_changes(member, row, raw, action)
+    info, raw = _split_details(member, raw) if action == "update" else (None, raw)
+    # Notes alone still advance the revision, so concurrent edits are noticed.
+    changes = _event_changes(member, row, raw, action) if raw.get("fields") != {} or info is None else {}
     record_receipt(member, operation, "event", item_id, digest)
     if not update_event(member, item_id, revision, changes):
         raise OperationConflict
+    if info:
+        _save_details(row, info)
     row.refresh_from_db()
     return _event_response(operation, row, member, with_appearance)
 
