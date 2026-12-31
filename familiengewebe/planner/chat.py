@@ -432,9 +432,10 @@ def create_butler_turn(member, *, input_text="", audio_upload=None, context_mess
                         "parent_turn_id": str(parent.pk),
                         "draft": draft,
                     }
-                    if audio_bytes is None:
-                        parent.pending_action = None
-                        parent.save(update_fields=["pending_action", "updated_at"])
+                    # Transfer the draft under the existing parent row lock for
+                    # text AND audio. A second request cannot copy that draft.
+                    parent.pending_action = None
+                    parent.save(update_fields=["pending_action", "updated_at"])
             turn = ButlerTurn.objects.create(
                 household_id=member.household_id,
                 member=member,

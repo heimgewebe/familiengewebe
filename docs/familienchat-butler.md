@@ -57,6 +57,62 @@ Heimgewebe-Diensten – ohne eigene Fachdatenbank und ohne zweiten Modellpfad:
    mit dem `CreationReceipt` auf `executing` und lehnt bereits abgebrochene
    oder abgelaufene Aufträge vor jeder Änderung mit `409` ab.
 
+## Architekturentscheidung: weniger Sprachlogik, ein fachlicher Schreibpfad (31.12.2026)
+
+Die vorstehenden Interpreter-Regeln beschreiben den bisherigen Implementierungsstand,
+nicht das langfristige Ziel. Zwei natürlichsprachliche Grammatiken in Butler und
+NABU sind keine geeignete dauerhafte Sicherheitsgrenze. Einzelne korrekt erkannte
+Negationen beweisen keine allgemeine semantische Robustheit.
+
+**Ziel:** Familienweber bleibt der gemeinsame fachliche Aktionskern für
+Kalender, Aufgaben und Einkäufe. Butler bleibt ein schlanker lokaler
+Gesprächszugang; NABU, ChatGPT/Dot und weitere Assistenten sind alternative
+Oberflächen, keine eigenen Daten- oder Schreibautoritäten.
+
+- Strukturierte, bereits eindeutige UI-/MCP-Aktionen gehen ohne Sprachmodell in
+  die bestehenden authentisierten Aktionen.
+- Freie Sprache wird vom vorhandenen lokalen Qwen-Einzelmodell in einen
+  typisierten, unverbindlichen Vorschlag übersetzt (lesen, schreiben, rückfragen,
+  keine Aktion). Keine zweite selbstgebaute natürliche Sprachgrammatik.
+- Der Modellvorschlag erhält keine eigenständige Schreibberechtigung. Der
+  bestehende Familienweber/Server prüft Schema, Mitglied, zulässige Aktion,
+  Sichtbarkeit, Ziel, Datum und Revision. Ein Schreibvorschlag aus freier
+  Sprache ist zunächst sichtbar und wird über die vorhandene Bestätigung
+  serverseitig unveränderlich an den Turn gebunden. Explizite strukturierte
+  Benutzeraktionen bleiben direkt. Keine zusätzliche Queue oder Datenbank.
+- Rückfragen, Abbruch, verlorene HTTP-Antworten und Wiederaufnahme behalten
+  genau einen Entwurf bzw. eine Operations-ID. Der Agent meldet nur belegte
+  Änderungen als erfolgt.
+- Keine Modell- oder Prompt-internen Zusicherungen als Sicherheitsnachweis.
+  Unbekannte oder nicht qualifizierte Vorschläge werden nicht ausgeführt.
+  Familiengespräch, native Widgets und direkte Familienweber-Funktionen
+  funktionieren weiterhin unabhängig vom Modell.
+
+**Erste konkrete Modellprobe (nur künstliche Daten, keine Werkzeugausführung):**
+Lokales Modell `nabu-qwen38-q3-text-renderer35:20261124`, Digest
+`b6568abff17dd9045931cc29ca50fce45ab372ab55656961b0bd328b6068ba72`;
+Ollama strukturierte JSON-Ausgabe, `think=false`, 4096 Kontext, Temperatur
+0. Testdatum 2027-01-01. Neun von zehn vorher definierten Fällen bestanden:
+Verneinungen, hypothetische Aussage, Notiz, zusammengesetzter Auftrag,
+konkreter privater Termin, gemeinsamer Einkauf und reine Suche wurden
+richtig eingeordnet. Bei „gemeinsamen privaten Termin“ schlug das Modell
+fälschlich eine private Erstellung vor statt einer Rückfrage. Erster Aufruf
+13,56 s (10,9 s Laden), folgende 1,91–2,90 s. Das ist eine begrenzte
+Qualifikationsprobe, keine produktive Sprach-/Schreibabnahme.
+Grabowski-Job `64fe8b81c93c`, Receipt
+`378d2b44b564b7dd74ea8408ae9916cc84078f6cec3c941a56d633b98f6c5114`.
+
+**Umstellung erst nach qualifiziertem Schnitt:** Vorhandene
+`FamilyClient`-/Kalenderassistenten-Operationen und die vorhandene
+NABU-Toolcalling-Schnittstelle nutzen; denselben fachlichen Aktionsvertrag
+verwenden, nicht zwei neue Parser oder ein zusätzliches Modell. Reale
+synthetische Modellproben um Datum, Negation, Sichtbarkeit, fremde
+Nachrichten als Daten, mehrteilige Wünsche und Folgeäußerungen erweitern.
+Verträglichkeit und Bestätigung in beiden Oberflächen testen, anschließend
+ersetzte Parser entfernen. Kein stiller Fallback auf unqualifizierte
+Schreibheuristiken. Auf diese Weise bleiben normale Assistenten als
+Benutzeroberflächen austauschbar; Butler bleibt ohne Abo lokal zugänglich.
+
 ## Eigenständiges Gesprächs-Widget
 
 Neben dem unveränderten Kalender-/Aufgaben-/Einkaufswidget gibt es ein separat

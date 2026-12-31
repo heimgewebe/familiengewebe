@@ -660,6 +660,54 @@ class ButlerEngine:
             res["pending_action"] = {"mode": "clarify", "draft": intent.draft}
         return res
 
+    @staticmethod
+    def _unresolved_followup(draft: dict, message: str) -> dict:
+        return {
+            "status": "needs_clarification",
+            "reply_text": message,
+            "route_kind": "clarification",
+            "pending_action": {"mode": "clarify", "draft": draft},
+        }
+
+    def _read_turn_input(self, turn: dict, followup_draft: dict | None) -> tuple[str, str, dict | None]:
+        text = (turn.get("input_text") or "").strip()
+        transcript = ""
+        if not turn.get("has_audio"):
+            return text, transcript, None
+        try:
+            audio = self.api.fetch_audio(turn["id"])
+            transcript = self.transcriber(audio, mime=turn.get("audio_mime") or "audio/webm")
+        except ButlerTransportError:
+            # Never silently execute accompanying text when audio transcription failed.
+            failure = "Die Sprachaufnahme konnte nicht erkannt werden – sicherheitshalber wurde nichts ausgeführt. Bitte kurz eintippen oder erneut sprechen."
+            route = "unavailable"
+        else:
+            if transcript:
+                return f"{text}\n{transcript}".strip() if text else transcript, transcript, None
+            failure = "In der Sprachaufnahme wurde kein Text erkannt – sicherheitshalber wurde nichts ausgeführt. Bitte erneut sprechen oder kurz eintippen."
+            route = "clarification"
+        if followup_draft is not None:
+            result = self._unresolved_followup(
+                followup_draft, "Die Sprachantwort war nicht verständlich. Bitte beantworte die Rückfrage erneut."
+            )
+        else:
+            result = {"status": "failed", "reply_text": failure, "route_kind": route}
+        return "", "", result
+
+    def _intent_result(self, turn_id: str, intent: ParsedIntent) -> dict | None:
+        if intent.mode == "clarify":
+            return self._clarification_response(intent)
+        try:
+            return self._execute_intent(turn_id, intent)
+        except ButlerRejectedError:
+            return {"status": "completed",
+                    "reply_text": "Familiengewebe hat diese Aktion abgelehnt. Bitte Angaben oder Berechtigung prüfen.",
+                    "route_kind": "local_intent"}
+        except ButlerTransportError:
+            return {"status": "completed",
+                    "reply_text": "Familiengewebe war für diese Anfrage kurz nicht erreichbar.",
+                    "route_kind": "unavailable"}
+
     def handle_turn(self, turn: dict, *, today: date | None = None) -> dict | None:
         """Process one pending, confirmed, or executing Butler turn."""
         turn_id = turn["id"]
@@ -670,27 +718,16 @@ class ButlerEngine:
                 expected = ("confirmed", "executing") if status == "confirmed" else ("pending", "confirmed", "executing")
                 return self._execute_bound_payload(turn_id, pending_action, expected_statuses=expected)
 
+        # A follow-up owns the draft exclusively, including after failed audio.
+        followup_draft = None
+        if isinstance(pending_action, dict) and pending_action.get("mode") == "clarify_followup":
+            if isinstance(pending_action.get("draft"), dict):
+                followup_draft = pending_action["draft"]
+
         ref_day = _turn_reference_date(turn, today)
-        text = (turn.get("input_text") or "").strip()
-        transcript = ""
-        if turn.get("has_audio"):
-            try:
-                audio = self.api.fetch_audio(turn_id)
-                transcript = self.transcriber(audio, mime=turn.get("audio_mime") or "audio/webm")
-            except ButlerTransportError:
-                # Never silently execute accompanying text when audio transcription failed (M15).
-                return {
-                    "status": "failed",
-                    "reply_text": "Die Sprachaufnahme konnte nicht erkannt werden – sicherheitshalber wurde nichts ausgeführt. Bitte kurz eintippen oder erneut sprechen.",
-                    "route_kind": "unavailable",
-                }
-            if not transcript:
-                return {
-                    "status": "failed",
-                    "reply_text": "In der Sprachaufnahme wurde kein Text erkannt – sicherheitshalber wurde nichts ausgeführt. Bitte erneut sprechen oder kurz eintippen.",
-                    "route_kind": "clarification",
-                }
-            text = f"{text}\n{transcript}".strip() if text else transcript
+        text, transcript, error = self._read_turn_input(turn, followup_draft)
+        if error is not None:
+            return error
         if not text:
             return {
                 "status": "needs_clarification",
@@ -698,56 +735,27 @@ class ButlerEngine:
                 "route_kind": "clarification",
             }
 
-        followup_intent = None
-        if isinstance(pending_action, dict) and pending_action.get("mode") == "clarify_followup":
-            draft = pending_action.get("draft")
-            if isinstance(draft, dict):
-                followup_intent = resolve_clarification_followup(draft, text, today=ref_day)
-
-        if followup_intent is not None:
-            if followup_intent.mode == "clarify":
-                res = self._clarification_response(followup_intent)
+        if followup_draft is not None:
+            intent = resolve_clarification_followup(followup_draft, text, today=ref_day)
+            if intent is None:
+                res = self._unresolved_followup(
+                    followup_draft, "Das beantwortet die Rückfrage noch nicht eindeutig. Bitte ergänze die fehlende Angabe."
+                )
             else:
-                try:
-                    res = self._execute_intent(turn_id, followup_intent)
-                except ButlerRejectedError:
-                    res = {"status": "completed",
-                           "reply_text": "Familiengewebe hat diese Aktion abgelehnt. Bitte Angaben oder Berechtigung prüfen.",
-                           "route_kind": "local_intent"}
-                except ButlerTransportError:
-                    res = {"status": "completed",
-                           "reply_text": "Familiengewebe war für diese Anfrage kurz nicht erreichbar.",
-                           "route_kind": "unavailable"}
-                if res is None:
-                    return None
+                res = self._intent_result(turn_id, intent)
         else:
-            local_up = bool(self.llm.available_models())
-            explicit_public = bool(turn.get("allow_external_public")) and not turn.get("has_audio")
             decision = decide_route(
                 text, turn.get("context_message"),
-                local_llm_available=local_up,
-                explicit_public_clearance=explicit_public,
+                local_llm_available=bool(self.llm.available_models()),
+                explicit_public_clearance=bool(turn.get("allow_external_public")) and not turn.get("has_audio"),
                 external_public_allowed=self.allow_public_fallback and self.public_advice is not None,
                 today=ref_day,
             )
-            if decision.route == "clarification":
-                res = self._clarification_response(decision.intent)
-            elif decision.route == "local_intent":
-                try:
-                    res = self._execute_intent(turn_id, decision.intent)
-                except ButlerRejectedError:
-                    res = {"status": "completed",
-                           "reply_text": "Familiengewebe hat diese Aktion abgelehnt. Bitte Angaben oder Berechtigung prüfen.",
-                           "route_kind": "local_intent"}
-                except ButlerTransportError:
-                    res = {"status": "completed",
-                           "reply_text": "Familiengewebe war für diese Anfrage kurz nicht erreichbar.",
-                           "route_kind": "unavailable"}
-                if res is None:
-                    return None
+            if decision.route in ("clarification", "local_intent"):
+                res = self._intent_result(turn_id, decision.intent)
             else:
                 res = self._run_model(decision, text, turn.get("context_message"))
-        if transcript:
+        if res is not None and transcript:
             res["transcript"] = transcript
         return res
 

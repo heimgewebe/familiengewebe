@@ -243,13 +243,13 @@
     const msgs = log.querySelectorAll("[data-msg-id]");
     if (!msgs.length) return "";
     const logRect = log.getBoundingClientRect();
-    if (logRect.height <= 0) {
-      return msgs[msgs.length - 1].dataset.msgId || "";
-    }
+    const visibleTop = Math.max(0, logRect.top);
+    const visibleBottom = Math.min(window.innerHeight, logRect.bottom);
+    if (logRect.height <= 0 || visibleBottom <= visibleTop) return "";
     let candidate = "";
     for (const el of msgs) {
       const rect = el.getBoundingClientRect();
-      if (rect.top < logRect.bottom && rect.bottom <= logRect.bottom + 12) {
+      if (rect.height > 0 && rect.bottom > visibleTop && rect.top < visibleBottom && rect.bottom <= visibleBottom + 12) {
         candidate = el.dataset.msgId || candidate;
       }
     }

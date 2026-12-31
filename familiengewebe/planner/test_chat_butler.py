@@ -526,6 +526,74 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
             device=CalendarDevice.objects.get(member=self.alex, scope=CalendarDevice.Scope.FULL_ASSISTANT)
         )
 
+    def test_bound_payload_rejects_same_id_with_changed_fields_before_first_write(self):
+        turn, _ = create_butler_turn(self.alex, input_text="Setz Milch auf die Einkaufsliste")
+        client = _https_client()
+        auth = {"HTTP_AUTHORIZATION": _basic(self.login_a, self.secret_a)}
+        payload = {"kind": "shopping", "action": "create", "operation_id": str(uuid4()),
+                   "visibility": "shared", "fields": {"title": "Milch"}}
+        bound = client.post(reverse("butler_turn_bind", args=[turn.id]),
+                            data=json.dumps({"pending_action": {
+                                "mode": "execute", "summary": "Milch", "payload": payload}}),
+                            content_type="application/json", **auth)
+        self.assertEqual(bound.status_code, 200)
+        for changed in (
+            {**payload, "fields": {"title": "Brot"}},
+            {**payload, "visibility": "private"},
+        ):
+            rejected = client.post(reverse("calendar_assistant"), data=json.dumps(changed),
+                                   content_type="application/json",
+                                   HTTP_X_FAMILIENGEWEBE_BUTLER_TURN=str(turn.id), **auth)
+            self.assertEqual(rejected.status_code, 409)
+            self.assertEqual(ShoppingItem.objects.count(), 0)
+        exact = client.post(reverse("calendar_assistant"), data=json.dumps(payload),
+                            content_type="application/json",
+                            HTTP_X_FAMILIENGEWEBE_BUTLER_TURN=str(turn.id), **auth)
+        self.assertIn(exact.status_code, (200, 201))
+        self.assertEqual(ShoppingItem.objects.filter(title="Milch").count(), 1)
+
+    def test_audio_followup_can_claim_same_clarification_only_once(self):
+        parent = ButlerTurn.objects.create(
+            household=self.h, member=self.alex, status=ButlerTurn.Status.NEEDS_CLARIFICATION,
+            input_text="Leg einen Termin an",
+            pending_action={"mode": "clarify", "draft": {"kind": "event", "missing": "day"}},
+        )
+        def recording():
+            return SimpleUploadedFile("clip.webm", b"OggS-example", content_type="audio/webm")
+
+        first, _ = create_butler_turn(self.alex, audio_upload=recording(),
+                                      reply_to_turn_id=str(parent.pk), request_id=uuid4())
+        second, _ = create_butler_turn(self.alex, audio_upload=recording(),
+                                       reply_to_turn_id=str(parent.pk), request_id=uuid4())
+        self.assertEqual(first.pending_action["parent_turn_id"], str(parent.pk))
+        self.assertIsNone(second.pending_action)
+
+    def test_unrelated_audio_keeps_exclusive_draft_on_child_for_retry(self):
+        api = ButlerApiClient(self.live_server_url, self.login_a, self.secret_a, allow_loopback_http=True)
+        engine = ButlerEngine(api, llm=_StubLLM(), transcriber=lambda *args, **kwargs: "Milch")
+        parent, _ = create_butler_turn(self.alex, input_text="Leg einen privaten Termin Zahnarzt irgendwann an")
+        self.assertEqual(engine.poll_once(), 1)
+        parent.refresh_from_db()
+        original_draft = parent.pending_action["draft"]
+        child, _ = create_butler_turn(
+            self.alex, reply_to_turn_id=str(parent.pk),
+            audio_upload=SimpleUploadedFile("clip.webm", b"OggS-example", content_type="audio/webm"),
+        )
+        self.assertEqual(engine.poll_once(), 1)
+        child.refresh_from_db()
+        parent.refresh_from_db()
+        self.assertIsNone(parent.pending_action)
+        self.assertEqual(child.status, ButlerTurn.Status.NEEDS_CLARIFICATION)
+        self.assertEqual(child.pending_action["draft"], original_draft)
+        self.assertEqual(Event.objects.count(), 0)
+        self.assertEqual(ShoppingItem.objects.count(), 0)
+        final, _ = create_butler_turn(self.alex, reply_to_turn_id=str(child.pk),
+                                       input_text="am 2027-01-06 von 10:00 bis 11:00")
+        self.assertEqual(engine.poll_once(), 1)
+        final.refresh_from_db()
+        self.assertEqual(final.status, ButlerTurn.Status.COMPLETED)
+        self.assertEqual(Event.objects.filter(owner=self.alex, title="Zahnarzt").count(), 1)
+
     def test_b2_cancel_right_after_precheck_and_before_write_executes_zero_writes(self):
         turn, _ = create_butler_turn(self.alex, input_text="Setz Milch auf die Einkaufsliste")
         api = ButlerApiClient(self.live_server_url, self.login_a, self.secret_a, allow_loopback_http=True)

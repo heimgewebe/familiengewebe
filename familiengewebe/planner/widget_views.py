@@ -317,7 +317,7 @@ def _calendar_write(request, credentials):
     full = "lists" in member.capabilities
     raw = parse_json(request)
     operation = parse_uuid(raw.get("operation_id"))
-    butler_turn = lock_butler_turn_for_write(request, credentials[0], member, operation)
+    butler_turn = lock_butler_turn_for_write(request, credentials[0], member, operation, raw)
     supplied = raw.get("fields")
     styled = isinstance(supplied, dict) and bool(set(supplied) & PRESENTATION_FIELDS)
     with_appearance = "appearance_write" in member.capabilities and (appearance_requested(request) or styled)

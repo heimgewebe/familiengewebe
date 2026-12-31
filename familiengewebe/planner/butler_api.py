@@ -98,7 +98,7 @@ def expire_stale_butler_turns(member, *, now=None):
     ).exclude(status=ButlerTurn.Status.EXECUTING).update(audio_data=None)
 
 
-def lock_butler_turn_for_write(request, login, member, operation_uuid):
+def lock_butler_turn_for_write(request, login, member, operation_uuid, submitted_payload):
     """Atomically lock and validate a Butler turn inside _calendar_write's DB transaction."""
     raw_turn = (request.headers.get("X-Familiengewebe-Butler-Turn") or "").strip()
     if not raw_turn:
@@ -125,6 +125,14 @@ def lock_butler_turn_for_write(request, login, member, operation_uuid):
     action = turn.pending_action
     payload = action.get("payload") if isinstance(action, dict) else None
     if not isinstance(payload, dict) or payload.get("operation_id") != str(operation_uuid):
+        raise OperationConflict
+    # The operation UUID identifies the receipt, not the action's content. Bind
+    # the complete original payload before any domain effect, including on retry.
+    if json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False) != json.dumps(
+        submitted_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ):
+        raise OperationConflict
+    if action.get("mode") not in ("execute", "confirm"):
         raise OperationConflict
     if action.get("mode") == "confirm" and turn.status not in (
         ButlerTurn.Status.CONFIRMED,
@@ -418,18 +426,11 @@ def butler_turn_result(request, turn_id):
         )
         if turn.status not in allowed_from:
             return JsonResponse({"error": "invalid_transition", "status": turn.status}, status=409)
-        if turn.status == ButlerTurn.Status.EXECUTING and values["executed_operation_id"] is None:
+        if turn.status == ButlerTurn.Status.EXECUTING:
+            if values["executed_operation_id"] not in (None, turn.executed_operation_id):
+                return JsonResponse({"error": "operation_mismatch"}, status=409)
             values["executed_operation_id"] = turn.executed_operation_id
-        parent_id = (
-            turn.pending_action.get("parent_turn_id")
-            if isinstance(turn.pending_action, dict) else None
-        )
-        if parent_id and values["status"] in (
-            ButlerTurn.Status.COMPLETED,
-            ButlerTurn.Status.NEEDS_CLARIFICATION,
-            ButlerTurn.Status.NEEDS_CONFIRMATION,
-        ):
-            ButlerTurn.objects.filter(pk=parent_id, member=member).update(pending_action=None)
+        # Clarification ownership was already transferred to this turn at creation.
         for key, value in values.items():
             setattr(turn, key, value)
         # Drop audio bytes after processing so voice clips do not accumulate in DB.
