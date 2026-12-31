@@ -268,6 +268,33 @@ class AdapterTests(unittest.TestCase):
                          {"title": "Piano", "start": "2027-01-04", "frequency": "weekly",
                           "series_ends": "until", "repeat_until": "2027-02-01"})
 
+        tools["kalender_bearbeiten"](action="update", item_id=event, location="Musterweg 1", participants="")
+        self.assertEqual(client.calendar_action.call_args.kwargs["fields"], {"info": {"location": "Musterweg 1", "participants": ""}})
+
+    def test_event_details_are_verified_by_readback(self):
+        from familiengewebe.family_mcp import UncertainWrite
+        client = FamilyClient(dict(CONFIG, scope="personal_full"), opener=self.opener)
+        key, server = str(uuid4()), {"info": {"location": "Musterweg 1"}}
+        def respond(request, **kw):
+            body = json.loads(request.data)
+            return Response({"schema_version": 1, "operation_id": body["operation_id"],
+                             "event": {"id": key, "revision": 2, "owned": True, "removed": False, "all_day": True,
+                                       "title": "Synthetic", "visibility": "shared", **server}})
+        self.opener.open.side_effect = respond
+        fields = {"info": {"location": " Musterweg 1"}}
+        self.assertEqual(client.calendar_mutate("update", item_id=key, fields=fields)["event"]["info"], server["info"])
+        # An older server that ignores the notes must not look like a success.
+        for answer in ({}, {"info": {"location": ""}}):
+            server = answer
+            with self.assertRaises(UncertainWrite):
+                client.calendar_mutate("update", item_id=key, fields=fields)
+        self.opener.open.reset_mock()
+        for scope, action, info in (("calendar_assist", "update", {"location": "x"}), ("personal_full", "cancel", {"location": "x"}),
+                                    ("personal_full", "update", {"reply": "yes"}), ("personal_full", "update", {})):
+            with self.assertRaises(FamilyError):
+                FamilyClient(dict(CONFIG, scope=scope), opener=self.opener).calendar_mutate(action, item_id=key, fields={"info": info})
+        self.opener.open.assert_not_called()
+
     def test_household_actions_require_current_target_and_verify_result(self):
         from familiengewebe.family_mcp import UncertainWrite
         client = FamilyClient(dict(CONFIG, scope="personal_full"), opener=self.opener)

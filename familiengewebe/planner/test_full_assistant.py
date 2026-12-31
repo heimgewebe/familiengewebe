@@ -8,6 +8,55 @@ from .test_personal_assistant import PersonalAssistantTests
 
 
 class FullCalendarTests(PersonalAssistantTests):
+    def test_event_details_keep_everything_else_and_never_notify(self):
+        from .models import ChangeNotice, EventInfo
+        path = reverse("calendar_assistant")
+        full, narrow = (issue_device(self.a, self.ma.pk, s, scope=s) for s in ("personal_full", "calendar_assist"))
+        other = issue_device(self.b, self.mb.pk, "B", scope="personal_full")
+        event = Event.objects.create(owner=self.ma, title="Serie", start=date(2027, 1, 4), end=date(2027, 1, 5), color="#33B679",
+                                     visibility="shared", frequency="weekly", repeat_count=4, cancelled_dates=["2027-01-11"])
+        before = Event.objects.filter(pk=event.pk).values().get()
+        def edit(info, revision=1, auth=full, **extra):
+            body = dict(kind="event", action="update", item_id=str(event.pk), revision=revision, operation_id=str(uuid4()),
+                        fields={"info": info})
+            body.update(extra)
+            return body, self.post(body, path, auth)
+        body, response = edit({"location": " Musterweg 1 ", "participants": "Kim"})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()["event"]["info"], {"location": "Musterweg 1", "program": "", "description": "",
+                                                            "organizer": "", "participants": "Kim"})
+        after = Event.objects.filter(pk=event.pk).values().get()
+        self.assertEqual({k for k in before if before[k] != after[k]}, {"revision", "updated_at"})
+        self.assertFalse(ChangeNotice.objects.exists())
+        self.assertTrue(self.post(body, path, full).json()["replayed"])
+        self.assertEqual(edit({"location": "Alt"})[1].status_code, 409)
+        for invalid in ({}, {"reply": "yes"}, {"location": 1}, {"location": "x" * 301}, "text"):
+            self.assertEqual(edit(invalid, 2)[1].status_code, 400, invalid)
+        self.assertEqual(edit({"location": "x"}, 2, narrow)[1].status_code, 400)
+        self.assertEqual(edit({"location": "x"}, 2, other)[1].status_code, 404)
+        self.assertEqual(self.post(dict(kind="event", action="edit_occurrence", item_id=str(event.pk), revision=2, operation_id=str(uuid4()),
+                                        occurrence_date="2027-01-18", fields={"info": {"location": "x"}}), path, full).status_code, 400)
+        # Other notes, including the reply state, survive a partial change; an empty text clears one.
+        EventInfo.objects.filter(event=event).update(reply="open", program="Bleibt")
+        self.assertEqual(edit({"participants": "", "organizer": "Robin"}, 2)[1].status_code, 200)
+        info = EventInfo.objects.get(event=event)
+        self.assertEqual((info.location, info.participants, info.organizer, info.reply, info.program), ("Musterweg 1", "", "Robin", "open", "Bleibt"))
+        # A shared event is readable with its notes; narrower scopes keep their contract.
+        def read(auth):
+            return self.client.get(path, {"item_id": str(event.pk)}, secure=True, HTTP_AUTHORIZATION=self.auth(auth)).json()["event"]
+        self.assertEqual(read(other)["info"]["organizer"], "Robin")
+        self.assertNotIn("info", read(narrow))
+
+    def test_event_details_on_creation(self):
+        path = reverse("calendar_assistant")
+        full = issue_device(self.a, self.ma.pk, "A", scope="personal_full")
+        body = dict(kind="event", action="create", operation_id=str(uuid4()), visibility="private",
+                    fields={"title": "Neu", "start": "2027-01-04", "info": {"location": "Musterweg 1"}})
+        first = self.post(body, path, full).json()["event"]
+        self.assertEqual((first["info"]["location"], first["revision"]), ("Musterweg 1", 1))
+        body["fields"]["info"] = {"location": "Anders"}
+        self.assertEqual(self.post(body, path, full).json()["event"], first)
+
     def test_claim_release_cas_replay_and_projection(self):
         from .models import Task
         path = reverse("calendar_assistant")

@@ -153,3 +153,4 @@ keine Synchronisations- oder Löschgarantie bei wiederholtem Import in
 Fremdprogrammen, kein vollständiges Backup. Keine stille Kürzung:
 zu große Abfragen werden abgewiesen. Maximal 5000 exportierte Vorkommen
 und bestehende Kandidatengrenze. ICS-Import und lesendes CalDAV haben eigene Prüfungen.
+Umfang des Imports: [Funktionen](funktionen.md#kalenderdatei-übernehmen-ics-import).

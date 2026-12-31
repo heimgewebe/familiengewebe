@@ -12,6 +12,8 @@ HOUSEHOLD_ZONE = ZoneInfo("Europe/Berlin")
 FREQUENCIES = {"daily": DAILY, "weekly": WEEKLY, "monthly": MONTHLY, "yearly": YEARLY}
 MAX_COUNT = 100
 MAX_CANDIDATES = 1000
+# A calendar subscription holds at most this many appointments, or none at all.
+MAX_PROJECTED = 5000
 # Exceptions of an endless series accumulate over years, so they need own bounds.
 MAX_OVERRIDES = 366
 MAX_CANCELLED = 1000

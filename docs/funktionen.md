@@ -99,8 +99,8 @@ Ende etwa ein Jahr zurück und ein Jahr voraus, siehe [caldav.md](caldav.md).
   privat gespeichert, dann folgt eine editierbare Terminvorschau. Datum und
   Uhrzeit werden nur vorgeschlagen, wenn der Text genau eines nennt; ein Datum
   nach „bis“ gilt als Rückmeldefrist. Bilder werden nicht automatisch gelesen.
-- Ein Termin hat optional Ort, Programm, Beschreibung, Teilnehmer (nur Notiz,
-  kein Versand), Rückmeldestatus und -frist. Diese Angaben erscheinen nicht in CalDAV,
+- Ein Termin hat optional Ort, Programm, Beschreibung, Organisation und
+  Teilnehmer (nur Notiz, kein Versand), Rückmeldestatus und -frist. Diese Angaben erscheinen nicht in CalDAV,
   Google-Spiegel, Widgets oder Push.
 - „Ende offen“ (Uhrzeittermine): intern eine technische Minute, nach außen
   keine Endzeit. ICS/CalDAV ohne DTEND, Snapshot/Widgets mit Ende = Beginn,
@@ -127,6 +127,42 @@ Ende etwa ein Jahr zurück und ein Jahr voraus, siehe [caldav.md](caldav.md).
   nur für den Eigentümer sichtbar.
 - Dateien liegen in der Datenbank. Die bestehende verschlüsselte
   Datenbanksicherung umfasst damit Dateien, Verknüpfungen und Rechte.
+
+## Kalenderdatei übernehmen (ICS-Import)
+
+Der Import ist eine einmalige Übernahme, keine Synchronisation. Vorhandene
+Termine werden nie geändert oder gelöscht, es gehen keine Einladungen hinaus
+und es wird nichts aus dem Netz nachgeladen.
+
+- **Vorschau:** Vor dem Schreiben ist jeder Eintrag eingeordnet als neu, schon
+  übernommen, Dublette (gleicher Titel, gleiche Zeit), Konflikt (gleicher Titel
+  und Beginn mit anderem Ende, Überschneidung mit einer gleichnamigen Serie oder
+  geänderte Angaben zu einer bekannten UID, auch bei Ort oder Beschreibung)
+  oder nicht abbildbar. Übernommen
+  werden nur die neuen; ein ungeeigneter Eintrag hält die übrigen nicht auf.
+  Verglichen wird nur mit Terminen, die das Mitglied sehen darf.
+- **Übernommen werden** Titel, Zeit und Zeitzone, Ganztag, offenes Ende, Farbe
+  (`#RRGGBB`), Ort, Beschreibung mit Link, Organisation und Teilnehmer. Was
+  verloren geht (etwa Alarme, Anhänge, Kategorien), steht beim Eintrag.
+- **Zeitzonen:** IANA- und Windows-Namen sowie `X-LIC-LOCATION`. Eine unbekannte
+  Zone wird abgelehnt statt geraten. Uhrzeiten ohne Zone gelten als
+  Europe/Berlin, die Vorschau weist darauf hin.
+- **Serien:** täglich, wöchentlich, monatlich und jährlich, mit und ohne Ende,
+  samt ausgelassenen und geänderten Terminen. Mehrere Wochentage oder mehr als
+  100 Termine ergeben mehrere Serien. Andere Regeln mit Ende werden bis 100
+  Termine zu Einzelterminen, ohne Ende sind sie nicht abbildbar. Eigene Orts-
+  oder Textangaben eines einzelnen Serientermins entfallen mit Hinweis. Passt
+  der erste Termin nicht zur eigenen Regel, steht er als Einzeltermin da.
+- **Wiederholung:** Jeder Eintrag hat eine feste Operations-ID aus seiner UID
+  und einen Beleg. Geschrieben wird in Paketen zu 100, jedes ganz oder gar
+  nicht. Nach einer Unterbrechung setzt derselbe Import fort, ohne Dubletten;
+  ein zwischenzeitlich entfernter Termin entsteht nicht neu.
+- **Grenzen:** 2 MB, 1000 Termine je Datei, 100 gleichnamige Serien, begrenzter
+  Aufwand für besondere Regeln. Ein gemeinsamer Import endet bei 1000 Einträgen
+  oder 5000 Terminen im Haushalt, weil Kalender-Apps sonst nichts mehr
+  erhalten, jeder Import bei 1000 Einträgen je Kalenderjahr. Dateien mit Absagen
+  oder Einladungen (`METHOD`) gehören zu „+ Einladung“.
+- Die Originaldatei bleibt als private Unterlage des Mitglieds erhalten.
 
 ## Erinnerungen
 

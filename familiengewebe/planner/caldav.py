@@ -13,14 +13,14 @@ from django.db import connection, transaction
 from radicale import auth, config, item, rights, storage
 from radicale.app import Application
 
-from .calendar_core import HOUSEHOLD_ZONE, expand, projection_window
+from .calendar_core import HOUSEHOLD_ZONE, MAX_PROJECTED, expand, projection_window
 from .calendar_devices import authenticate_device, device_membership
 from .ical_export import serialize_calendar
 from .models import Event
 
 principal = ContextVar("calendar_device_principal", default=None)
 MAX_SERIES = 1000
-MAX_OCCURRENCES = 5000
+MAX_OCCURRENCES = MAX_PROJECTED
 MAX_REQUEST_BYTES = 262144
 
 

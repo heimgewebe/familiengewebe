@@ -350,6 +350,7 @@ class EventInfo(models.Model):
     location = models.CharField(max_length=300, blank=True, default="")
     description = models.TextField(max_length=5000, blank=True, default="")
     program = models.TextField(max_length=5000, blank=True, default="")
+    organizer = models.CharField(max_length=200, blank=True, default="", db_default="")
     participants = models.CharField(max_length=500, blank=True, default="")
     reply = models.CharField(max_length=7, blank=True, default="", choices=Reply.choices)
     reply_due = models.DateField(null=True, blank=True)
