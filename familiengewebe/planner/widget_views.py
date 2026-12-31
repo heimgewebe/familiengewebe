@@ -6,6 +6,7 @@ come from ``operations``; domain rules stay in ``services``.
 """
 import base64
 import binascii
+from dataclasses import asdict
 from datetime import date, timedelta
 
 from django.http import Http404, JsonResponse
@@ -316,6 +317,8 @@ def _calendar_write(request, credentials):
         return unauthorized()
     full = "lists" in member.capabilities
     raw = parse_json(request)
+    if raw.get("action") == "proposal":
+        return _calendar_proposal(request, member, raw)
     operation = parse_uuid(raw.get("operation_id"))
     butler_turn = lock_butler_turn_for_write(request, credentials[0], member, operation, raw)
     supplied = raw.get("fields")
@@ -332,6 +335,28 @@ def _calendar_write(request, credentials):
     if butler_turn is not None:
         mark_butler_turn_executing(butler_turn, operation)
     return response
+
+
+def _calendar_proposal(request, member, raw):
+    """One read-only typed proposal contract shared with external assistants.
+
+    This branch cannot create a receipt, bind an execution turn or alter any
+    family row. Exact confirmation and authorization remain at the real write.
+    """
+    from ..butler_intents import model_proposal_to_intent
+
+    if (set(raw) != {"action", "schema_version", "reference_day", "proposal"}
+            or type(raw["schema_version"]) is not int or raw["schema_version"] != 1
+            or request.headers.get("X-Familiengewebe-Butler-Turn")):
+        raise InvalidOperation
+    day = bounded_text(raw["reference_day"], 10)
+    reference = date.fromisoformat(day)
+    if reference.isoformat() != day:
+        raise InvalidOperation
+    intent = model_proposal_to_intent(raw["proposal"], today=reference)
+    if intent.mode == "action" and intent.kind in LIST_MODELS and "lists" not in member.capabilities:
+        raise InvalidOperation
+    return JsonResponse({"schema_version": 1, "proposal": asdict(intent), "write_authorized": False})
 
 
 def _split_details(member, raw):

@@ -170,6 +170,19 @@ def _butler_member(request, *, lock=False):
     return member, None
 
 
+def _recent_private_turns(row):
+    """Bounded same-member local conversation context, not a family-chat feed."""
+    if row.status != ButlerTurn.Status.PENDING or row.allow_external_public:
+        return []
+    previous = list(ButlerTurn.objects.filter(
+        member_id=row.member_id, household_id=row.household_id,
+        status=ButlerTurn.Status.COMPLETED, allow_external_public=False, created_at__lt=row.created_at,
+        created_at__gte=row.created_at - timedelta(minutes=15),
+    ).exclude(route_kind="external_public").order_by("-created_at", "-id")[:3])
+    return [{"question": (old.transcript or old.input_text)[:400], "reply": old.reply_text[:600]}
+            for old in reversed(previous)]
+
+
 def _serialize_pending_turn(row):
     ctx = None
     if row.context_message_id and row.context_message is not None:
@@ -199,6 +212,7 @@ def _serialize_pending_turn(row):
         "audio_mime": row.audio_mime,
         "allow_external_public": bool(row.allow_external_public and ctx is None and row.audio_data is None),
         "context_message": ctx,
+        "recent_private_turns": _recent_private_turns(row),
         "pending_action": exposed_action,
         "executed_operation_id": str(row.executed_operation_id) if row.executed_operation_id else None,
         "created_at": row.created_at.isoformat(),

@@ -42,12 +42,14 @@ Heimgewebe-Diensten – ohne eigene Fachdatenbank und ohne zweiten Modellpfad:
    (`keep_alive: "600s"`) an `heimgewebe-assist-ollama.service` angesprochen –
    kein zweites Resident-Modell, kein Router-LLM, keine VRAM-Verdrängung auf
    der 16-GB-GPU.
-3. **Gemeinsame deterministische Schreibwächter:** Verneinungen, Fragen,
-   hypothetische Formulierungen, mehrdeutige relative Wochentage und
-   mehrteilige Wünsche lösen weder im Butler noch in NABU Schreiboperationen
-   aus. Rückfragen sind an Mitglied, Turn und eine kurze Frist (5 Minuten im
+3. **Gemeinsamer typisierter Vorschlagsvertrag:** Freie Sprache wird vom
+   lokalen Modell in genau einen unverbindlichen Werkzeugvorschlag übersetzt.
+   Der vorhandene Familienweber prüft Aktion, Datentypen, Sichtbarkeit,
+   Ziel und Revision. Jeder Schreibvorschlag aus freier Sprache benötigt eine
+   getrennte Benutzerbestätigung; keine direkt schreibende Sprachgrammatik.
+   Rückfragen sind an Mitglied, Turn und eine kurze Frist (5 Minuten im
    Butler, 60 Sekunden im NABU-Sprachdialog) gebunden; alte unvollendete
-   Aufträge laufen nach 15 Minuten sicher ab.
+   Aufträge laufen nach 15 Minuten ab.
 4. **Atomare Kopplung von Abbruch und Schreibwirkung:** Vor dem ersten
    Schreibeffekt wird der kanonische Payload samt Ziel-ID, Revision und
    deterministischer UUIDv5-`operation_id` serverseitig an den `ButlerTurn`
@@ -59,9 +61,9 @@ Heimgewebe-Diensten – ohne eigene Fachdatenbank und ohne zweiten Modellpfad:
 
 ## Architekturentscheidung: weniger Sprachlogik, ein fachlicher Schreibpfad (31.12.2026)
 
-Die vorstehenden Interpreter-Regeln beschreiben den bisherigen Implementierungsstand,
-nicht das langfristige Ziel. Zwei natürlichsprachliche Grammatiken in Butler und
-NABU sind keine geeignete dauerhafte Sicherheitsgrenze. Einzelne korrekt erkannte
+Die bisherigen zwei natürlichsprachlichen Grammatiken in Butler und NABU
+sind keine geeignete dauerhafte Sicherheitsgrenze und werden durch das
+vorhandene lokale Modell und den gemeinsamen fachlichen Vertrag ersetzt. Einzelne korrekt erkannte
 Negationen beweisen keine allgemeine semantische Robustheit.
 
 **Ziel:** Familienweber bleibt der gemeinsame fachliche Aktionskern für
@@ -102,16 +104,48 @@ Qualifikationsprobe, keine produktive Sprach-/Schreibabnahme.
 Grabowski-Job `64fe8b81c93c`, Receipt
 `378d2b44b564b7dd74ea8408ae9916cc84078f6cec3c941a56d633b98f6c5114`.
 
-**Umstellung erst nach qualifiziertem Schnitt:** Vorhandene
-`FamilyClient`-/Kalenderassistenten-Operationen und die vorhandene
-NABU-Toolcalling-Schnittstelle nutzen; denselben fachlichen Aktionsvertrag
-verwenden, nicht zwei neue Parser oder ein zusätzliches Modell. Reale
-synthetische Modellproben um Datum, Negation, Sichtbarkeit, fremde
-Nachrichten als Daten, mehrteilige Wünsche und Folgeäußerungen erweitern.
-Verträglichkeit und Bestätigung in beiden Oberflächen testen, anschließend
-ersetzte Parser entfernen. Kein stiller Fallback auf unqualifizierte
-Schreibheuristiken. Auf diese Weise bleiben normale Assistenten als
-Benutzeroberflächen austauschbar; Butler bleibt ohne Abo lokal zugänglich.
+**Umgesetzter Schnitt im Draft:** Statt einer flachen JSON-Grammatik verwendet
+der Familienbutler das vorhandene Ollama-Toolcalling mit zweckgebundenen,
+streng typisierten Vorschlagswerkzeugen (`think=false`). Kein zweiter
+Modellaufruf zum Routen. Der vorhandene authentisierte
+`POST /api/v1/calendar-assistant/` akzeptiert zusätzlich
+`action=proposal`, `schema_version=1`, `reference_day` und `proposal`.
+Dieser rein lesende Validator liefert den gleichen fachlichen Aktionsvorschlag
+für NABU mit `write_authorized=false`; er erzeugt weder einen Eintrag noch
+einen Operationsbeleg. Die bestehende Bestätigung und die serverseitige
+Payload-Bindung bleiben getrennt. Der private lokale Gesprächskontext umfasst
+höchstens drei eigene abgeschlossene, nicht extern freigegebene Turns aus den
+letzten 15 Minuten; weder fremde Verläufe noch automatisch gelesene
+Familienchat-Nachrichten. Öffentliche externe Anfragen erhalten keinen Verlauf.
+
+**Qualifikation mit dem realen lokalen Modell (synthetische Eingaben):**
+Die ursprüngliche flache JSON-Ausgabe und der One-of-Versuch enthielten
+semantische Fehler. Zweckgebundenes natives Toolcalling bestand im direkten
+Vergleich acht von acht Fällen bei ausgeschaltetem Denken, gegenüber sieben
+von acht bei eingeschaltetem Denken (Job `745241417f66`, Receipt
+`a1edb1148c6228ce6b7c94c96cd22c82c1b01bb8cf0cc0f3087763e5ad03ff93`).
+Die anschließende erweiterte Suite fand zunächst zwei Fehler (mehrdeutiger
+„nächster Freitag“, unnötige Nachfrage nach Aufgabendatum) und nach deren
+Korrektur einen zu breiten Tagesplan statt einer gezielten Terminsuche.
+Nach fachlicher Präzisierung der unterschiedlichen Lese-Werkzeuge bestanden
+alle fünf parametrisierten Modelltestmethoden einschließlich Verneinung,
+Konflikten, Titel/Zeit/Sichtbarkeit, Rückfrage/Folgeäußerung, Suche und
+unvertrauenswürdigem ausgewähltem Nachrichtentext.
+Job `5ffc230f3186`, Receipt
+`e2ebb0bba8c00249e80861e25561cf718db803b8cbfa2d604317fdc9baa8475d`,
+63,2 Sekunden für die gesamte Serie. Das ist eine begrenzte Qualitätsprobe,
+kein Nachweis allgemeinen Sprachverständnisses und keine produktive
+Sprachabnahme. Die Schreibbestätigung ist daher unverzichtbar.
+
+**Technik:** 339 Planner-Tests gegen echte PostgreSQL-17-Testdatenbank,
+einschließlich Wiederherstellung und konkurrierender Schreibzugriffe,
+sowie echte Chrome-Proben (Offline, Sitzungswechsel, verlorene Antworten,
+isolierte persönliche Assistentenwahl) erfolgreich, Job `b8ae55ed3519`,
+Receipt `07c8e959778584c51b59e1a7595733539417a77bf969be2bc25d014b2c61084f`.
+151 Unit-Tests (18 optionale übersprungen), SQLite-Check und Ruff grün,
+Job `c70829b399e8`. Familiengewebe #88 muss mit dem gemeinsamen Vorschlagsvertrag
+ausgeliefert und abgenommen sein, bevor NABU #31 aktiviert werden kann.
+Unabhängige Reviews und produktive Geräte-/Sprachprobe bleiben ausstehend.
 
 ## Eigenständiges Gesprächs-Widget
 

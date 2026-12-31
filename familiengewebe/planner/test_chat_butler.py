@@ -24,7 +24,7 @@ from . import documents as docs
 from .calendar_devices import issue_device, revoke_device
 from .changes import render_changes
 from .chat import (
-    OperationConflict, cancel_butler_turn, create_butler_turn, mark_read_through,
+    OperationConflict, cancel_butler_turn, confirm_butler_turn, create_butler_turn, mark_read_through,
     post_message, unread_count,
 )
 from .models import (
@@ -64,6 +64,10 @@ class _StubLLM:
 
     def generate(self, prompt, *, system_prompt):
         return "Lokale Antwort", "nabu-qwen38-q3-text-renderer35:20261124"
+
+    def propose(self, prompt, *, system_prompt):
+        from tests.test_butler_engine import fixture_proposal
+        return fixture_proposal(prompt, system_prompt=system_prompt)
 
 
 class FamilyChatAndButlerTests(TestCase):
@@ -526,6 +530,87 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
             device=CalendarDevice.objects.get(member=self.alex, scope=CalendarDevice.Scope.FULL_ASSISTANT)
         )
 
+    def _confirm_proposal(self, engine, turn):
+        self.assertEqual(engine.poll_once(), 1)
+        turn.refresh_from_db()
+        self.assertEqual(turn.status, ButlerTurn.Status.NEEDS_CONFIRMATION)
+        confirm_butler_turn(self.alex, turn.pk)
+
+    def test_shared_typed_proposal_contract_never_creates_receipt_or_family_row(self):
+        client = _https_client()
+        auth = {"HTTP_AUTHORIZATION": _basic(self.login_a, self.secret_a)}
+        candidate = {"intent": "create", "kind": "shopping", "title": "Milch", "reply": ""}
+        raw = {"action": "proposal", "schema_version": 1, "reference_day": "2027-01-01",
+               "proposal": candidate}
+        denied = client.post(reverse("calendar_assistant"), data=json.dumps(raw), content_type="application/json")
+        self.assertEqual(denied.status_code, 401)
+        reply = client.post(reverse("calendar_assistant"), data=json.dumps(raw),
+                            content_type="application/json", **auth)
+        self.assertEqual(reply.status_code, 200)
+        result = reply.json()
+        self.assertFalse(result["write_authorized"])
+        self.assertTrue(result["proposal"]["needs_confirmation"])
+        self.assertEqual(result["proposal"]["fields"], {"title": "Milch"})
+        self.assertEqual(ShoppingItem.objects.count(), 0)
+        invalid = client.post(reverse("calendar_assistant"),
+                              data=json.dumps({**raw, "proposal": {**candidate, "operation_id": str(uuid4())}}),
+                              content_type="application/json", **auth)
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual(ShoppingItem.objects.count(), 0)
+
+    def test_pending_context_excludes_foreign_old_and_public_turns(self):
+        def completed(member, question, route="local", public=False):
+            return ButlerTurn.objects.create(
+                household=self.h, member=member, status=ButlerTurn.Status.COMPLETED,
+                input_text=question, reply_text="Antwort: " + question,
+                route_kind=route, allow_external_public=public,
+            )
+
+        old = completed(self.alex, "Veraltet")
+        ButlerTurn.objects.filter(pk=old.pk).update(created_at=timezone.now() - timedelta(minutes=16))
+        completed(self.nicole, "Fremder Verlauf")
+        completed(self.alex, "Externer Verlauf", route="external_public")
+        completed(self.alex, "Freigegebener Verlauf", public=True)
+        for i in range(4):
+            completed(self.alex, f"Eigener Verlauf {i}")
+        local, _ = create_butler_turn(self.alex, input_text="Und was noch?")
+        public = ButlerTurn.objects.create(
+            household=self.h, member=self.alex, status=ButlerTurn.Status.PENDING,
+            input_text="Öffentliche Frage", allow_external_public=True,
+        )
+        reply = _https_client().get(reverse("butler_pending"),
+                                    HTTP_AUTHORIZATION=_basic(self.login_a, self.secret_a))
+        self.assertEqual(reply.status_code, 200)
+        turns = {row["id"]: row for row in reply.json()["turns"]}
+        self.assertEqual(turns[str(local.pk)]["recent_private_turns"], [
+            {"question": f"Eigener Verlauf {i}", "reply": f"Antwort: Eigener Verlauf {i}"}
+            for i in range(1, 4)
+        ])
+        self.assertEqual(turns[str(public.pk)]["recent_private_turns"], [])
+        self.assertEqual(Event.objects.count(), 0)
+        self.assertEqual(ShoppingItem.objects.count(), 0)
+
+    def test_free_language_model_proposal_is_not_a_write_until_user_confirmation(self):
+        turn, _ = create_butler_turn(self.alex, input_text="Setz Milch auf die Einkaufsliste")
+        api = ButlerApiClient(self.live_server_url, self.login_a, self.secret_a, allow_loopback_http=True)
+        engine = ButlerEngine(api, llm=_StubLLM())
+        self.assertEqual(engine.poll_once(), 1)
+        turn.refresh_from_db()
+        self.assertEqual(turn.status, ButlerTurn.Status.NEEDS_CONFIRMATION)
+        self.assertEqual(ShoppingItem.objects.count(), 0)
+        client = _https_client()
+        denied = client.post(reverse("calendar_assistant"), data=json.dumps(turn.pending_action["payload"]),
+                             content_type="application/json",
+                             HTTP_X_FAMILIENGEWEBE_BUTLER_TURN=str(turn.pk),
+                             HTTP_AUTHORIZATION=_basic(self.login_a, self.secret_a))
+        self.assertEqual(denied.status_code, 409)
+        self.assertEqual(ShoppingItem.objects.count(), 0)
+        confirm_butler_turn(self.alex, turn.pk)
+        self.assertEqual(engine.poll_once(), 1)
+        turn.refresh_from_db()
+        self.assertEqual(turn.status, ButlerTurn.Status.COMPLETED)
+        self.assertEqual(ShoppingItem.objects.filter(title="Milch").count(), 1)
+
     def test_bound_payload_rejects_same_id_with_changed_fields_before_first_write(self):
         turn, _ = create_butler_turn(self.alex, input_text="Setz Milch auf die Einkaufsliste")
         client = _https_client()
@@ -589,6 +674,8 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
         self.assertEqual(ShoppingItem.objects.count(), 0)
         final, _ = create_butler_turn(self.alex, reply_to_turn_id=str(child.pk),
                                        input_text="am 2027-01-06 von 10:00 bis 11:00")
+        self._confirm_proposal(engine, final)
+        self.assertEqual(Event.objects.count(), 0)
         self.assertEqual(engine.poll_once(), 1)
         final.refresh_from_db()
         self.assertEqual(final.status, ButlerTurn.Status.COMPLETED)
@@ -598,13 +685,14 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
         turn, _ = create_butler_turn(self.alex, input_text="Setz Milch auf die Einkaufsliste")
         api = ButlerApiClient(self.live_server_url, self.login_a, self.secret_a, allow_loopback_http=True)
         engine = ButlerEngine(api, llm=_StubLLM())
+        self._confirm_proposal(engine, turn)
 
         orig_verify = engine._verify_live_turn
 
         def verify_then_concurrent_cancel(*args, **kwargs):
             ok = orig_verify(*args, **kwargs)
             self.assertTrue(ok)
-            # Cancel happens AFTER both bind_turn_action and _verify_live_turn succeeded, right before POST!
+            # Cancel happens AFTER user confirmation and the live precheck, right before POST!
             cancel_butler_turn(self.alex, turn.id)
             return ok
 
@@ -619,6 +707,8 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
     def test_b2_cancel_after_atomic_executing_commit_cannot_falsely_mark_cancelled(self):
         turn, _ = create_butler_turn(self.alex, input_text="Setz Hafermilch auf die Einkaufsliste")
         api = ButlerApiClient(self.live_server_url, self.login_a, self.secret_a, allow_loopback_http=True)
+        engine = ButlerEngine(api, llm=_StubLLM())
+        self._confirm_proposal(engine, turn)
         orig_submit = api.submit_result
 
         def cancel_before_result_post(turn_id, result):
@@ -628,7 +718,6 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
             return orig_submit(turn_id, result)
 
         api.submit_result = cancel_before_result_post
-        engine = ButlerEngine(api, llm=_StubLLM())
         self.assertEqual(engine.poll_once(), 1)
 
         turn.refresh_from_db()
@@ -640,13 +729,14 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
         t1 = Task.objects.create(owner=self.alex, title="Müll rausbringen", visibility="shared")
         turn, _ = create_butler_turn(self.alex, input_text="Hake Müll rausbringen ab")
         api1 = ButlerApiClient(self.live_server_url, self.login_a, self.secret_a, allow_loopback_http=True)
+        engine1 = ButlerEngine(api1, llm=_StubLLM())
+        self._confirm_proposal(engine1, turn)
         orig_submit = api1.submit_result
 
         def drop_result_once(turn_id, result):
             raise ButlerTransportError("simulated result delivery loss")
 
         api1.submit_result = drop_result_once
-        engine1 = ButlerEngine(api1, llm=_StubLLM())
         with self.assertRaises(ButlerTransportError):
             engine1.poll_once()
 
@@ -689,6 +779,8 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
 
         # 4. Alex supplies date + time within 5 minutes -> creates EXACTLY ONE private Zahnarzt event!
         ask_slot, _ = create_butler_turn(self.alex, input_text="am 2027-01-06 von 10:00 bis 11:00")
+        self._confirm_proposal(engine, ask_slot)
+        self.assertEqual(Event.objects.count(), 0)
         self.assertEqual(engine.poll_once(), 1)
         ask_slot.refresh_from_db()
         self.assertEqual(ask_slot.status, ButlerTurn.Status.COMPLETED)

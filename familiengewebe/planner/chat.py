@@ -17,7 +17,6 @@ from django.db import IntegrityError, transaction
 from django.db.models import Q
 from django.utils import timezone
 
-from ..butler_intents import ZONE, resolve_clarification_followup
 from .changes import enqueue_change
 from .documents import INLINE_IMAGES, MAX_DOCUMENT, delete_document, sniff, store_chat_photo
 from .models import (
@@ -39,6 +38,7 @@ ALLOWED_AUDIO_MIMES = frozenset({
 AUDIO_MIME_RE = re.compile(r"^[a-z0-9.+-]+/[a-z0-9.+-]+$", re.ASCII)
 ROUTE_LABELS = {
     "local_intent": "Direktbefehl (lokal)",
+    "local_proposal": "Lokaler Modellvorschlag",
     "local_strong": "Lokales Modell (keine Kalender-/Listenänderung)",
     "external_public": "Öffentliche Beratung (extern, keine Änderung)",
     "clarification": "Rückfrage (lokal)",
@@ -357,7 +357,7 @@ def _same_butler_payload(existing, digest):
     return bool(existing.payload_sha256) and existing.payload_sha256 == digest
 
 
-def _find_bound_clarification(member, *, reply_to_turn_id=None, text="", has_audio=False, now=None):
+def _find_bound_clarification(member, *, reply_to_turn_id=None, now=None):
     """Locate an active, non-expired clarification draft bound to this member."""
     current = now or timezone.now()
     cutoff = current - BUTLER_CLARIFICATION_TTL
@@ -379,11 +379,8 @@ def _find_bound_clarification(member, *, reply_to_turn_id=None, text="", has_aud
     draft = parent.pending_action.get("draft")
     if not isinstance(draft, dict):
         return None, None
-    if has_audio and not text:
-        return parent, draft
-    ref_day = current.astimezone(ZONE).date()
-    if resolve_clarification_followup(draft, text, today=ref_day) is None:
-        return None, None
+    # The server binds an existing draft; interpreting a spoken or written
+    # answer belongs to the single local model, never a second regex parser.
     return parent, draft
 
 
@@ -424,7 +421,7 @@ def create_butler_turn(member, *, input_text="", audio_upload=None, context_mess
             followup_action = None
             if context_message is None and not external_public:
                 parent, draft = _find_bound_clarification(
-                    member, reply_to_turn_id=reply_uuid, text=text, has_audio=audio_bytes is not None
+                    member, reply_to_turn_id=reply_uuid
                 )
                 if parent is not None and draft is not None:
                     followup_action = {
