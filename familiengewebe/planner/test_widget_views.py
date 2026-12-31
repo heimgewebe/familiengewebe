@@ -10,6 +10,7 @@ from django.test import Client, TestCase
 from django.urls import reverse
 
 from .calendar_devices import authenticate_device, issue_device, revoke_device
+from .housing import PREFIX
 from .models import CalendarDevice, CreationReceipt, Event, Household, Membership, ShoppingItem, Task
 
 
@@ -91,6 +92,64 @@ class WidgetAccessTests(TestCase):
         self.assertEqual(len(group["items"]), 50)
         self.assertTrue(group["truncated"])
         self.assertNotIn("Private hidden", {row["title"] for row in group["items"]})
+
+    def _housing_and_everyday_tasks(self):
+        # Dated entries sort first, so unfiltered they would fill the cap completely.
+        Task.objects.bulk_create([
+            Task(owner=self.ma, title=f"{PREFIX}Lead {n}", due=date(2027, 1, 2), visibility=visibility)
+            for visibility in ("shared", "private") for n in range(51)])
+        Task.objects.create(owner=self.mb, title=PREFIX + "[P] Profile")
+        Task.objects.create(owner=self.ma, title="Due later", due=date(2027, 1, 3))
+        Task.objects.create(owner=self.mb, title="Undated")
+        # Only the exact prefix marks a housing entry.
+        Task.objects.create(owner=self.ma, title="Wohnungssuche besprechen")
+        Task.objects.create(owner=self.ma, title="Own private", visibility="private")
+
+    def test_housing_entries_never_displace_tasks_in_either_widget(self):
+        self._housing_and_everyday_tasks()
+        personal = issue_device(self.a, self.ma.pk, "Tablet", scope="personal_widget")
+        shared = ["Due later", "Undated", "Wohnungssuche besprechen"]
+        for credentials, expected in (((), shared), (personal, [*shared, "Own private"])):
+            for options in ({}, {"appearance": "1", "assignment": "1"}):
+                with self.subTest(personal=bool(credentials), options=options):
+                    group = self.get(*credentials, **options).json()["tasks"]
+                    self.assertEqual([row["title"] for row in group["items"]], expected)
+                    self.assertFalse(group["truncated"])
+        # The cap and its hint now count everyday tasks only.
+        Task.objects.bulk_create([Task(owner=self.ma, title=f"Extra {n}") for n in range(47)])
+        group = self.get().json()["tasks"]
+        self.assertEqual((len(group["items"]), group["truncated"]), (50, False))
+        Task.objects.create(owner=self.ma, title="One more")
+        group = self.get().json()["tasks"]
+        self.assertEqual((len(group["items"]), group["truncated"]), (50, True))
+
+    def test_housing_entries_stay_in_every_other_projection(self):
+        self._housing_and_everyday_tasks()
+        before = list(Task.objects.order_by("pk").values())
+        self.get()
+        self.assertEqual(list(Task.objects.order_by("pk").values()), before)
+
+        def titles(group):
+            return [row["title"] for row in group["items"]]
+
+        def read(scope, name, **query):
+            raw = b64encode(":".join(issue_device(self.a, self.ma.pk, scope, scope=scope)).encode()).decode()
+            return Client().get(reverse(name), query, secure=True, HTTP_AUTHORIZATION="Basic " + raw).json()
+
+        window = {"from": "2027-01-02", "days": "7"}
+        self.assertTrue(all(title.startswith(PREFIX)
+                            for title in titles(read("assistant", "assistant_access", **window)["tasks"])))
+        self.assertEqual(titles(read("personal_full", "calendar_assistant", kind="task", q="Lead 50")),
+                         [PREFIX + "Lead 50"] * 2)
+        self.client.force_login(self.a)
+        web = self.client.get(reverse("snapshot", args=[self.h.pk]), window, secure=True).json()["tasks"]
+        self.assertTrue(web["truncated"])
+        self.assertIn(PREFIX + "Lead 0", titles(web))
+        board = reverse("dashboard", args=[self.h.pk])
+        self.assertContains(self.client.get(board, {"section": "wohnungssuche", "q": "Lead 50"}, secure=True), "Lead 50")
+        # A stored deadline still shows up on its day in the calendar.
+        self.assertContains(self.client.get(board, {"section": "calendar", "from": "2027-01-02"}, secure=True),
+                            PREFIX + "Lead 0")
 
     def test_private_events_require_owner_opt_in_for_one_personal_credential(self):
         day = date(2027, 1, 2)

@@ -167,7 +167,8 @@ Keine Zusatzabhängigkeit und keine Änderung am Server notwendig.
 ### Scriptable V7 und direkte Listenansicht
 
 V7 priorisiert datierte offene Aufgaben (überfällig, heute, später; ohne Frist
-zuletzt) vor der 50er-Grenze im vorhandenen Snapshot. Überfällige Einträge
+zuletzt) vor der 50er-Grenze im vorhandenen Snapshot. Einträge der
+Wohnungssuche zählen dabei nicht mit (docs/api.md). Überfällige Einträge
 haben einen sichtbaren Warnmarker. Abgelaufene Uhrzeittermine bleiben
 vorhanden, werden aber zurückgenommen; nur bei vollständiger Kalenderprojektion
 wird der nächste bevorstehende Uhrzeittermin hervorgehoben. Der Zeitstempel

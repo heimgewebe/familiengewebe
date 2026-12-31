@@ -107,7 +107,8 @@ def widget_snapshot(request):
         device__revoked_at__isnull=True, device__member__active=True, device__member__user__is_active=True,
     ).exists()
     return shared_snapshot(request, member, own_private_tasks=personal,
-                           own_private_events=own_private_events, include_assignment=request.GET.get("assignment") == "1")
+                           own_private_events=own_private_events, include_assignment=request.GET.get("assignment") == "1",
+                           omit_housing=True)
 
 
 # --- Assistant (shared create/complete, optionally own private events) -----
