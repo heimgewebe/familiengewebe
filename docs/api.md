@@ -315,6 +315,15 @@ event_id statt eines zweiten Termins. 400 `invalid_fields` nennt die
 Feldfehler, 409 Konflikt bei gleicher Operations-ID mit anderen Angaben,
 413 zu groß.
 
+### Wohnungssuche im Geräte-Widget
+
+`GET /api/v1/widget/snapshot/` lässt Einträge der Wohnungssuche (dieselbe
+Erkennung wie die Ansicht, `housing.IS_LEAD`) aus `tasks` weg, vor Sortierung,
+50er-Grenze und `truncated`. Das gilt für gemeinsame und persönliche Widgets
+und auch für Einträge mit Frist: Diese stehen weiterhin in der Wohnungssuche,
+in Heute und im Kalender der App. Assistenten-Zugänge, Offline-Ansicht und
+Briefing enthalten sie unverändert.
+
 ### Optionale Zuständigkeit im Geräte-Widget
 
 Nur `GET /api/v1/widget/snapshot/?assignment=1` erweitert die bereits autorisierten,

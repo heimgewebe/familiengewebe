@@ -11,6 +11,8 @@ from .services import visible
 
 PREFIX = "Wohnungssuche · "
 PROFILE_PREFIX = PREFIX + "[P] "
+# The one definition of a housing entry, for the housing view and for lists that leave them out.
+IS_LEAD = Q(title__startswith=PREFIX)
 STRATEGIES = {
     "K": ("short", "Kurzfristig · Verfügbarkeit prüfen"),
     "L": ("long", "Langfristig"),
@@ -29,7 +31,7 @@ validate = URLValidator(schemes=["https"])
 
 
 def leads(member):
-    return visible(Task, member).filter(title__startswith=PREFIX)
+    return visible(Task, member).filter(IS_LEAD)
 
 
 def strategy_match(*codes):

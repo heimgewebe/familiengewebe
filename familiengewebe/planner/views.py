@@ -23,7 +23,7 @@ from .pwa_views import offline_binding
 from .appearance import appearance_requested, attach_plan_list_appearance
 from .document_views import event_context
 from .stale import stale_page
-from .housing import leads, search_context
+from .housing import IS_LEAD, leads, search_context
 from .documents import can_view_event
 
 
@@ -549,7 +549,7 @@ def _daily_plan(member, start, end, events, projection, *, shared_only):
     return result
 
 
-def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks=False, own_private_events=False, calendar_only=False, query="", include_task_deadlines=False, include_day_plan=False, include_assignment=False):
+def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks=False, own_private_events=False, calendar_only=False, query="", include_task_deadlines=False, include_day_plan=False, include_assignment=False, omit_housing=False):
     """Shared projection with separately authorized, opt-in personal categories."""
     try:
         start, end = _window(request, snapshot=True)
@@ -594,6 +594,9 @@ def shared_snapshot(request, member, *, offline_editing=False, own_private_tasks
             attach_plan_list_appearance(result, member, shared_only=not own_private_events)
         return JsonResponse(result)
     tasks = ordered_tasks(member, shared_only=not own_private_tasks).filter(done=False)
+    if omit_housing:
+        # Before the cap: many housing entries must not displace the everyday tasks.
+        tasks = tasks.exclude(IS_LEAD)
     shopping = visible(ShoppingItem, member, shared_only=True).filter(done=False).select_related("owner")
     response = JsonResponse({"schema_version": 1, "from": start, "to_exclusive": end, "display_zone": "Europe/Berlin",
         "events": projected,
