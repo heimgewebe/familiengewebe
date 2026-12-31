@@ -509,24 +509,25 @@ function measureItem(item, format, font, bullet) {
   item.sizes = item.sizes || {};
   if (item.sizes[font]) return item.sizes[font];
   const mark = itemMark(item,bullet), label = format(item), plain = assignmentTitle(item);
-  return item.sizes[font] = {mark, label, width:textWidth(label,font,true),
+  const measure = text => ({label:text, width:textWidth(text,font,true),
+    word:Math.max(...text.split(' ').map(w => textWidth(w,font,true)))});
+  return item.sizes[font] = {mark, ...measure(label),
     // Two mark gaps: the chip ends with a flexible spacer.
     overhead:2*TASK_INSET + textWidth(mark,font,true) + 2*MARK_GAP,
-    word:Math.max(...label.split(' ').map(w => textWidth(w,font,true))),
     // A quantity is dropped before an article name wraps.
-    short:format === formatShoppingLine ? {label:plain, width:textWidth(plain,font,true)} : null};
+    short:format === formatShoppingLine ? measure(plain) : null};
 }
 function planTasks(items, width, budget, format = formatTaskLine, font = 12, bullet = '•') {
   const rows = [];
   let height = 0, shown = 0, shortened = 0, missed = 0;
   for (const item of items) {
     const size = measureItem(item,format,font,bullet), {mark, overhead} = size, urgent = isUrgent(item);
-    const {label, width:labelWidth} = size.short && size.width+overhead > width ? size.short : size;
+    const {label, width:labelWidth, word} = size.short && size.width+overhead > width ? size.short : size;
     const ideal = labelWidth+overhead;
     let lines = ideal <= width ? 1 : wrappedLines(label,width-overhead,font,true);
     const gap = rows.length ? ROW_GAP : 0;
     // No break inside a word where a wider column could keep it whole.
-    const tooLong = lines > (urgent ? 5 : 3) || lines > 1 && size.word+overhead > width && width < 240, tooHigh = height+gap+rowHeight(lines,font) > budget;
+    const tooLong = lines > (urgent ? 5 : 3) || lines > 1 && word+overhead > width && width < 240, tooHigh = height+gap+rowHeight(lines,font) > budget;
     const chip = {label, mark, lines, width:Math.min(ideal,width), urgency:item.urgency, appearance:item.appearance, assignment:item.assignment};
     // Dated tasks stay in order; everything else may fill an earlier gap.
     let row = !tooLong && (item.date ? rows.slice(-1) : rows).find(r => r.lines === lines && r.used+TASK_GAP+chip.width <= width);

@@ -427,6 +427,9 @@ test('a title without room is counted, not cut; gaps are filled without reorderi
   const p=plan([impossible,{title:'Kurzer Eintrag'},{title:'Noch ein kurzer Eintrag'}],240,80);
   assert.deepEqual(json(p.rows.flatMap(r=>r.items.map(i=>i.label))),['Kurzer Eintrag','Noch ein kurzer Eintrag']);
   assert.equal(p.shown,2);
+  const article={title:'Frische Vollmilch',quantity:'Familienpackung'};
+  const narrow=api.planTasks([article],115,80,api.formatShoppingLine,12,'–');
+  assert.deepEqual(json(narrow.rows[0].items.map(i=>[i.label,i.lines])),[['Frische Vollmilch',2]],'a dropped quantity no longer counts');
   const long='Eine deutlich längere Aufgabe hier', dated=t=>({title:t,date:'2026-04-02',urgency:'later'});
   const free=plan([{title:'Kurz'},{title:long},{title:'Rest'}],300,80);
   assert.deepEqual(json(free.rows.map(r=>r.items.map(i=>i.label))),[['Kurz','Rest'],[long]]);
