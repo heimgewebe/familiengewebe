@@ -256,6 +256,36 @@ etwa alle 15 bis 60 Minuten. Noch kürzere Abstände würden dieses Kontingent n
 früher verbrauchen. Die Abrufzeit steht jetzt auch dann im Widget, wenn weitere
 Termine nicht hineinpassen.
 
+### Scriptable V13 – ein Höhenbudget für das ganze Widget
+
+V13 ersetzt die Flächenregeln aus V11 bis V12.9. Es gibt keine festen
+Kalenderhöhen und keine festen Zeilenzahlen mehr:
+
+- Die Tagesleiste ist genau so hoch wie ihr vollster sichtbarer Tag. Andere
+  Tage zeigen weitere Einträge, soweit diese Höhe ohnehin da ist.
+- Titel dürfen schmaler umbrechen, wenn dadurch ein weiterer Tag vollständig
+  passt. Wörter bleiben ganz; nur ein einzelnes sehr langes Wort kann brechen.
+  Breite, die für keinen weiteren Tag reicht, wird auf die Tage verteilt.
+- Der ganze Rest gehört den Listen. Zeilen werden in Punkten gerechnet, die
+  Aufteilung zwischen Aufgaben und Einkäufen folgt dem Inhalt. Kurze Einträge
+  ohne Frist füllen Lücken in früheren Zeilen, Aufgaben mit Frist behalten
+  ihre Reihenfolge. Überfällige und heutige Aufgaben gehen vor.
+- Die Abrufzeit steht im Listenkopf und braucht nur dann eine eigene Zeile,
+  wenn sie dort nicht hineinpasst. Je Tag und je Liste gibt es höchstens eine
+  Restanzahl (`+4 weitere`, bei wenig Platz `+4`).
+
+Ein voller einzelner Tag verdrängt die Listen nicht: Jeder weitere Eintrag
+desselben Tages zählt weniger als ein zusätzlicher Listentitel. Sehr lange
+Kalendertitel enden nach vier Zeilen, auf kleinen und mittleren Widgets nach
+ein bis zwei. Dort wird auch eine dringende erste Aufgabe eher gekürzt als
+weggelassen.
+
+Apples Größentabelle nennt neuere Bildschirme nicht, etwa das iPad Pro M4.
+Sie verwenden jetzt die nächstkleinere gelistete Größe statt eines knappen
+Pauschalwerts. Textbreiten und Zeilenhöhen bleiben Schätzungen mit Reserve,
+weil Scriptable keine Textmessung anbietet. Die sichtbare Abnahme erfolgt
+weiterhin auf dem Gerät.
+
 ### Zuständigkeit (Scriptable V12.7)
 
 Aufgaben und Einkäufe zeigen den Namen des Zuständigen und dessen aktuell

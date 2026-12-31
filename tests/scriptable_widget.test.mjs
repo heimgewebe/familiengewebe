@@ -11,7 +11,7 @@ class Stack {
   constructor() { this.children = []; this.spacing = 0; }
   addStack() { const s = new Stack(); this.children.push(s); return s; }
   addText(text) { const t = { text, leftAlignText() { this.leftAligned = true; } }; this.children.push(t); return t; }
-  addSpacer() {}
+  addSpacer(size) { this.children.push({spacer:size ?? 0}); }
   layoutHorizontally() { this.horizontal = true; }
   layoutVertically() { this.horizontal = false; }
   centerAlignContent() {}
@@ -26,7 +26,7 @@ const ctx = vm.createContext({
   Device: { screenSize: () => ({width:820,height:1180}) },
   Keychain: { contains: k => keychain.has(k), get: k => keychain.get(k) }
 });
-vm.runInContext(body + '\nthis.api={nextRefresh, project, planDays, planTasks, listPlans, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, dayCellPlan, adaptiveMetrics, listRowBudget, orderedEvents, formatTaskLine, fetchSnapshot, berlinDate, listRowHeight, minimumDayWidth};', ctx);
+vm.runInContext(body + '\nthis.api={nextRefresh, project, planDays, planTasks, planLists, planLayout, measureCell, makeWidget, widgetMetrics, formatShoppingLine, overflowText, loadConfig, endpoint, credentials, dayEntries, textWidth, wrappedLines, lineHeight, rowHeight, orderedEvents, formatTaskLine, fetchSnapshot, berlinDate};', ctx);
 const api = ctx.api;
 const now = new Date('2026-03-29T10:00:00Z'); // Berlin DST transition
 const group = (items = [], truncated = false) => ({items,truncated});
@@ -35,8 +35,50 @@ const snapshot = (events=[], tasks=[], shopping=[], shoppingTruncated=false) => 
   schema_version:1, display_zone:'Europe/Berlin', from:'2026-03-29', to_exclusive:'2026-04-05',
   events:group(events), tasks:group(tasks), shopping:group(shopping,shoppingTruncated)
 });
-const labels = node => node.children ? node.children.flatMap(labels) : [node.text];
+const labels = node => node.children ? node.children.flatMap(labels) : 'text' in node ? [node.text] : [];
 const widget = (data, family) => api.makeWidget({home:'https://example.invalid/'},data,null,family);
+const IPAD = {width:820,height:1180}, IPHONE = {width:393,height:852};
+const onScreen = (screen, run) => {
+  const old = ctx.Device.screenSize; ctx.Device.screenSize = () => screen;
+  try { return run(); } finally { ctx.Device.screenSize = old; }
+};
+// Height of the drawn stacks, independent of the planner's own sums: every
+// text at its full line limit plus the padding, spacing and spacers drawn.
+const drawnHeight = node => {
+  if ('spacer' in node) return node.spacer;
+  if ('text' in node) return node.lineLimit*api.lineHeight(node.font);
+  const [top,,bottom] = node.padding || [0,0,0], inner = node.children.map(drawnHeight);
+  const content = node.horizontal ? Math.max(0,...inner) : inner.reduce((a,b)=>a+b,0)+node.spacing*Math.max(0,inner.length-1);
+  return node.size && node.size.height ? node.size.height : top+bottom+content;
+};
+const cellContent = cell => drawnHeight({...cell,size:null,spacing:cell.spacing,children:cell.children.filter(c=>!('spacer' in c))});
+const checkLayout = (d, family, screen, note = '') => {
+  const plan = api.planLayout(d,family,screen), {calendar, lists, box} = plan;
+  const w = onScreen(screen,()=>widget(d,family));
+  assert.equal(calendar.cells.reduce((n,c)=>n+c.width,0)+4*(calendar.cells.length-1),box.width,note+' strip ends flush');
+  assert.ok(lists,note+' lists keep room');
+  assert.ok(drawnHeight(w)<=box.height+16,note+' nothing drawn below the widget');
+  const cells = w.children[0].children;
+  assert.equal(Math.max(...cells.map(cellContent)),calendar.height,note+' strip is as tall as its fullest day');
+  for (const cell of calendar.cells) for (const chip of cell.chips || []) {
+    const word = Math.max(...chip.entry.title.split(' ').map(t=>api.textWidth(t,11,true)));
+    assert.ok(Math.min(150,word,box.width-18)<=cell.width-18,note+' whole words in the calendar');
+  }
+  const texts = labels(w);
+  calendar.cells.forEach((cell,i)=>{
+    const hidden = api.dayEntries(cell.day).length-(cell.chips || []).length;
+    assert.deepEqual(labels(cells[i]).filter(t=>/^\+\d+ weitere$/.test(t)),hidden?[`+${hidden} weitere`]:[],note+' exact count per day');
+  });
+  for (const spec of lists.specs) {
+    const hidden = spec.items.length-spec.plan.shown;
+    assert.equal(spec.plan.rows.reduce((n,row)=>n+row.items.length,0),spec.plan.shown);
+    assert.ok(spec.plan.rows.every(row=>row.used<=spec.width));
+    const at = texts.indexOf(spec.title), count = texts[at+1];
+    assert.equal(texts.lastIndexOf(spec.title),at);
+    assert.equal(count.replace(' weitere',''),spec.truncated?`≥${hidden+1}`:hidden?`+${hidden}`:String(spec.items.length),note+' one count per list');
+  }
+  return plan;
+};
 const json = x => JSON.parse(JSON.stringify(x));
 
 test('open shopping titles and optional quantities, done rows excluded', () => {
@@ -72,9 +114,8 @@ test('task deadlines projected on their day; events preserved, no extra event re
 });
 test('empty shopping consumes no column; keep existing tasks and widget identity behavior', () => {
   const d=api.project(snapshot([], [{title:'Testaufgabe',due:null}]),now);
-  const plan=api.listPlans(d,685,4);
-  assert.equal(plan.length,1);
-  assert.equal(plan[0].width,685);
+  const {specs}=api.planLayout(d,'extraLarge',IPAD).lists;
+  assert.deepEqual(json(specs.map(s=>[s.kind,s.width])),[['tasks',689]]);
   const w=widget(d,'extraLarge');
   assert.ok(labels(w).includes('Aufgaben'));
   assert.ok(labels(w).includes('Testaufgabe'));
@@ -82,30 +123,20 @@ test('empty shopping consumes no column; keep existing tasks and widget identity
   assert.equal(w.url,'https://example.invalid/');
   assert.ok(+w.refreshAfterDate-Date.now()>14*60000);
 });
-test('large, medium, small and extraLarge retain visible labels, bounded row units and widths', () => {
+
+test('large, medium, small and extraLarge retain visible labels within one height budget', () => {
   const tasks=Array.from({length:50},(_,i)=>({title:'Aufgabe '+i+' '+ 'W'.repeat(i%3===0?145:5),due:null}));
   const shopping=Array.from({length:50},(_,i)=>({title:'Artikel '+i+' '+ 'Ä'.repeat(i%4===0?135:4),quantity:'M'.repeat(100)}));
   const d=api.project(snapshot([],tasks,shopping,true),now);
-  for (const screen of [{width:820,height:1180},{width:768,height:1024}]) {
+  for (const screen of [IPAD,{width:768,height:1024}]) {
     for (const family of ['extraLarge','large','medium','small']) {
-      const m=api.widgetMetrics(family,screen);
-      const cells=api.planDays(d.days,m.width);
-      assert.ok(cells.reduce((n,c)=>n+c.width,0)+4*(cells.length-1)<=m.width);
-      const rows=family==='medium'?1:Math.min(m.taskRows,4);
-      if (rows) {
-        const plans=api.listPlans(d,m.width,rows);
-        assert.equal(plans.length,2);
-        assert.equal(plans.reduce((n,x)=>n+x.width,0)+8,m.width);
-        for (const spec of plans) {
-          assert.ok(spec.plan.shown>=1);
-          assert.ok(spec.plan.shown<50);
-          assert.ok(spec.plan.rows.reduce((n,row)=>n+row.lines,0)<=rows);
-          for (const row of spec.plan.rows) {
-            assert.ok(row.used<=spec.width);
-          }
-        }
+      const {lists,box}=checkLayout(d,family,screen,family);
+      if (family!=='small') {
+        assert.equal(lists.specs.length,2);
+        if (lists.layout==='horizontal') assert.equal(lists.specs.reduce((n,x)=>n+x.width,0)+8,box.width);
       }
-      const texts=labels(widget(d,family));
+      for (const spec of lists.specs) assert.ok(spec.plan.shown>=1 && spec.plan.shown<50);
+      const texts=onScreen(screen,()=>labels(widget(d,family)));
       assert.ok(texts.some(x=>x.startsWith('Einkäufe')));
       assert.ok(texts.some(x=>x.startsWith('Artikel ')));
       assert.ok(texts.some(x=>x.includes('≥')));
@@ -114,6 +145,7 @@ test('large, medium, small and extraLarge retain visible labels, bounded row uni
     }
   }
 });
+
 test('truncation means at least one more, never an exact fabricated total',()=>{
   assert.equal(api.overflowText(0,true),'≥1 weitere');
   assert.equal(api.overflowText(4,true),'≥5 weitere');
@@ -153,25 +185,22 @@ test('urgent tasks precede undated tasks, today is explicit, timestamp is fetch 
   assert.ok(texts.includes(stamp));
 });
 
-test('sparse calendar yields space to lists only within the existing height budget',()=>{
-  const tasks=Array.from({length:50},(_,i)=>({title:'Aufgabe '+i+' '+ 'W'.repeat(50),due:null}));
-  const screen={width:820,height:1180};
-  for (const family of ['extraLarge','large']) {
-    const data=api.project(snapshot([],tasks),now);
-    const base=api.widgetMetrics(family,screen), chosen=api.adaptiveMetrics(data,family,screen);
-    assert.ok(chosen.height<base.height);
-    assert.ok(chosen.taskRows>4);
-    const rowHeight=chosen.listStyle ? api.listRowHeight(chosen.listStyle.font) : 28;
-    assert.ok(chosen.height+rowHeight*chosen.taskRows+(chosen.listStyle?8:0)<=base.height+28*4);
-    assert.ok(api.listPlans(data,chosen.width,chosen.taskRows,chosen.listStyle)[0].plan.shown>api.listPlans(data,base.width,4,chosen.listStyle)[0].plan.shown);
-    const dense=api.project(snapshot([allDay('Erster','2026-03-29','2026-03-30'),allDay('Zweiter','2026-03-29','2026-03-30')],tasks),now);
-    const full=api.adaptiveMetrics(dense,family,screen);
-    assert.ok(api.dayCellPlan(full.height,2).limit>=1);
-    assert.ok(api.dayCellPlan(full.height,2).requiredHeight<=full.height);
-    assert.ok(full.height+full.taskRows*api.listRowHeight(full.listStyle.font)+8<=base.height+28*4);
+test('rows follow the free height: an emptier calendar gives lists more, and no further row would fit',()=>{
+  const tasks=Array.from({length:50},(_,i)=>({title:'Aufgabe Nummer '+(10+i),due:null}));
+  const events=n=>Array.from({length:n},(_,i)=>allDay('Termin '+i,'2026-03-29','2026-03-30'));
+  for (const screen of [IPAD,IPHONE]) for (const family of screen===IPAD?['extraLarge','large']:['large']) {
+    const shown=[0,1,3].map(n=>{
+      const {calendar,lists,box}=checkLayout(api.project(snapshot(events(n),tasks),now),family,screen,family+n);
+      const [spec]=lists.specs;
+      assert.ok(spec.plan.shown<50);
+      const free=box.height-calendar.height-6-lists.height;
+      assert.ok(free<api.rowHeight(1,lists.font)+4,`${family}: ${free} pt left although titles are hidden`);
+      return {shown:spec.plan.shown,height:calendar.height};
+    });
+    assert.ok(shown[0].shown>=shown[1].shown && shown[1].shown>=shown[2].shown && shown[0].shown>shown[2].shown);
+    assert.ok(shown[0].height<shown[1].height && shown[1].height<shown[2].height);
   }
-  const sparse=api.project(snapshot([],[]),now);
-  assert.equal(api.adaptiveMetrics(sparse,'extraLarge',screen).height,70);
+  assert.equal(api.planLayout(api.project(snapshot(),now),'extraLarge',IPAD).calendar.height,53);
 });
 
 test('open end shows ab and never expires early',()=>{
@@ -210,69 +239,66 @@ test('list tap targets are credential-free same-origin and small retains one tar
 });
 
 
-test('sparse real-world shape uses compact readable lists without changing calendar or links',()=>{
+test('sparse real-world shape uses readable lists, complete titles and section links',()=>{
   const raw={...snapshot([],[
     {title:'Fällige Aufgabe',due:'2026-04-03'},{title:'Zweite Aufgabe'},{title:'Dritte Aufgabe'}
   ],[{title:'Erster Artikel'},{title:'Zweiter Artikel'},{title:'Dritter Artikel'}]),
     to_exclusive:'2026-04-29'};
-  const d=api.project(raw,now),screen={width:820,height:1180};
-  const m=api.adaptiveMetrics(d,'extraLarge',screen);
-  const base=api.widgetMetrics('extraLarge',screen);
-  assert.ok(m.listStyle.font>=13 && m.listStyle.font<=14);
-  assert.equal(m.listStyle.stacked,false);
-  assert.ok(m.height<=118 && api.dayCellPlan(m.height,1).limit===1);
-  assert.ok(m.height+api.listRowHeight(m.listStyle.font)*m.taskRows+8<=base.height+28*4);
-  assert.deepEqual(json(api.planDays(d.days,m.width)),json(api.planDays(d.days,base.width)));
-  const specs=api.listPlans(d,m.width,m.taskRows,m.listStyle);
-  assert.deepEqual(json(specs.map(s=>s.plan.shown)),[3,3]);
-  for (const spec of specs) {
-    for (const row of spec.plan.rows) {
-      assert.ok(row.used<=spec.width);
-      assert.ok(row.items.every(item=>item.width<spec.width));
-    }
-  }
-  const w=widget(d,'extraLarge');
+  const d=api.project(raw,now), {lists,calendar}=checkLayout(d,'extraLarge',IPAD);
+  assert.equal(lists.font,14);
+  assert.ok(calendar.cells.length>=12,'empty days leave room for later ones');
+  assert.deepEqual(json(lists.specs.map(s=>s.plan.shown)),[3,3]);
+  assert.ok(lists.specs.every(s=>s.plan.rows.every(row=>row.lines===1)));
   const nodes=node=>node.children?[node,...node.children.flatMap(nodes)]:[node];
-  const all=nodes(w);
-  assert.ok(all.some(n=>n.text==='03.04. · Fällige Aufgabe' && n.font===m.listStyle.font));
+  const all=nodes(widget(d,'extraLarge'));
+  assert.ok(all.some(n=>n.text==='03.04. · Fällige Aufgabe' && n.font===14));
   assert.ok(all.some(n=>n.text==='Fällig'));
-  assert.ok(all.some(n=>n.text==='Zweiter Artikel' && n.font===m.listStyle.font));
+  assert.ok(all.some(n=>n.text==='Zweiter Artikel' && n.font===14));
   assert.ok(all.some(n=>n.url==='https://example.invalid/?section=tasks'));
   assert.ok(all.some(n=>n.url==='https://example.invalid/?section=shopping'));
 });
 
-test('demand layout keeps actual entries readable, bounds height and reports overflow across sparse and busy calendars',()=>{
-  const screen={width:820,height:1180};
-  for (const family of ['extraLarge','large']) {
-    for (const eventCount of [0,1,3]) {
-      for (const size of [1,3,7,30,50]) {
-        const events=Array.from({length:eventCount},(_,i)=>allDay('Termin '+i,'2026-03-29','2026-03-30'));
-        const tasks=Array.from({length:size},(_,i)=>({title:'Aufgabe '+i+' '+ 'W'.repeat(i%2?7:45)}));
-        const shopping=Array.from({length:size},(_,i)=>({title:'Artikel '+i+' '+ 'Ä'.repeat(i%3?5:70)}));
-        const d=api.project(snapshot(events,tasks,shopping,size===50),now);
-        const b=api.widgetMetrics(family,screen),m=api.adaptiveMetrics(d,family,screen);
-        const density=Math.max(...api.planDays(d.days,b.width).map(c=>api.dayEntries(c.day).length));
-        const chosen=api.listPlans(d,m.width,m.taskRows,m.listStyle);
-        const rowHeight=api.listRowHeight(m.listStyle.font);
-        const extra=m.listStyle.layout==='vertical'?24:(b.width<360?16:8);
-        assert.ok(m.height+m.taskRows*rowHeight+extra<=b.height+28*4);
-        if (density===0) assert.equal(m.height,70);
-        if (density===1) assert.ok(m.height<=118 && api.dayCellPlan(m.height,1).limit===1);
-        if (density>1) {
-          const dayPlan=api.dayCellPlan(m.height,density);
-          assert.ok(dayPlan.limit>=1 && dayPlan.requiredHeight<=m.height);
-        }
-        const rowUnits=chosen.map(s=>s.plan.rows.reduce((n,row)=>n+row.lines,0));
-        if(m.listStyle.layout==='vertical') assert.ok(rowUnits.reduce((a,b)=>a+b,0)<=m.taskRows);
-        else assert.ok(rowUnits.every(n=>n<=m.taskRows));
-        for (const spec of chosen) {
-          assert.ok(spec.plan.rows.every(row=>row.used<=spec.width));
-          assert.ok(spec.plan.rows.flatMap(row=>row.items).every(item=>item.lines<=3));
-          if(spec.plan.shown<spec.items.length) assert.ok(api.overflowText(spec.items.length-spec.plan.shown,spec.truncated).includes('weitere'));
-        }
-      }
+test('planned and drawn layout agree for sparse, busy and packed calendars in every size',()=>{
+  const names=['Müll','Klavierunterricht','Elternabend in der Grundschule','Geburtstagsgeschenk besorgen'];
+  const on=(i,o)=>{ const a=new Date(Date.parse('2026-03-29T00:00:00Z')+o*86400000), b=new Date(+a+86400000);
+    return allDay(names[i%4],a.toISOString().slice(0,10),b.toISOString().slice(0,10)); };
+  const calendars={empty:[],today:[0,1,2,3,4,5].map(i=>on(i,0)),later:[on(2,1),on(3,1),on(1,4)],
+    packed:Array.from({length:45},(_,i)=>on(i,i%15))};
+  for (const [screen,families] of [[IPAD,['extraLarge','large','medium','small']],[{width:1032,height:1376},['extraLarge']],
+    [IPHONE,['large','medium','small']],[{width:320,height:568},['large','medium','small']]]) {
+    for (const family of families) for (const [name,events] of Object.entries(calendars)) for (const size of [0,1,7,50]) {
+      const tasks=Array.from({length:size},(_,i)=>({title:names[(i+1)%4]+' '+i,due:i<2?'2026-03-'+(28+i):null}));
+      const shopping=Array.from({length:size},(_,i)=>({title:'Artikel '+i,quantity:i%3?'':'2 Packungen'}));
+      const d=api.project({...snapshot(events,tasks,shopping,size===50),to_exclusive:'2026-04-29'},now);
+      const {lists}=checkLayout(d,family,screen,`${screen.width} ${family} ${name} ${size}`);
+      // The smallest iPhone's small widget has no room for a row below a busy day.
+      if (size && !(screen.width===320 && family==='small')) for (const spec of lists.specs) assert.ok(spec.plan.shown>0,`${family} ${name} ${size} shows ${spec.kind}`);
     }
   }
+});
+
+test('overdue and today tasks are never displaced by shorter ones',()=>{
+  const tasks=[{title:'Steuerunterlagen vollständig sortieren',due:'2026-03-27'},{title:'Müll rausbringen',due:'2026-03-29'},
+    ...Array.from({length:12},(_,i)=>({title:'Kurz '+i}))];
+  const d=api.project(snapshot([],tasks,Array.from({length:12},(_,i)=>({title:'Artikel '+i}))),now);
+  for (const [screen,family] of [[IPAD,'extraLarge'],[IPAD,'large'],[IPHONE,'large'],[IPHONE,'medium']]) {
+    const spec=checkLayout(d,family,screen,family).lists.specs.find(s=>s.kind==='tasks');
+    assert.equal(spec.plan.rows[0].items[0].urgency,'overdue',family);
+    if (family!=='medium') assert.equal(spec.plan.rows.flatMap(r=>r.items).filter(i=>['overdue','today'].includes(i.urgency)).length,2,family);
+  }
+});
+
+test('spare width goes to a further day and hidden entries use height that is already there',()=>{
+  const d=api.project({...snapshot([allDay('Elternabend in der Grundschule','2026-03-29','2026-03-30'),
+    allDay('Silvester bei Oma','2026-03-31','2026-04-01'),allDay('Neujahr','2026-04-01','2026-04-02')]),to_exclusive:'2026-04-29'},now);
+  const wide=api.planDays(d.days,320,{cap:148}), narrow=api.planDays(d.days,320,{cap:60});
+  assert.ok(narrow.cells.length>wide.cells.length,'narrower wrapped titles make room for later days');
+  const chosen=api.planLayout(d,'large',IPHONE).calendar;
+  assert.ok(chosen.cells.length>=4);
+  const busy=api.project(snapshot([allDay('Sehr langer Termin über mehrere Zeilen','2026-03-29','2026-03-30'),
+    allDay('Yoga','2026-03-30','2026-03-31'),allDay('Chor','2026-03-30','2026-03-31')]),now);
+  const {cells}=api.planDays(busy.days,200,{cap:60,limit:1});
+  assert.equal(cells[1].chips.length,2);
 });
 
 test('optional personal colors and time-critical importance are independent; old API is neutral',()=>{
@@ -349,10 +375,11 @@ test('request redraw at the nearest important edge without postponing the regula
   assert.equal(+api.nextRefresh(null,+now,true),+now+5*60000);
 });
 
-test('V12 scales the iPad calendar and lists to the known canvas, including landscape',()=>{
+test('scales to the known canvas including landscape; unlisted screens use the next smaller one',()=>{
   const sizes=[
-    [768,1024,604],[810,1080,639],[820,1180,685],[834,1194,685],
-    [1024,1366,765],[1192,1590,830]
+    [768,1024,608],[810,1080,643],[820,1180,689],[834,1194,689],
+    [1024,1366,769],[1192,1590,834],
+    [834,1210,689],[1032,1376,769] // iPad Pro M4, not in Apple's table
   ];
   const d=api.project({...snapshot([],Array.from({length:6},(_,i)=>({title:'Aufgabe '+i})),
     Array.from({length:3},(_,i)=>({title:'Artikel '+i}))),to_exclusive:'2026-04-29'},now);
@@ -360,115 +387,81 @@ test('V12 scales the iPad calendar and lists to the known canvas, including land
     const base=api.widgetMetrics('extraLarge',{width,height});
     assert.equal(base.width,expected);
     assert.deepEqual(json(base),json(api.widgetMetrics('extraLarge',{width:height,height:width})));
-    const m=api.adaptiveMetrics(d,'extraLarge',{width,height});
-    assert.equal(m.height,70,'empty dates do not reserve height needed for lists');
-    const cells=api.planDays(d.days,m.width);
-    assert.ok(cells.reduce((sum,c)=>sum+c.width,0)+4*(cells.length-1)<=m.width);
-    const specs=api.listPlans(d,m.width,m.taskRows,m.listStyle);
-    if(m.listStyle.layout==='vertical') assert.ok(specs.every(s=>s.width===m.width));
-    else assert.equal(specs.reduce((sum,s)=>sum+s.width,0)+8,m.width);
-    assert.ok(specs.every(s=>s.plan.shown===s.items.length));
+    const {calendar,lists}=checkLayout(d,'extraLarge',{width,height});
+    assert.equal(calendar.height,53,'empty dates do not reserve height needed for lists');
+    assert.ok(lists.specs.every(s=>s.plan.shown===s.items.length));
   }
+  assert.deepEqual(json(api.widgetMetrics('large',{width:402,height:874})),json(api.widgetMetrics('large',IPHONE)));
+  assert.ok(api.widgetMetrics('large',{width:300,height:500}).width>0);
 });
 
-test('V12 preserves bounded iPhone widgets and gives larger phones usable width',()=>{
+test('bounded iPhone widgets give larger phones usable width',()=>{
   for(const [width,height,small,medium,largeHeight] of [
     [320,568,141,292,311],[375,812,155,329,345],
     [390,844,158,338,354],[414,896,169,360,379],[430,932,170,364,382]
   ]) {
-    const screen={width,height}, s=api.widgetMetrics('small',screen),
-      m=api.widgetMetrics('medium',screen), l=api.widgetMetrics('large',screen);
-    assert.equal(s.width,small-28); assert.equal(m.width,medium-28);
-    assert.equal(l.width,medium-28);
-    assert.ok(l.height+28*4+16<=largeHeight);
+    const screen={width,height}, size=f=>json(api.widgetMetrics(f,screen));
+    assert.deepEqual(size('small'),{width:small-26,height:small-20});
+    assert.deepEqual(size('medium'),{width:medium-26,height:small-20});
+    assert.deepEqual(size('large'),{width:medium-26,height:largeHeight-20});
     const d=api.project(snapshot([],Array.from({length:20},(_,i)=>({title:'Lange Aufgabe '+i})),
       [{title:'Artikel'}]),now);
-    const chosen=api.adaptiveMetrics(d,'large',screen);
-    const spec=api.listPlans(d,chosen.width,chosen.taskRows,chosen.listStyle);
-    assert.ok(spec.every(x=>x.plan.rows.every(row=>row.used<=x.width)));
+    checkLayout(d,'large',screen);
   }
-  assert.equal(api.widgetMetrics('extraLarge',{width:999,height:1234}).width,600);
   assert.match(source,/else await w\.presentLarge\(\)/);
 });
+
 test('iPhone sparse calendar gives six task and four shopping titles readable space',()=>{
-  const screen={width:393,height:852};
   const titles=['kurze Aufgabe','Termin koordinieren','Lange Aufgabenbezeichnung','Eintrag B','Nächste erledigen','Rest'];
   const shopping=['Lange Einkaufsliste','Milch kaufen','Ein Produkt mit längerem Namen','Lampe'];
   const d=api.project({...snapshot([],titles.map(title=>({title})),shopping.map(title=>({title}))),to_exclusive:'2026-04-29'},now);
-  const m=api.adaptiveMetrics(d,'large',screen);
-  assert.equal(m.height,70);
-  const p=api.listPlans(d,m.width,m.taskRows,m.listStyle);
-  assert.deepEqual(json(p.map(x=>x.plan.shown)),[6,4]);
-  assert.deepEqual(json(p.flatMap(x=>x.plan.rows.flatMap(row=>row.items.map(i=>i.label)))),[...titles,...shopping]);
+  const {calendar,lists}=checkLayout(d,'large',IPHONE);
+  assert.equal(calendar.height,53);
+  assert.deepEqual(json(lists.specs.map(x=>x.plan.shown)),[6,4]);
+  assert.deepEqual(json(lists.specs.flatMap(x=>x.plan.rows.flatMap(row=>row.items.map(i=>i.label)))).sort(),[...titles,...shopping].sort());
 });
 
-test('overflow counts omitted titles rather than pretending truncated labels are complete',()=>{
-  const style={font:14,strictTitles:true,layout:'vertical',stacked:false};
+test('a title without room is counted, not cut; gaps are filled without reordering dated tasks',()=>{
+  const plan=(items,width,budget)=>api.planTasks(items,width,budget,api.formatTaskLine,14);
   const impossible={title:'W'.repeat(150),date:null};
-  const d=api.project(snapshot([],[impossible,{title:'Kurzer Eintrag'},{title:'Noch ein kurzer Eintrag'}],
-    [{title:'Einkauf'}]),now);
-  const plans=api.listPlans(d,280,3,style);
-  const tasks=plans[0];
-  assert.ok(!tasks.plan.rows.flatMap(row=>row.items).some(i=>i.label===impossible.title));
-  assert.ok(tasks.plan.shown>0);
-  assert.ok(api.overflowText(tasks.items.length-tasks.plan.shown,tasks.truncated).includes('weitere'));
-  assert.ok(plans.every(p=>p.plan.rows.every(row=>row.used<=p.width)));
+  const p=plan([impossible,{title:'Kurzer Eintrag'},{title:'Noch ein kurzer Eintrag'}],240,80);
+  assert.deepEqual(json(p.rows.flatMap(r=>r.items.map(i=>i.label))),['Kurzer Eintrag','Noch ein kurzer Eintrag']);
+  assert.equal(p.shown,2);
+  const long='Eine deutlich längere Aufgabe hier', dated=t=>({title:t,date:'2026-04-02',urgency:'later'});
+  const free=plan([{title:'Kurz'},{title:long},{title:'Rest'}],300,80);
+  assert.deepEqual(json(free.rows.map(r=>r.items.map(i=>i.label))),[['Kurz','Rest'],[long]]);
+  const fixed=plan([dated('Kurz'),dated(long),dated('Rest')],320,120);
+  assert.deepEqual(json(fixed.rows.map(r=>r.items.length)),[1,1,1]);
 });
 
 test('asymmetric demand can choose stacked sections or allocate wider shopping space',()=>{
-  const screen={width:393,height:852};
   const d=api.project(snapshot([],[{title:'Kurz'}],
     Array.from({length:7},(_,i)=>({title:'Lange Einkaufsbezeichnung '+i}))),now);
-  const m=api.adaptiveMetrics(d,'large',screen), p=api.listPlans(d,m.width,m.taskRows,m.listStyle);
-  assert.equal(p[0].plan.shown,1);
-  assert.ok(p[1].plan.shown>=4);
-  assert.ok(m.listStyle.layout==='vertical'||p[1].width>=p[0].width);
+  const {lists}=checkLayout(d,'large',IPHONE), p=lists.specs;
+  assert.deepEqual(json(p.map(s=>s.plan.shown)),[1,7]);
+  assert.ok(lists.layout==='vertical'||p[1].width>=p[0].width);
 });
-test('later calendar entries do not consume visible layout space with a global overflow label',()=>{
-  const screen={width:393,height:852};
-  const d=api.project({...snapshot([
-    allDay('Langer Kalendereintrag Nummer eins','2026-03-29','2026-03-30'),
-    allDay('Langer Kalendereintrag Nummer zwei','2026-03-30','2026-03-31'),
-    allDay('Langer Kalendereintrag Nummer sieben','2026-04-04','2026-04-05')
-  ],[{title:'Aufgabe'}],[{title:'Einkauf'}]),to_exclusive:'2026-04-29'},now);
-  const old=ctx.Device.screenSize;ctx.Device.screenSize=()=>screen;
-  try {
-    const m=api.adaptiveMetrics(d,'large',screen),cells=api.planDays(d.days,m.width);
-    assert.ok(cells.length>=2 && cells.length<7);
-    assert.equal(d.days.slice(cells.length).reduce((n,day)=>n+api.dayEntries(day).length,0),1);
-    const baseline=api.project({...snapshot([
-      allDay('Langer Kalendereintrag Nummer eins','2026-03-29','2026-03-30'),
-      allDay('Langer Kalendereintrag Nummer zwei','2026-03-30','2026-03-31')
-    ],[{title:'Aufgabe'}],[{title:'Einkauf'}]),to_exclusive:'2026-04-29'},now);
-    const labelsShown=labels(widget(d,'large'));
-    assert.deepEqual(labelsShown,labels(widget(baseline,'large')));
-    assert.deepEqual(json(m),json(api.adaptiveMetrics(baseline,'large',screen)));
-    assert.ok(!labelsShown.some(t=>t.includes('weitere Kalendereinträge')));
-    assert.ok(!labelsShown.includes('Langer Kalendereintrag Nummer sieben'));
-    const base=api.widgetMetrics('large',screen);
-    const extra=m.listStyle.layout==='vertical'?24:16;
-    assert.ok(m.height+m.taskRows*api.listRowHeight(m.listStyle.font)+extra<=base.height+28*4);
-    const empty=api.project({...snapshot(),to_exclusive:'2026-04-29'},now);
-    assert.ok(!labels(widget(empty,'large')).some(x=>x.includes('Kalendereinträge')));
-  } finally {ctx.Device.screenSize=old;}
+
+test('entries beyond the visible days change neither layout nor labels',()=>{
+  const near=[allDay('Langer Kalendereintrag Nummer eins','2026-03-29','2026-03-30'),
+    allDay('Langer Kalendereintrag Nummer zwei','2026-03-30','2026-03-31')];
+  const make=events=>api.project({...snapshot(events,[{title:'Aufgabe'}],[{title:'Einkauf'}]),to_exclusive:'2026-04-29'},now);
+  const base=make(near), far=make([...near,allDay('Später Eintrag','2026-04-20','2026-04-21')]);
+  const plan=checkLayout(far,'large',IPHONE);
+  assert.ok(plan.calendar.cells.length>=2 && plan.calendar.cells.length<20);
+  assert.deepEqual(onScreen(IPHONE,()=>labels(widget(far,'large'))),onScreen(IPHONE,()=>labels(widget(base,'large'))));
+  assert.equal(plan.calendar.height,api.planLayout(base,'large',IPHONE).calendar.height);
 });
-test('Codex counterexample reserves space for the date header, multiline chips and overflow',()=>{
-  const screen={width:393,height:852};
+
+test('several long entries: drawn chips match the plan and hidden ones are counted once',()=>{
   const events=Array.from({length:3},(_,i)=>allDay('Langer Kalendertermin mit mehreren Worten '+i,'2026-03-29','2026-03-30'));
   const d=api.project({...snapshot(events,Array.from({length:6},(_,i)=>({title:'Aufgabe '+i})),
     Array.from({length:4},(_,i)=>({title:'Artikel '+i}))),to_exclusive:'2026-04-29'},now);
-  const old=ctx.Device.screenSize;ctx.Device.screenSize=()=>screen;
-  try {
-    assert.equal(api.dayCellPlan(150,3).limit,1,'150 points cannot fit two multiline chips plus overflow');
-    assert.equal(api.dayCellPlan(176,3).limit,2);
-    const m=api.adaptiveMetrics(d,'large',screen), plan=api.dayCellPlan(m.height,3);
-    const shown=labels(widget(d,'large'));
-    assert.ok(plan.requiredHeight<=m.height);
-    assert.equal(shown.filter(t=>t.startsWith('Langer Kalendertermin')).length,plan.limit);
-    if(plan.limit<3) assert.ok(shown.includes(`+${3-plan.limit} weitere`));
-    const list=api.listPlans(d,m.width,m.taskRows,m.listStyle);
-    assert.ok(list.every(z=>z.plan.shown>0));
-  } finally {ctx.Device.screenSize=old;}
+  const {calendar,lists}=checkLayout(d,'large',IPHONE);
+  const shown=onScreen(IPHONE,()=>labels(widget(d,'large'))).filter(t=>t.startsWith('Langer Kalendertermin')).length;
+  assert.equal(shown,calendar.cells[0].chips.length);
+  assert.ok(shown>=2);
+  assert.ok(lists.specs.every(z=>z.plan.shown===z.items.length));
 });
 
 test('compact widgets preserve today and fetch time without a global calendar overflow summary',()=>{
@@ -499,8 +492,6 @@ test('compact busy days preserve at least one entry and exact local overflow',()
     allDay('Zweiter Termin','2026-03-29','2026-03-30'),allDay('Dritter Termin','2026-03-29','2026-03-30')];
   const old=ctx.Device.screenSize;ctx.Device.screenSize=()=>screen;
   try {
-    assert.equal(api.dayCellPlan(82,3).limit,1);
-    assert.ok(api.dayCellPlan(105,3).limit>=1);
     for(const family of ['medium','small']) for(const shopping of [[],[{title:'Artikel'}]]) {
       const data=api.project({...snapshot(events,[{title:'Aufgabe'}],shopping),to_exclusive:'2026-04-29'},now);
       const result=labels(widget(data,family));
@@ -529,28 +520,29 @@ test('unassigned rows preserve their original labels and packing', () => {
   assert.equal(api.formatShoppingLine(a.shopping[0]),'Artikel 0');
 });
 
-test('compact day widths and German month names only once per visible month',()=>{
+test('day widths follow their content, German month names appear once per visible month',()=>{
   const d=api.project({...snapshot([allDay('Kurz','2026-03-29','2026-03-30'),allDay('Deutlich längerer Kalendereintrag','2026-03-30','2026-03-31')]),to_exclusive:'2026-04-29'},now);
-  const cells=api.planDays(d.days,685), roomy=api.planDays(d.days,900);
-  assert.ok(cells[0].width<cells[1].width);
-  assert.deepEqual(json(cells.map(c=>c.width)),json(roomy.slice(0,cells.length).map(c=>c.width)));
+  const {cells}=api.planDays(d.days,689);
+  assert.ok(cells[0].width<cells[1].width && cells[2].width<cells[0].width);
+  assert.equal(cells.reduce((n,c)=>n+c.width,0)+4*(cells.length-1),689);
+  // Only width too small for one more day is spread, and evenly.
+  assert.ok(cells.slice(4).every(c=>c.width<34+38/cells.length+1));
   assert.deepEqual(json(cells.slice(0,5).map(c=>c.monthLabel)),['März','','','April','']);
   const texts=labels(widget(d,'extraLarge'));
   assert.equal(texts.filter(x=>x==='März').length,1);
   assert.equal(texts.filter(x=>x==='April').length,1);
 });
+
 test('one list count and no misleading global truncation indicator',()=>{
   const raw={...snapshot([allDay('Kurz','2026-03-29','2026-03-30')],Array.from({length:50},(_,i)=>({title:'Aufgabe '+i})),Array.from({length:4},(_,i)=>({title:'Artikel '+i}))),to_exclusive:'2026-04-29'};
   raw.tasks.truncated=true;
-  const d=api.project(raw,now),m=api.adaptiveMetrics(d,'extraLarge',{width:820,height:1180});
+  const d=api.project(raw,now), {calendar,lists}=checkLayout(d,'extraLarge',IPAD);
   const texts=labels(widget(d,'extraLarge'));
   assert.equal(texts.filter(x=>/^≥/.test(x)).length,1);
-  const taskSpec=api.listPlans(d,m.width,m.taskRows,m.listStyle).find(x=>x.title==='Aufgaben');
-  assert.ok(taskSpec.plan.shown>11);
-  assert.ok(texts.includes('≥'+(51-taskSpec.plan.shown)+' weitere'));
-  assert.equal(m.height,70);
+  const taskSpec=lists.specs.find(x=>x.title==='Aufgaben');
+  assert.ok(taskSpec.plan.shown>30);
+  assert.ok(calendar.height<70);
   assert.ok(!texts.some(x=>x.includes('unvollständig')||x.includes('Kalenderdaten begrenzt')));
   raw.events.truncated=true;
   assert.ok(labels(widget(api.project(raw,now),'extraLarge')).some(x=>x.includes('Kalenderdaten begrenzt')));
 });
-
