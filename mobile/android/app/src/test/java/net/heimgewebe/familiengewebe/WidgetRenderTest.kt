@@ -63,7 +63,7 @@ class WidgetRenderTest {
     }
 
     /** The most the server sends: full lists, the longest titles, every entry framed and coloured. */
-    private fun largestSnapshot(days: Long): Snapshot {
+    private fun largestSnapshot(days: Long, lists: Boolean = true): Snapshot {
         val title = "Besprechung mit allen Beteiligten zur gemeinsamen Planung ".repeat(4).take(200)
         fun row(index: Int) = JSONObject().put("title", "${index + 1} $title".take(200))
             .put("assignment", JSONObject().put("state", "assigned").put("label", "N".repeat(60)).put("color", "#0088AA"))
@@ -75,8 +75,8 @@ class WidgetRenderTest {
         return Snapshot.parse(JSONObject().put("schema_version", 1).put("display_zone", "Europe/Berlin")
             .put("from", today).put("to_exclusive", today.plusDays(31))
             .put("events", group(List(50) { row(it).put("all_day", true).put("start", today).put("end", today.plusDays(days)) }, false))
-            .put("tasks", group(List(50) { row(it).put("due", today.plusDays(it % 7L)) }))
-            .put("shopping", group(List(50) { row(it).put("quantity", "Q".repeat(100)) })).toString(), now)
+            .put("tasks", group(List(if (lists) 50 else 0) { row(it).put("due", today.plusDays(it % 7L)) }))
+            .put("shopping", group(List(if (lists) 50 else 0) { row(it).put("quantity", "Q".repeat(100)) })).toString(), now)
     }
 
     private fun display(snapshot: Snapshot?) = WidgetStore.Display(snapshot, now.toEpochMilli(), "Nicht verbunden",
@@ -170,9 +170,11 @@ class WidgetRenderTest {
         val launchers = listOf(sizes(180 to 110), sizes(326 to 350), sizes(660 to 420), limits(),
             sizes(326 to 350, 660 to 180), sizes(326 to 350, 660 to 180, 600 to 420, 760 to 300),
             sizes(*Array(8) { 300 + 50 * it to 200 + 40 * it }))
-        for ((index, options) in launchers.withIndex()) for (days in listOf(1L, 7L, 31L)) {
-            val size = kilobytes(update(options, largestSnapshot(days)))
-            assertTrue("$size KB with $days days for launcher $index", size < 450)
+        // Without lists the calendar may use the whole limit.
+        val answers = listOf(1L, 7L, 31L).map { largestSnapshot(it) } + largestSnapshot(7, lists = false)
+        for ((index, options) in launchers.withIndex()) for ((number, answer) in answers.withIndex()) {
+            val size = kilobytes(update(options, answer))
+            assertTrue("$size KB with answer $number for launcher $index", size < 450)
         }
     }
 

@@ -96,6 +96,16 @@ class WidgetMetricsTest {
         }
     }
 
+    @Test fun aSingleLowListKeepsTheTimeAndNamesEmptyLists() {
+        val data = snapshot(eventsTruncated = true, events = List(50) { event("Termin $it", 0) })
+        for (height in listOf(75, 110)) for (scale in listOf(1f, 1.5f)) {
+            val plan = plan(data, 180, height, scale)
+            checkFits(plan, 180, height)
+            assertTrue("$height at $scale", plan.stamp!!.value.startsWith("! "))
+            assertTrue(plan.blocks().any { it is WidgetBlock.Note && it.text.value == "Keine offenen Aufgaben." })
+        }
+    }
+
     @Test fun overlappingWeeksAreShortenedAndCountTheRest() {
         val data = snapshot(events = List(50) { event("Reise mit Titel $it", 0).put("end", today.plusDays(7)) },
             tasks = List(50) { task("Aufgabe $it", today.plusDays(it % 7L)) }, groceries = List(50) { shopping("Tee $it") })

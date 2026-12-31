@@ -177,10 +177,10 @@ internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
             ListSource(it, snapshot, today, if (it == WidgetSection.TASKS) taskShare else shoppingShare)
         }
         // An empty list needs no column; the count in its heading says enough.
-        val filled = lists.filter { it.items.isNotEmpty() || it.truncated }
+        val filled = lists.filter { it.items.isNotEmpty() || it.truncated }.ifEmpty { lists.take(1) }
         val shown = when (filled.size) {
             2 -> columns(filled, width) ?: listOf(PanePlan(width, null, combined(filled, width)))
-            else -> (filled.ifEmpty { lists.take(1) }).map { PanePlan(width, it.head(), it.rows(width)) }
+            else -> filled.map { PanePlan(width, it.head(), it.rows(width)) }
         }
 
         val footer = ROW_GAP + time.height
@@ -196,9 +196,8 @@ internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
         val blocks = calendar.take(split) + gapBefore(combined(filled, width), SECTION_GAP) +
             gapBefore(calendar.drop(split), SECTION_GAP)
         val withTime = height - footer
-        val first = blocks.firstOrNull()?.height ?: 0
-        // On the smallest sizes the time must not take the place of the first day.
-        val keepTime = withTime >= min(first, height / 2)
+        // The list scrolls, so the time and its warning give way only where both cannot be read.
+        val keepTime = withTime >= time.height
         val area = WidgetArea(blocks, if (keepTime) withTime.coerceAtLeast(1) else height)
         return WidgetPlan(width, null, listOf(WidgetPane(width, null, area)), time.takeIf { keepTime }, -1)
     }
