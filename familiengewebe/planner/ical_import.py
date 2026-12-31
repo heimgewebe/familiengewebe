@@ -6,6 +6,7 @@ so its creation receipt makes repeated or interrupted imports safe.
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import lru_cache
 from itertools import islice
 from time import monotonic
 from uuid import UUID, uuid5
@@ -70,6 +71,7 @@ def _form(member, entry, visibility):
 
 # --- Comparison ------------------------------------------------------------
 
+@lru_cache(maxsize=2048)
 def _normal(title):
     return " ".join(title.split()).casefold()
 
@@ -96,46 +98,63 @@ def _own_export(member, match, row, visibility):
     return KNOWN
 
 
+def _titles(event):
+    """Every title this entry shows, including renamed occurrences."""
+    return {_normal(event.title), *(_normal(changed["title"]) for changed in event.occurrence_overrides.values()
+                                    if changed.get("title"))}
+
+
+def _index(calendar, event):
+    for title in _titles(event):
+        calendar.setdefault(title, []).append(event)
+
+
+def _moment(occurrence):
+    """((title, beginning), end): only equal titles make two occurrences the same."""
+    begin, end = _span(occurrence)
+    return (_normal(occurrence.title), begin), end
+
+
 def _moments(event):
-    """Beginning and end of every occurrence, or None for a series without end."""
+    """All occurrences as moments, or None for a series without end."""
     if event.repeat_count is None:
         return None
     if not hasattr(event, "import_moments"):
         # Compared with every other entry of this title, so expand it only once.
         try:
-            event.import_moments = dict(_span(o) for o in expand(event))
+            event.import_moments = dict(_moment(o) for o in expand(event))
         except (ValueError, OverflowError):
             event.import_moments = {}
     return event.import_moments
 
 
-def _span_on(series, day):
+def _moment_on(series, day):
     if day.isoformat() in series.cancelled_dates or not series_contains(series, [day.isoformat()]):
         return None
-    return _span(occurrence_value(series, day.isoformat()))
+    return _moment(occurrence_value(series, day.isoformat()))
 
 
 def _moved(series):
-    """Beginning and end of the changed occurrences of a series without end."""
+    """The changed occurrences of a series without end as moments."""
     if not hasattr(series, "import_moved"):
-        spans = (_span(occurrence_value(series, day)) for day in series.occurrence_overrides
-                 if day not in series.cancelled_dates)
-        series.import_moved = dict(spans)
+        series.import_moved = dict(_moment(occurrence_value(series, day)) for day in series.occurrence_overrides
+                                   if day not in series.cancelled_dates)
     return series.import_moved
 
 
 def _in_series(series, moments):
     """Pairs of ends for moments that also occur in a series without end."""
     moved = _moved(series)
-    for begin, end in moments.items():
+    for key, end in moments.items():
+        begin = key[1]
         if (series.start_at is None) == isinstance(begin, datetime):
             continue
-        if begin in moved:
-            return moved[begin], end
+        if key in moved:
+            return moved[key], end
         day = begin.astimezone(event_zone(series.zone)).date() if isinstance(begin, datetime) else begin
-        span = _span_on(series, day)
-        if span is not None and span[0] == begin:
-            return span[1], end
+        found = _moment_on(series, day)
+        if found is not None and found[0] == key:
+            return found[1], end
     return None
 
 
@@ -150,7 +169,7 @@ def _in_both(a, b):
     if DENSITY.index(a.frequency) < DENSITY.index(b.frequency):
         a, b = b, a
     days = islice(series_days(a.start, a.frequency, max(a.start, b.start), SERIES_HORIZON), MAX_COUNT)
-    return _in_series(b, dict(span for span in (_span_on(a, day) for day in days) if span))
+    return _in_series(b, dict(found for found in (_moment_on(a, day) for day in days) if found))
 
 
 def _common(row, other):
@@ -162,8 +181,16 @@ def _common(row, other):
         return _in_series(row, theirs)
     if theirs is None:
         return _in_series(other, mine)
-    begin = next(iter(mine.keys() & theirs.keys()), None)
-    return None if begin is None else (mine[begin], theirs[begin])
+    key = next(iter(mine.keys() & theirs.keys()), None)
+    return None if key is None else (mine[key], theirs[key])
+
+
+def _rule(event):
+    return _normal(event.title), _span(event), event.frequency, event.repeat_count
+
+
+def _exceptions(event):
+    return sorted(event.cancelled_dates), event.occurrence_overrides
 
 
 def _similar(row, others):
@@ -174,6 +201,10 @@ def _similar(row, others):
     for other in others:
         if getattr(other, "source_uid", None) == row.source_uid:
             continue  # Another part of the same source series.
+        if row.frequency != "none" and _rule(row) == _rule(other):
+            if _exceptions(row) == _exceptions(other):
+                return DUPLICATE, "Dieselbe Serie ist schon vorhanden."
+            return CONFLICT, "Dieselbe Serie ist mit anderen Ausnahmen schon vorhanden."
         ends = _common(row, other)
         if ends is None:
             continue
@@ -183,10 +214,6 @@ def _similar(row, others):
             return CONFLICT, "Gleicher Titel und Beginn mit anderem Ende sind schon vorhanden."
         if other.frequency == "none":
             return CONFLICT, "Einzelne Termine dieser Serie stehen schon im Kalender."
-        if (_span(row), row.frequency, row.repeat_count) == (_span(other), other.frequency, other.repeat_count):
-            if (sorted(row.cancelled_dates), row.occurrence_overrides) != (sorted(other.cancelled_dates), other.occurrence_overrides):
-                return CONFLICT, "Dieselbe Serie ist mit anderen Ausnahmen schon vorhanden."
-            return DUPLICATE, "Dieselbe Serie ist schon vorhanden."
         return CONFLICT, "Eine Serie mit gleichem Titel und gemeinsamen Terminen ist schon vorhanden."
     return None
 
@@ -244,7 +271,7 @@ def plan_import(member, entries, visibility):
         event__in=[r.item_id for r in receipts.values() if r.kind == "event"])}
     calendar = {}
     for event in visible(Event, member).filter(removed=False):
-        calendar.setdefault(_normal(event.title), []).append(event)
+        _index(calendar, event)
     rows = []
     for entry in entries:
         if entry["problem"]:
@@ -258,7 +285,7 @@ def plan_import(member, entries, visibility):
             rows.append(Row(entry, UNSUPPORTED, _message(error) or "Termin nicht abbildbar."))
             continue
         if row.status == NEW:
-            calendar.setdefault(_normal(form.instance.title), []).append(form.instance)
+            _index(calendar, form.instance)
         rows.append(row)
     _check_limits(member, rows, visibility)
     return rows
@@ -282,7 +309,8 @@ def _classify(member, entry, row, visibility, receipts, details, calendar):
     receipt = receipts.get(operation_id(entry))
     if receipt is not None:
         return _known(entry, row, receipt, details)
-    return _similar(row, calendar.get(_normal(row.title), ())) or (NEW, "")
+    others = {other.pk: other for title in sorted(_titles(row)) for other in calendar.get(title, ())}
+    return _similar(row, others.values()) or (NEW, "")
 
 
 # --- Writing ---------------------------------------------------------------

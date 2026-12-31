@@ -372,6 +372,25 @@ class CalendarImportTests(TestCase):
         daily = entry("d", title="Jahrestag", dates=["DTSTART;VALUE=DATE:20270102"], extra="RRULE:FREQ=DAILY")
         self.assertEqual(self.rows(self.preview(ics(daily))), [("conflict", "Jahrestag")])
 
+    def test_renamed_occurrences_are_compared_by_their_own_title(self):
+        renamed = entry("a", title="Arzt", dates=["RECURRENCE-ID;VALUE=DATE:20270111", "DTSTART;VALUE=DATE:20270111"])
+        for uid, rule in (("a", "RRULE:FREQ=WEEKLY"), ("a", "RRULE:FREQ=WEEKLY;COUNT=5")):
+            with self.subTest(rule=rule):
+                Event.objects.all().delete()
+                CreationReceipt.objects.all().delete()
+                self.take(ics(entry(uid, dates=["DTSTART;VALUE=DATE:20270104"], extra=rule), renamed))
+                day = ["DTSTART;VALUE=DATE:20270111"]
+                self.assertEqual(self.rows(self.preview(ics(entry("b", dates=day), entry("c", title="Arzt", dates=day)))),
+                                 [("new", "Familientermin"), ("duplicate", "Arzt")])
+
+    def test_copy_of_a_long_cancelled_series_is_a_duplicate(self):
+        from datetime import date, timedelta
+        days = ",".join((date(2027, 1, 4) + timedelta(weeks=n)).strftime("%Y%m%d") for n in range(101))
+        def copy(uid):
+            return ics(entry(uid, dates=["DTSTART;VALUE=DATE:20270104"], extra="RRULE:FREQ=WEEKLY\r\nEXDATE;VALUE=DATE:" + days))
+        self.take(copy("a"))
+        self.assertEqual(self.rows(self.preview(copy("b"))), [("duplicate", "Familientermin")])
+
     def test_parts_of_one_series_never_conflict_with_each_other(self):
         time = "DTSTART;TZID=Europe/Berlin:20270104T100000"
         moved = entry(dates=["RECURRENCE-ID;TZID=Europe/Berlin:20270104T100000", "DTSTART;TZID=Europe/Berlin:20270106T100000"])
