@@ -87,23 +87,58 @@ class WidgetMetricsTest {
         for ((width, height) in listOf(326 to 350, 180 to 110, 240 to 420, 660 to 620)) {
             val plan = plan(data, width, height)
             checkFits(plan, width, height)
-            assertEquals(31, plan.cards().size)
+            // Full lists leave less of the size limit for later empty days.
+            assertTrue(plan.cards().size >= 14)
+            assertTrue(plan.cards().all { it.more == null })
             assertEquals(49, plan.cards().sumOf { it.entries.size })
             assertEquals((1..50).map { "Aufgabe $it" }.toSet(), plan.items(WidgetSection.TASKS).map { it.label.value }.toSet())
             assertEquals(50, plan.items(WidgetSection.SHOPPING).size)
         }
     }
 
-    @Test fun manyEntriesEndTheCalendarEarlyButKeepTheFirstWeekAndAllTasks() {
-        val data = snapshot(events = List(50) { event("Termin $it", it % 25L) },
-            tasks = List(50) { task("Aufgabe $it", today.plusDays(it % 25L)) })
+    @Test fun overlappingWeeksAreShortenedAndCountTheRest() {
+        val data = snapshot(events = List(50) { event("Reise mit Titel $it", 0).put("end", today.plusDays(7)) },
+            tasks = List(50) { task("Aufgabe $it", today.plusDays(it % 7L)) }, groceries = List(50) { shopping("Tee $it") })
         val plan = plan(data, 326, 350)
-        assertTrue(plan.cards().size in 7..24)
-        assertTrue(plan.cards().sumOf { it.entries.size } <= 60)
+        checkFits(plan, 326, 350)
+        val week = plan.cards().take(7)
+        assertTrue(week.sumOf { it.entries.size } < 80)
+        week.forEach { card ->
+            val total = 50 + data.taskChips.count { it.due == card.date }
+            assertEquals("+${total - card.entries.size} weitere", card.more?.value)
+            assertTrue(card.entries.any { it.entry.deadline })
+        }
         assertEquals(50, plan.items(WidgetSection.TASKS).size)
-        val week = plan(snapshot(events = List(50) { event("Termin $it", it % 5L) },
-            tasks = List(50) { task("Aufgabe $it", today.plusDays(it % 5L)) }), 326, 350)
-        assertEquals(100, week.cards().sumOf { it.entries.size })
+        assertEquals(50, plan.items(WidgetSection.SHOPPING).size)
+    }
+
+    @Test fun veryLongListsNameTheTotalAndLeadToTheWebApp() {
+        val data = snapshot(tasks = List(50) { task("Lange Aufgabe ".repeat(14) + it, today.plusDays(it.toLong())) },
+            groceries = List(50) { shopping("Langer Einkauf ".repeat(13) + it, "Q".repeat(100)) })
+        val plan = plan(data, 326, 350)
+        checkFits(plan, 326, 350)
+        assertEquals(listOf("50", "50"), plan.heads().map { it.count.value })
+        assertTrue(plan.items(WidgetSection.TASKS).size in 30..49)
+        assertEquals(today, plan.items(WidgetSection.TASKS).first().chip.due)
+        assertTrue(plan.panes.all { it.area.blocks.last() is WidgetBlock.Note })
+    }
+
+    @Test fun aDayThatIsOnlyPartlyKnownIsNamedAtOnce() {
+        fun full(vararg starts: Pair<Int, Long>) = snapshot(eventsTruncated = true,
+            events = starts.flatMap { (count, day) -> List(count) { event("Termin $it", day) } })
+        // 51 or more today, or 50 continued from earlier days: today itself is incomplete.
+        val continued = snapshot(eventsTruncated = true,
+            events = List(50) { event("Reise $it", -3).put("end", today.plusDays(2)) })
+        for (data in listOf(full(50 to 0L), continued)) for (height in listOf(110, 350)) for (scale in listOf(1f, 2f)) {
+            val plan = plan(data, if (height == 110) 180 else 326, height, scale)
+            val text = plan.stamp?.value.orEmpty()
+            assertTrue("$height $scale: $text", "unvollständig" in text || text.startsWith("! "))
+            assertEquals(1, plan.cards().size)
+        }
+        // The calendar ends early, but every day it shows is complete.
+        val early = plan(full(20 to 0L, 30 to 4L), 326, 350)
+        assertEquals(stamp, early.stamp!!.value)
+        assertEquals(4, early.cards().size)
     }
 
     @Test fun phoneShowsDayCardsAboveTwoSeparateLists() {
@@ -112,6 +147,7 @@ class WidgetMetricsTest {
             groceries = List(30) { shopping(listOf("Milch", "Tee", "Brot", "Reis")[it % 4], "2") })
         val plan = plan(data, 326, 350)
         checkFits(plan, 326, 350)
+        assertEquals(31, plan.cards().size)
         assertEquals(listOf(WidgetSection.TASKS, WidgetSection.SHOPPING), plan.heads().map { it.section })
         assertEquals(listOf("25", "30"), plan.heads().map { it.count.value })
         assertTrue(plan.panes.all { it.area.scrolls })

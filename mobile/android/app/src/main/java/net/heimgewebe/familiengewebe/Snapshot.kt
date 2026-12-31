@@ -97,6 +97,13 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
                              val tasksTruncated: Boolean, val shoppingTruncated: Boolean,
                              val eventsCapped: Boolean, val eventsIncomplete: Boolean,
                              val eventsInvalid: Boolean) {
+    /**
+     * Whether shown days may lack appointments. A full server window ends the calendar early, which is
+     * no gap, unless it is already used up by today: that day is shown although only part of it is known.
+     */
+    fun partial(today: LocalDate) = eventsInvalid || eventsIncomplete &&
+        (!eventsCapped || calendarEvents.none { it.date > today })
+
     fun calendar(today: LocalDate, maxDays: Int, now: Instant = Instant.now()): List<CalendarDay> {
         val end = until ?: return emptyList()
         val start = from ?: return emptyList()

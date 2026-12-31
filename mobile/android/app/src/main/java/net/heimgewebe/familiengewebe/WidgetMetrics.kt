@@ -37,9 +37,15 @@ private const val EMPTY_WIDTH = 34
 private const val MAX_WORD = 150
 private const val MIN_PANE = 110
 private const val UNBOUNDED = 4000
-// Android passes a widget on in one message of limited size. Beyond the first
-// week the calendar therefore ends once it holds this many entries.
-private const val MAX_ENTRIES = 60
+// Android passes a widget on in one message, one-way to the launcher and so with at
+// most about 500 KB. What the widget holds is therefore bounded by its estimated size in
+// bytes. The costs are measured upper values; WidgetRenderTest checks the real size.
+private const val MAX_SIZE = 400_000
+private const val MAX_LISTS_SIZE = 280_000
+private const val CARD_SIZE = 2_400
+private const val ENTRY_SIZE = 1_600
+private const val ITEM_SIZE = 2_600
+private const val FRAME_SIZE = 350
 private const val FULL_DAYS = 7
 // The upper edge of the next day cards, without any text, shows that there is more below.
 private const val PEEK = 5
@@ -84,10 +90,11 @@ internal data class EntryBox(val entry: DayEntry, val time: WidgetText, val titl
 
 internal data class DayCard(val date: LocalDate, val width: Int, val today: Boolean, val head: WidgetText,
                             val number: WidgetText?, val month: WidgetText?, val monthBeside: Boolean,
-                            val entries: List<EntryBox>) {
+                            val entries: List<EntryBox>, val more: WidgetText? = null) {
     val headHeight = if (monthBeside) max(head.height, month!!.height)
         else head.height + (number?.let { CELL_GAP + it.height } ?: 0) + (month?.let { CELL_GAP + it.height } ?: 0)
-    val height = 2 * CELL_PAD + headHeight + entries.sumOf { CELL_GAP + it.height }
+    val height = 2 * CELL_PAD + headHeight + entries.sumOf { CELL_GAP + it.height } +
+        (more?.let { CELL_GAP + it.height } ?: 0)
     val weekend get() = date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
 }
 
@@ -148,16 +155,22 @@ internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
         if (snapshot == null) {
             return WidgetPlan(width, null, emptyList(), null, -1, measurer.measure(status, WidgetFont.MESSAGE, width))
         }
-        var entries = 0
-        val days = snapshot.calendar(today, SNAPSHOT_DAYS, now).filterIndexed { index, day ->
-            entries += day.entries.size
-            index < FULL_DAYS || entries <= MAX_ENTRIES
-        }
-        val limited = days.isEmpty() || snapshot.eventsInvalid
-        val time = measurer.measure(stamp + if (limited) " · Kalender unvollständig" else "", WidgetFont.META,
-            width - REFRESH_ICON - HEAD_GAP)
+        val taskSize = snapshot.taskChips.sumOf(::size)
+        val shoppingSize = snapshot.shoppingChips.sumOf(::size)
+        // Each list may use what the other one leaves, but at least half.
+        fun share(own: Int, other: Int) = min(own, max(MAX_LISTS_SIZE / 2, MAX_LISTS_SIZE - other))
+        val taskShare = share(taskSize, shoppingSize)
+        val shoppingShare = share(shoppingSize, taskSize)
+        val days = bounded(snapshot.calendar(today, SNAPSHOT_DAYS, now), MAX_SIZE - taskShare - shoppingShare)
+        val limited = days.isEmpty() || snapshot.partial(today)
+        val timeWidth = (width - REFRESH_ICON - HEAD_GAP).coerceAtLeast(1)
+        val time = measurer.measure(stamp + if (limited) " · Kalender unvollständig" else "", WidgetFont.META, timeWidth)
+            // The notice must stay visible and not wrap away the room it stands in.
+            .takeIf { it.lines == 1 || !limited } ?: measurer.measure("! $stamp", WidgetFont.META, timeWidth)
         val calendar = calendarBlocks(days, today, width)
-        val lists = listOf(WidgetSection.TASKS, WidgetSection.SHOPPING).map { ListSource(it, snapshot, today) }
+        val lists = listOf(WidgetSection.TASKS, WidgetSection.SHOPPING).map {
+            ListSource(it, snapshot, today, if (it == WidgetSection.TASKS) taskShare else shoppingShare)
+        }
         // An empty list needs no column; the count in its heading says enough.
         val filled = lists.filter { it.items.isNotEmpty() || it.truncated }
         val shown = when (filled.size) {
@@ -185,11 +198,19 @@ internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
         return WidgetPlan(width, null, listOf(WidgetPane(width, null, area)), time.takeIf { keepTime }, -1)
     }
 
-    private inner class ListSource(val section: WidgetSection, snapshot: Snapshot, private val today: LocalDate) {
-        val items = if (section == WidgetSection.TASKS) snapshot.taskChips else snapshot.shoppingChips
+    private fun size(item: WidgetChip) = ITEM_SIZE + 2 * (item.title.length + (item.quantity?.length ?: 0)) +
+        if (item.mark.attention) FRAME_SIZE else 0
+    private fun size(day: CalendarDay) = CARD_SIZE + day.entries.sumOf {
+        ENTRY_SIZE + 2 * it.title.length + if (it.mark.attention || it.next) FRAME_SIZE else 0
+    }
+
+    private inner class ListSource(val section: WidgetSection, snapshot: Snapshot, private val today: LocalDate, room: Int) {
+        private val all = if (section == WidgetSection.TASKS) snapshot.taskChips else snapshot.shoppingChips
+        // Dated tasks come first, so the least urgent ones are left to the web app.
+        val items = all.runningFold(0) { sum, item -> sum + size(item) }.drop(1).count { it <= room }.let(all::take)
         val truncated = if (section == WidgetSection.TASKS) snapshot.tasksTruncated else snapshot.shoppingTruncated
         val title = natural(if (section == WidgetSection.TASKS) "Aufgaben" else "Einkäufe", WidgetFont.HEADING)
-        val count = natural("${items.size}" + if (truncated) "+" else "", WidgetFont.META)
+        val count = natural("${all.size}" + if (truncated) "+" else "", WidgetFont.META)
         private val texts = items.map { label(it) }
         private val marks = items.map { natural(markOf(it), WidgetFont.URGENT) }
         private val naturals = texts.mapIndexed { i, text -> natural(text, font(items[i])) }
@@ -230,7 +251,7 @@ internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
                 WidgetBlock.Items(section, row, if (index == 0) 0 else ROW_GAP)
             }
             val note = when {
-                truncated -> "Weitere in der Web-App ›"
+                truncated || items.size < all.size -> "Weitere in der Web-App ›"
                 items.isEmpty() -> if (section == WidgetSection.TASKS) "Keine offenen Aufgaben." else "Nichts einzukaufen."
                 else -> return blocks
             }
@@ -324,18 +345,42 @@ internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
         val cards = (blocks.first() as WidgetBlock.Days).cards
         val spans = cards.map { card ->
             var y = CELL_PAD + card.headHeight
-            card.entries.map { y += CELL_GAP; val start = y; y += it.height; start to y }
+            (card.entries.map { it.height } + listOfNotNull(card.more?.height))
+                .map { y += CELL_GAP; val start = y; y += it; start to y }
         }
         val ends = spans.flatten().map { it.second + 1 }.filter { it <= room }
         return ends.filter { end -> spans.flatten().none { (start, stop) -> start < end && end < stop } }.maxOrNull()
             ?: spans.maxBy { it.size }.map { it.second + 1 }.filter { it <= room }.maxOrNull()
     }
 
-    private data class DaySource(val day: CalendarDay, val today: Boolean, val times: List<WidgetText>)
+    private data class BoundedDay(val day: CalendarDay, val hidden: Int)
 
-    private fun calendarBlocks(days: List<CalendarDay>, today: LocalDate, width: Int): List<WidgetBlock> {
-        val sources = days.map { day ->
-            DaySource(day, day.date == today, day.entries.map { natural(timeText(it), WidgetFont.TIME) })
+    private fun bounded(days: List<CalendarDay>, room: Int): List<BoundedDay> {
+        val week = days.take(FULL_DAYS)
+        val most = week.maxOfOrNull { it.entries.size } ?: return emptyList()
+        // Full days of the first week are shortened alike and count the rest.
+        val shown = (most downTo 1).firstNotNullOfOrNull { limit ->
+            shorten(week, limit).takeIf { it.sumOf { bounded -> size(bounded.day) } <= room }
+        } ?: shorten(week, min(1, most))
+        var used = shown.sumOf { size(it.day) }
+        // Later days are complete or left out.
+        return shown + days.drop(FULL_DAYS).takeWhile { used += size(it); used <= room }.map { BoundedDay(it, 0) }
+    }
+
+    private fun shorten(week: List<CalendarDay>, limit: Int) = week.map { day ->
+        val entries = day.entries.take(limit)
+        // As on the iPad: a shortened day still names one deadline.
+        val deadline = day.entries.firstOrNull { it.deadline }
+        BoundedDay(day.copy(entries = if (limit < 2 || deadline == null || entries.any { it.deadline }) entries
+            else entries.dropLast(1) + deadline), day.entries.size - entries.size)
+    }
+
+    private data class DaySource(val day: CalendarDay, val today: Boolean, val times: List<WidgetText>, val more: WidgetText?)
+
+    private fun calendarBlocks(days: List<BoundedDay>, today: LocalDate, width: Int): List<WidgetBlock> {
+        val sources = days.map { (day, hidden) ->
+            DaySource(day, day.date == today, day.entries.map { natural(timeText(it), WidgetFont.TIME) },
+                if (hidden > 0) natural("+$hidden weitere", WidgetFont.META) else null)
         }
         val blocks = mutableListOf<WidgetBlock>()
         var from = 0
@@ -388,7 +433,7 @@ internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
         }
         val head = natural("${weekdayText(date)} ${date.dayOfMonth}.", WidgetFont.DATE).width
         val entries = source.day.entries.indices.maxOf { entryWidth(source.day.entries[it], source.times[it], cap) }
-        return maxOf(2 * CELL_INSET + max(head, month?.width ?: 0), entries + ENTRY_FRAME)
+        return maxOf(2 * CELL_INSET + maxOf(head, month?.width ?: 0, source.more?.width ?: 0), entries + ENTRY_FRAME)
     }
 
     /** Narrowest entry that keeps whole words and needs no more lines than at cap. */
@@ -402,7 +447,8 @@ internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
     }
 
     private fun card(source: DaySource, month: WidgetText?, width: Int): DayCard {
-        val (day, today) = source
+        val day = source.day
+        val today = source.today
         if (day.entries.isEmpty()) {
             return DayCard(day.date, width, today, natural(weekdayText(day.date), WidgetFont.WEEKDAY),
                 natural("${day.date.dayOfMonth}.", WidgetFont.DAY), month, false, emptyList())
@@ -415,7 +461,7 @@ internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
                 EntryBox(entry, source.times[index].takeIf { it.width <= inner }
                     ?: measurer.measure(timeText(entry), WidgetFont.TIME, inner),
                     measurer.measure(entry.title, titleFont(entry), inner))
-            })
+            }, source.more)
     }
 
     private fun weekdayText(date: LocalDate) = weekday.format(date).removeSuffix(".")

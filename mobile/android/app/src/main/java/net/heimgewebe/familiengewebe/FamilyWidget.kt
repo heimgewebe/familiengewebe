@@ -149,8 +149,10 @@ class FamilyWidget : GlanceAppWidget() {
 
     @Composable
     private fun Entries(values: List<EntryBox>, width: Int) {
-        if (values.size < GLANCE_CHILDREN) values.forEach { Entry(it, width) }
-        else values.chunked((values.size + GLANCE_CHILDREN - 2) / (GLANCE_CHILDREN - 1)).forEach { part ->
+        // The card also holds its heading and the count of hidden entries.
+        val most = GLANCE_CHILDREN - 2
+        if (values.size <= most) values.forEach { Entry(it, width) }
+        else values.chunked((values.size + most - 1) / most).forEach { part ->
             Column { Entries(part, width) }
         }
     }
@@ -164,7 +166,7 @@ class FamilyWidget : GlanceAppWidget() {
             .fill(if (value.today) WidgetColors.ACCENT_SOFT else if (value.weekend) WidgetColors.WEEKEND
                 else WidgetColors.CARD_DARK, 9)
             .padding(horizontal = inset.dp, vertical = CELL_PAD.dp)) {
-            // Date and month are one child, so that nine remain for the entries.
+            // Date and month are one child.
             if (value.monthBeside && value.month != null) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Caption(value.head, headColor)
@@ -184,6 +186,9 @@ class FamilyWidget : GlanceAppWidget() {
                 }
             }
             Entries(value.entries, value.width - 2 * CELL_INSET)
+            value.more?.let {
+                Box(GlanceModifier.padding(top = CELL_GAP.dp)) { Caption(it, WidgetColors.MUTED) }
+            }
         }
     }
 

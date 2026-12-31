@@ -63,13 +63,17 @@ nahender oder verpasster Frist haben einen Warnrahmen.
 Statt Pfeilen wird gescrollt. Android erlaubt in Widgets nur senkrechtes
 Scrollen, deshalb stehen spätere Tage unter den ersten, nicht rechts daneben:
 
-- Kalender, Aufgaben und Einkäufe scrollen getrennt. Es gibt keine Restanzahl
-  und keine gekürzten Titel; die Zahl neben der Überschrift ist die Gesamtzahl.
+- Kalender, Aufgaben und Einkäufe scrollen getrennt. Titel werden nicht gekürzt,
+  die Zahl neben der Überschrift ist die Gesamtzahl.
 - Der Abruf umfasst 31 Tage. Der Server überträgt höchstens 50 Einträge je
   Bereich. Ist die Grenze bei Terminen erreicht, endet der Kalender vor dem Tag des
   letzten übertragenen Termins. Danach führt eine Zeile in die Web-App.
-- Android begrenzt die Größe einer Widget-Aktualisierung. Nach der ersten Woche
-  endet der Kalender deshalb auch, sobald er 60 Einträge enthält.
+- Reicht die Grenze nicht einmal für heute, steht „Kalender unvollständig“ neben
+  der Abrufzeit, bei wenig Platz ein `!` davor.
+- Android begrenzt die Größe einer Widget-Aktualisierung (rund 500 KB für die
+  Übergabe an den Launcher). Das Widget bleibt darunter: Bei sehr vielen Einträgen
+  endet der Kalender früher, volle Tage der ersten Woche nennen einmal
+  `+N weitere`, sehr lange Listen enden mit einem Verweis auf die Web-App.
 - Die ersten Tage bekommen ihre natürliche Höhe, höchstens 55 Prozent. Höhe, die
   die Listen nicht brauchen, zeigt weitere Tage. Vor dem Scrollen enden Listen
   zwischen zwei Zeilen und ein überfüllter Tag zwischen zwei Einträgen.
