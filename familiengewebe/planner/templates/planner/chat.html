@@ -59,6 +59,21 @@
       <button type="button" class="quiet" data-butler-close aria-label="Butler schließen">Schließen</button>
     </div>
 
+    <div class="butler-assistant-choice" data-assistant-choice hidden>
+      <p class="muted" data-assistant-route role="status">Lokaler Butler</p>
+      <p><a class="primary" data-assistant-link target="_blank" rel="noopener noreferrer" hidden>Mit Dot sprechen</a></p>
+      <details data-assistant-settings>
+        <summary>Persönlichen Assistenten auf diesem Gerät wählen</summary>
+        <p class="muted">Öffne deinen eigenen Dot-Dialog. Wenn Dot nicht erreichbar ist, bleibt der lokale Butler unten verwendbar. Deine Anfrage wird nicht automatisch weitergeleitet.</p>
+        <label for="assistant-dot-link">Link zu deinem eigenen Dot-Dialog</label>
+        <input id="assistant-dot-link" data-assistant-input type="url" autocomplete="off" maxlength="512" placeholder="https://chatgpt.com/dots?id=…">
+        <button type="button" class="quiet" data-assistant-save>Auf diesem Gerät merken</button>
+        <button type="button" class="quiet" data-assistant-remove>Entfernen</button>
+        <p class="muted" data-assistant-settings-status role="status"></p>
+      </details>
+      <p class="muted">Lokale Unterhaltung (Qwen)</p>
+    </div>
+
     <div class="butler-context is-hidden" data-butler-context>
       <span>Kontext: <strong data-context-label></strong></span>
       <button type="button" class="quiet" data-clear-context>Entfernen</button>

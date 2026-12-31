@@ -301,6 +301,72 @@
     butlerClose.addEventListener("click", () => setButlerOpen(false));
   }
 
+  // A preferred personal Dot is a client-side navigation target only.
+  // Never send draft text, audio, or third-party member identifiers with it.
+  const initAssistantChoice = () => {
+    const choice = root.querySelector("[data-assistant-choice]");
+    if (!choice || memberId === "anon" || householdId === "default") return;
+    const link = choice.querySelector("[data-assistant-link]");
+    const input = choice.querySelector("[data-assistant-input]");
+    const save = choice.querySelector("[data-assistant-save]");
+    const remove = choice.querySelector("[data-assistant-remove]");
+    const route = choice.querySelector("[data-assistant-route]");
+    const status = choice.querySelector("[data-assistant-settings-status]");
+    const settings = choice.querySelector("[data-assistant-settings]");
+    if (!link || !input || !save || !remove || !route || !status || !settings) return;
+    const key = `fg_preferred_dot_${householdId}_${memberId}`;
+    const canonicalDot = (raw) => {
+      try {
+        const url = new URL(String(raw).trim());
+        if (url.protocol !== "https:" || url.host !== "chatgpt.com" || url.pathname !== "/dots" ||
+            url.username || url.password || url.hash) return "";
+        if (Array.from(url.searchParams.keys()).some((k) => !["id", "message_id"].includes(k))) return "";
+        if (url.searchParams.getAll("id").length !== 1 || url.searchParams.getAll("message_id").length > 1) return "";
+        const id = url.searchParams.get("id") || "";
+        if (!/^[A-Za-z0-9_~-]{1,160}$/.test(id)) return "";
+        // Drop the optional message anchor. It is not needed to open the personal Dot.
+        return "https://chatgpt.com/dots?id=" + encodeURIComponent(id);
+      } catch (_) { return ""; }
+    };
+    const show = (url) => {
+      link.hidden = !url;
+      if (url) link.href = url;
+      else link.removeAttribute("href");
+      input.value = url || "";
+      route.textContent = url ? "Bevorzugt: dein eigener Dot · lokal verfügbar" : "Lokaler Butler · ohne externe Anmeldung";
+      remove.disabled = !url;
+    };
+    let initial = "";
+    try { initial = canonicalDot(localStorage.getItem(key) || ""); } catch (_) { /* local route remains available */ }
+    show(initial);
+    choice.hidden = false;
+    save.addEventListener("click", () => {
+      const url = canonicalDot(input.value);
+      if (!url) {
+        status.textContent = "Bitte einen gültigen Link zu deinem eigenen Dot-Dialog eintragen.";
+        return;
+      }
+      try {
+        localStorage.setItem(key, url);
+        show(url);
+        status.textContent = "Für dieses Mitglied auf diesem Gerät gemerkt. Die lokale Unterhaltung bleibt verfügbar.";
+        settings.open = false;
+      } catch (_) {
+        status.textContent = "Das Gerät erlaubt keine dauerhafte Speicherung. Die lokale Unterhaltung bleibt verfügbar.";
+      }
+    });
+    remove.addEventListener("click", () => {
+      try {
+        localStorage.removeItem(key);
+        show("");
+        status.textContent = "Persönlichen Assistenten auf diesem Gerät entfernt.";
+      } catch (_) {
+        status.textContent = "Die Geräteeinstellung konnte nicht entfernt werden.";
+      }
+    });
+  };
+  initAssistantChoice();
+
   const clearReplyBinding = () => {
     if (!replyInput || !replyBanner || !replyLabel) return;
     replyInput.value = "";

@@ -136,6 +136,62 @@ platzierbares Gesprächs-Widget auf allen Plattformen:
   nur die eine aktive Aktion (in Scriptable optional per Widget-Parameter
   `butler` direkt auf den Butler umschaltbar).
 
+### Ein Butler-Knopf, mehrere Gesprächspartner (Nutzerziel 01.01.2027)
+
+Das neue **eigenständige Familienchat-Widget** behält seine Anzeige und seinen
+Einstieg ins menschliche Familiengespräch. Der bereits vorhandene Butler-Knopf
+(zwei Tap-Ziele, soweit die Plattform dies zulässt) ist der gemeinsame private
+Gesprächseinstieg, kein zusätzliches Widget und keine zweite Datenhaltung.
+
+Ziel ist ein kurzer, natürlicher Gesprächspfad zum bevorzugten persönlichen
+Assistenten, wenn dieser auf dem konkreten Gerät und für das konkrete Mitglied
+nachweislich erreichbar ist; andernfalls der bereits bestehende lokale
+Butler/Qwen. NABU ist ein weiterer möglicher Sprachausgang auf dem Heim-PC,
+nicht ein weiteres fachliches Backend. Die Oberfläche zeigt den ausgewählten
+Assistenten und meldet tatsächliche Nichtverfügbarkeit verständlich.
+
+**Vorhandene Bausteine:**
+- Android, WidgetKit und Scriptable öffnen bereits den privaten Butler-Bereich
+  per Familiengewebe-Deep-Link. Kein neuer nativer Widget-Knopf nötig.
+- Der dedizierte lokale Dot-Anruf-Starter öffnet den eigenen Dot-Dialog, ohne
+  automatisch einen Anruf zu beginnen. Der vorhandene Native-Messaging-
+  Rückkanal antwortete nach einmaligem Öffnen erfolgreich mit `idle`
+  (Grabowski-Task `ea5e0ae9652d4efcb94fcc86`). Der bestehende Weckwort-
+  Helfer kennt Start/Ende und prüft den aktuellen Status. Eine zweite aktive
+  Sprechverbindung wurde bewusst nicht gestartet; Audio-End-to-End auf
+  diesem Stand ist nicht erneut nachgewiesen. Keine neue Browserinstallation.
+- Das bestehende Familienweber-Toolset und die lokalen Sprach-/Turnfunktionen
+  sind unabhängig von der Wahl eines Assistenten.
+
+**Schlanker Umsetzungsplan:**
+1. Bestehenden Butler-Deep-Link als einzige gemeinsame Eintrittsstelle belassen.
+   Mitglieds- und gerätespezifische Wahl eines autorisierten persönlichen
+   Assistenten; keine im Familien-HTML hardcodierten privaten Dot-URLs oder
+   Zugangsdaten. Die lokale Route bleibt immer sichtbar.
+2. Auf dem Heim-PC die vorhandene native Dot-Anrufsteuerung bei explizitem
+   Gesprächswunsch wiederverwenden. Vor Start Status prüfen, aktive Sitzung
+   nicht duplizieren. Auf iPad/iPhone/Android nur die tatsächlich verfügbare
+   autorisierte Dot-/Assistenz-Oberfläche öffnen; keine automatische
+   Sprachverbindung behaupten, wenn die Client-Funktion nicht nachgewiesen ist.
+   Persönlicher Zugriff für jedes Familienmitglied getrennt.
+3. Nur bei eindeutig beobachteter Nichtverfügbarkeit auf vorhandenen lokalen
+   Butler wechseln; bei unklarer Zustellung nicht automatisch erneut senden.
+   Modell/Route klar anzeigen; ein bereits gestartetes Gespräch nur bewusst
+   übernehmen. Kein automatischer Export privater Gesprächshistorie oder
+   Familieninhalte an einen anderen Assistenten.
+4. Lesen und Schreiben unverändert durch Familienweber mit den vorhandenen
+   Mitgliedsrechten, bestätigten Payloads und Operationsquittungen. Kein
+   zweiter Aufgaben-/Kalenderbestand, keine zusätzliche Modellinstanz oder
+   Queue. Die Gesprächsoberflächen dürfen eigene private Verläufe behalten;
+   notwendiges Übergeben einzelner Inhalte nur bewusst und autorisiert.
+
+Abnahme anhand eines konkreten Geräts pro Oberfläche: eine Schaltfläche,
+richtige persönliche Identität, tatsächlich erreichter sichtbarer oder
+hörbarer Assistent, klarer lokaler Fallback bei Verbindungsverlust, keine
+Doppelwirkung, kein Zugriff über fremde Konten. Reine ChatWidget-Funktion bleibt
+auch bei ausgeschalteten Assistenten erhalten. Noch keine neue produktive
+Route aus dem Konzept ableiten.
+
 ## Getrennte Zugangsdaten & dauerhafter NixOS-Betrieb
 
 **Wichtig (Rechtetrennung):** Für den Butler unter **Gerätezugänge → Meine

@@ -339,6 +339,18 @@ if(offlineMode==="--with-offline"){
 // Real browser verification of Familienchat & Butler drafts: session expiry (B5), lost-response edit & 409 recovery (B6), in-flight typing preservation (M9), and offline fault visibility (M11).
 await nav(home+"?section=chat&butler=1");
 await wait("!!document.querySelector('[data-chat-form]') && !!document.querySelector('[data-butler-form]')");
+await wait("!document.querySelector('[data-assistant-choice]').hidden");
+assert(await ev("document.querySelector('[data-assistant-link]').hidden && !document.querySelector('[data-assistant-link]').hasAttribute('href')"));
+await ev("(()=>{document.querySelector('[data-assistant-input]').value='https://chatgpt.com.invalid/dots?id=synthetic';document.querySelector('[data-assistant-save]').click()})()");
+assert(await ev("document.querySelector('[data-assistant-link]').hidden"));
+await ev("(()=>{document.querySelector('[data-assistant-input]').value='https://chatgpt.com/dots?id=synthetic-dot-owner&message_id=synthetic-anchor';document.querySelector('[data-assistant-save]').click()})()");
+assert.equal(await ev("document.querySelector('[data-assistant-link]').getAttribute('href')"),"https://chatgpt.com/dots?id=synthetic-dot-owner");
+assert(await ev("!document.querySelector('[data-assistant-link]').hidden && document.querySelector('[data-assistant-link]').rel.includes('noreferrer')"));
+await nav(home+"?section=chat&butler=1");
+await wait("document.querySelector('[data-assistant-link]')?.getAttribute('href')==='https://chatgpt.com/dots?id=synthetic-dot-owner'");
+assert(await ev("!!document.querySelector('[data-butler-form]')"));
+console.log("PASS preferred personal assistant URL validation, local-only stored choice and local fallback");
+
 await cdp("Network.deleteCookies",{name:"sessionid",url:base});
 await ev("(()=>{const b=document.querySelector('#chat-body');b.value='Entwurf bei Sitzungsablauf';b.dispatchEvent(new Event('input'));document.querySelector('[data-chat-form]').requestSubmit()})()");
 await wait("document.querySelector('[data-chat-status]').innerText.includes('Sitzung abgelaufen')");
@@ -379,6 +391,11 @@ if(offlineMode==="--with-offline") assert(await ev("localStorage.getItem('famili
 await login("browser-b");
 await nav(home+"?section=chat");
 await wait("!!document.querySelector('[data-chat-log]')");
+await wait("!document.querySelector('[data-assistant-choice]').hidden");
+assert(await ev("document.querySelector('[data-assistant-link]').hidden && !document.querySelector('[data-assistant-link]').hasAttribute('href')"));
+assert.equal(await ev("document.querySelector('[data-assistant-input]').value"),"");
+console.log("PASS second member cannot inherit first member's personal assistant link");
+
 assert.equal(await ev("document.querySelector('#chat-body').value"),"");
 assert(await ev("document.querySelector('[data-chat-log]').innerText.includes('Nach 409 erholt')"));
 await nav(home+"?from=2027-01-02");
