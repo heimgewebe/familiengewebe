@@ -363,6 +363,15 @@ class CalendarImportTests(TestCase):
         self.assertEqual(self.rows(self.preview(ics(same))), [("duplicate", "Familientermin")])
         self.assertEqual(self.rows(self.preview(ics(entry(uid="other", extra=rule)))), [("conflict", "Familientermin")])
 
+    def test_endless_series_are_compared_with_moved_and_rare_days(self):
+        moved = entry("a", dates=["RECURRENCE-ID;VALUE=DATE:20270104", "DTSTART;VALUE=DATE:20270105"])
+        self.take(ics(entry("a", dates=["DTSTART;VALUE=DATE:20270104"], extra="RRULE:FREQ=WEEKLY"), moved))
+        single = self.preview(ics(entry("b", dates=["DTSTART;VALUE=DATE:20270105"])))
+        self.assertEqual(self.rows(single), [("duplicate", "Familientermin")])
+        self.take(ics(entry("c", title="Jahrestag", dates=["DTSTART;VALUE=DATE:20270101"], extra="RRULE:FREQ=YEARLY")))
+        daily = entry("d", title="Jahrestag", dates=["DTSTART;VALUE=DATE:20270102"], extra="RRULE:FREQ=DAILY")
+        self.assertEqual(self.rows(self.preview(ics(daily))), [("conflict", "Jahrestag")])
+
     def test_parts_of_one_series_never_conflict_with_each_other(self):
         time = "DTSTART;TZID=Europe/Berlin:20270104T100000"
         moved = entry(dates=["RECURRENCE-ID;TZID=Europe/Berlin:20270104T100000", "DTSTART;TZID=Europe/Berlin:20270106T100000"])

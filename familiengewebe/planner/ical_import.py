@@ -22,6 +22,7 @@ from .services import create_entry, creation_digest, occurrence_form, occurrence
 
 BATCH = 100
 MAX_SIMILAR = 100
+DENSITY = ("daily", "weekly", "monthly", "yearly")
 NAMESPACE = UUID("a4862921-ecf2-4c1a-9690-6a83c1eaa921")
 OWN_UID = re.compile(r"([0-9a-f-]{36})(?::(\d{4}-\d{2}-\d{2}))?@familiengewebe\.invalid")
 NEW, KNOWN, DUPLICATE, CONFLICT, UNSUPPORTED = "new", "known", "duplicate", "conflict", "unsupported"
@@ -114,11 +115,23 @@ def _span_on(series, day):
     return _span(occurrence_value(series, day.isoformat()))
 
 
+def _moved(series):
+    """Beginning and end of the changed occurrences of a series without end."""
+    if not hasattr(series, "import_moved"):
+        spans = (_span(occurrence_value(series, day)) for day in series.occurrence_overrides
+                 if day not in series.cancelled_dates)
+        series.import_moved = dict(spans)
+    return series.import_moved
+
+
 def _in_series(series, moments):
     """Pairs of ends for moments that also occur in a series without end."""
+    moved = _moved(series)
     for begin, end in moments.items():
         if (series.start_at is None) == isinstance(begin, datetime):
             continue
+        if begin in moved:
+            return moved[begin], end
         day = begin.astimezone(event_zone(series.zone)).date() if isinstance(begin, datetime) else begin
         span = _span_on(series, day)
         if span is not None and span[0] == begin:
@@ -127,10 +140,15 @@ def _in_series(series, moments):
 
 
 def _in_both(a, b):
-    """The same for two series without end; the next 100 days of the rule decide."""
-    if (a.start_at is None) != (b.start_at is None) or (
-            a.frequency == b.frequency == "weekly" and a.zone == b.zone and a.start.weekday() != b.start.weekday()):
+    """The same for two series without end."""
+    if (a.start_at is None) != (b.start_at is None):
         return None
+    changed = _in_series(b, _moved(a)) or _in_series(a, _moved(b))
+    if changed or (a.frequency == b.frequency == "weekly" and a.zone == b.zone and a.start.weekday() != b.start.weekday()):
+        return changed
+    # The rarer rule decides, its next 100 days cover every pattern of the other.
+    if DENSITY.index(a.frequency) < DENSITY.index(b.frequency):
+        a, b = b, a
     days = islice(series_days(a.start, a.frequency, max(a.start, b.start), SERIES_HORIZON), MAX_COUNT)
     return _in_series(b, dict(span for span in (_span_on(a, day) for day in days) if span))
 
