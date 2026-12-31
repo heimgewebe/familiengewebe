@@ -1,8 +1,8 @@
 """Scoped device API for the member-bound Butler worker.
 
-Requires a valid ``personal_full`` device credential over HTTPS Basic Auth.
-Strictly scoped to the authenticated member's own private Butler turns;
-never exposes other members' turns, full chat history, or database privileges.
+Requires BOTH a valid ``personal_full`` device credential over HTTPS Basic Auth
+AND an explicit per-device ``ButlerDeviceGrant``. Existing ``personal_full``
+credentials without that grant receive 403 and gain zero Butler privileges.
 """
 import json
 from uuid import UUID
@@ -12,9 +12,9 @@ from django.http import HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
-from .calendar_devices import authenticate_device
+from .calendar_devices import _id, authenticate_device
 from .chat import clean_text, member_label
-from .models import ButlerTurn, CalendarDevice, ChatMessage
+from .models import ButlerDeviceGrant, ButlerTurn, CalendarDevice, ChatMessage
 from .operations import InvalidOperation, parse_json
 from .widget_views import _ambient_browser_request, _credentials, unauthorized
 
@@ -31,20 +31,67 @@ ALLOWED_RESULT_KEYS = frozenset({
 })
 
 
-def _full_member(request, *, lock=False):
+def _butler_forbidden():
+    return JsonResponse({"error": "butler_not_enabled"}, status=403)
+
+
+def _has_butler_grant(login, member):
+    return ButlerDeviceGrant.objects.filter(
+        device_id=_id(login),
+        device__member=member,
+        device__scope=Scope.FULL_ASSISTANT,
+        device__revoked_at__isnull=True,
+        device__member__active=True,
+        device__member__user__is_active=True,
+    ).exists()
+
+
+def _butler_member(request, *, lock=False):
     if _ambient_browser_request(request):
-        return None
+        return None, unauthorized()
     credentials = _credentials(request)
     if credentials is None:
-        return None
-    return authenticate_device(*credentials, scope=Scope.FULL_ASSISTANT, lock=lock)
+        return None, unauthorized()
+    login, secret = credentials
+    member = authenticate_device(login, secret, scope=Scope.FULL_ASSISTANT, lock=lock)
+    if member is None:
+        return None, unauthorized()
+    if not _has_butler_grant(login, member):
+        return None, _butler_forbidden()
+    return member, None
+
+
+def _serialize_pending_turn(row):
+    ctx = None
+    if row.context_message_id and row.context_message is not None:
+        msg = row.context_message
+        sender = "Butler" if msg.sender_kind == ChatMessage.SenderKind.BUTLER else member_label(msg.author)
+        ctx = {
+            "id": str(msg.pk),
+            "sender": sender,
+            "sender_kind": msg.sender_kind,
+            "body": msg.body,
+            "has_photo": msg.photo_id is not None,
+            "created_at": msg.created_at.isoformat(),
+        }
+    return {
+        "id": str(row.pk),
+        "status": row.status,
+        "input_text": row.input_text,
+        "has_audio": row.audio_data is not None,
+        "audio_mime": row.audio_mime,
+        "allow_external_public": bool(row.allow_external_public and ctx is None and row.audio_data is None),
+        "context_message": ctx,
+        "pending_action": row.pending_action if row.status == ButlerTurn.Status.CONFIRMED else None,
+        "created_at": row.created_at.isoformat(),
+    }
 
 
 @require_GET
 def butler_pending(request):
-    member = _full_member(request)
-    if member is None:
-        return unauthorized()
+    member, denied = _butler_member(request)
+    if denied is not None:
+        return denied
     rows = list(
         ButlerTurn.objects.filter(
             member=member,
@@ -54,38 +101,34 @@ def butler_pending(request):
         .select_related("context_message__author__user")
         .order_by("created_at", "id")[:10]
     )
-    items = []
-    for row in rows:
-        ctx = None
-        if row.context_message_id and row.context_message is not None:
-            msg = row.context_message
-            sender = "Butler" if msg.sender_kind == ChatMessage.SenderKind.BUTLER else member_label(msg.author)
-            ctx = {
-                "id": str(msg.pk),
-                "sender": sender,
-                "sender_kind": msg.sender_kind,
-                "body": msg.body,
-                "has_photo": msg.photo_id is not None,
-                "created_at": msg.created_at.isoformat(),
-            }
-        items.append({
-            "id": str(row.pk),
-            "status": row.status,
-            "input_text": row.input_text,
-            "has_audio": row.audio_data is not None,
-            "audio_mime": row.audio_mime,
-            "context_message": ctx,
-            "pending_action": row.pending_action if row.status == ButlerTurn.Status.CONFIRMED else None,
-            "created_at": row.created_at.isoformat(),
-        })
-    return JsonResponse({"schema_version": 1, "turns": items})
+    return JsonResponse({"schema_version": 1, "turns": [_serialize_pending_turn(row) for row in rows]})
+
+
+@require_GET
+def butler_turn_detail(request, turn_id):
+    """Fresh status and confirmation check before the Butler executes any write."""
+    member, denied = _butler_member(request)
+    if denied is not None:
+        return denied
+    turn = ButlerTurn.objects.filter(
+        pk=turn_id, member=member, household_id=member.household_id
+    ).only("pk", "status", "pending_action", "executed_operation_id").first()
+    if turn is None:
+        return JsonResponse({"error": "not_found"}, status=404)
+    return JsonResponse({
+        "schema_version": 1,
+        "id": str(turn.pk),
+        "status": turn.status,
+        "pending_action": turn.pending_action if turn.status == ButlerTurn.Status.CONFIRMED else None,
+        "executed_operation_id": str(turn.executed_operation_id) if turn.executed_operation_id else None,
+    })
 
 
 @require_GET
 def butler_turn_audio(request, turn_id):
-    member = _full_member(request)
-    if member is None:
-        return unauthorized()
+    member, denied = _butler_member(request)
+    if denied is not None:
+        return denied
     turn = ButlerTurn.objects.filter(
         pk=turn_id, member=member, household_id=member.household_id
     ).only("audio_data", "audio_mime").first()
@@ -148,10 +191,13 @@ def butler_turn_result(request, turn_id):
         values = _validated_result(payload)
     except (InvalidOperation, ValueError) as exc:
         return JsonResponse({"error": "invalid_payload", "detail": str(exc)}, status=400)
+    login, secret = credentials
     with transaction.atomic():
-        member = authenticate_device(*credentials, scope=Scope.FULL_ASSISTANT, lock=True)
+        member = authenticate_device(login, secret, scope=Scope.FULL_ASSISTANT, lock=True)
         if member is None:
             return unauthorized()
+        if not _has_butler_grant(login, member):
+            return _butler_forbidden()
         turn = ButlerTurn.objects.select_for_update().filter(
             pk=turn_id, member=member, household_id=member.household_id
         ).first()

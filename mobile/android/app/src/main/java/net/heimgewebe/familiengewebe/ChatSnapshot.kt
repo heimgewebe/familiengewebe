@@ -45,7 +45,7 @@ internal data class ChatSnapshot(
     }
 
     companion object {
-        private val allowedModes = setOf("off", "count_only", "preview")
+        private val allowedModes = setOf("count_only", "sender", "preview")
         private val berlin = ZoneId.of("Europe/Berlin")
         private val todayFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.GERMAN).withZone(berlin)
         private val otherFormat = DateTimeFormatter.ofPattern("dd.MM. HH:mm", Locale.GERMAN).withZone(berlin)
@@ -64,10 +64,14 @@ internal data class ChatSnapshot(
             val root = JSONObject(raw)
             require(root.getInt("schema_version") == 1)
             require(root.getString("display_zone") == "Europe/Berlin")
-            val mode = root.optString("preview_mode", "count_only")
+            val mode = root.getString("preview_mode")
             require(mode in allowedModes)
-            val unread = root.optInt("unread_count", 0).coerceAtLeast(0)
-            val latestSender = root.optString("latest_sender", "").trim().take(60)
+            val unreadRaw = root.get("unread_count")
+            require(unreadRaw is Int && unreadRaw >= 0)
+            val unread = unreadRaw
+            val latestSender = if (mode == "sender" || mode == "preview") {
+                root.optString("latest_sender", "").trim().take(60)
+            } else ""
             val latestAt = parseInstant(root.opt("latest_at"))
             val rows = root.optJSONArray("messages")
             require(rows == null || rows.length() <= 10)

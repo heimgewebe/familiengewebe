@@ -26,14 +26,26 @@
 <form method="post" class="widget-chat-form">{% csrf_token %}
 <input type="hidden" name="action" value="widget_chat_preview">
 <input type="hidden" name="device_id" value="{{ device.id }}">
-<p>Gesprächs-Widget auf dem Startbildschirm (nur gemeinsame Nachrichten, nie private Butler-Antworten):</p>
+<p>Gesprächs-Widget auf dem Startbildschirm (nur nach ausdrücklicher Freischaltung; nie private Butler-Antworten):</p>
 <label>Sichtbarkeit:
 <select name="preview_mode">
 {% for value, label in chat_preview_modes %}
-<option value="{{ value }}" {% if device.chat_widget_settings and device.chat_widget_settings.preview_mode == value %}selected{% elif not device.chat_widget_settings and value == "count_only" %}selected{% endif %}>{{ label }}</option>
+<option value="{{ value }}" {% if device.chat_widget_settings and device.chat_widget_settings.preview_mode == value %}selected{% elif not device.chat_widget_settings and value == "off" %}selected{% endif %}>{{ label }}</option>
 {% endfor %}
 </select></label>
 <button type="submit">Speichern</button>
+</form>
+{% endif %}
+{% if device.scope == "personal_full" %}
+<form method="post" class="widget-chat-form">{% csrf_token %}
+<input type="hidden" name="action" value="butler_grant">
+<input type="hidden" name="device_id" value="{{ device.id }}">
+<p>Private Butler-Anfragen und Sprachaufnahmen bleiben ohne diese Freigabe für diesen Zugang gesperrt.</p>
+{% if device.butler_grant %}
+<button name="enabled" value="0">Butler-Zugriff entziehen</button>
+{% else %}
+<button name="enabled" value="1">Butler-Zugriff für diesen Zugang freigeben</button>
+{% endif %}
 </form>
 {% endif %}
 <form method="post">{% csrf_token %}<input type="hidden" name="action" value="revoke"><input type="hidden" name="device_id" value="{{ device.id }}"><label><input type="checkbox" name="confirm" value="yes" required> „{{ device.label }}“ endgültig widerrufen</label><button class="danger">Gerätezugang widerrufen</button></form>{% endif %}</article>{% empty %}<p>Noch keine Geräte.</p>{% endfor %}</section>

@@ -20,7 +20,24 @@ test('shares existing Scriptable calendar Keychain namespace for zero re-enrollm
   assert.notEqual(chatWidget.PREFS_KEY, chatWidget.KEY);
 });
 
-test('parseChatSnapshot enforces preview_mode privacy and bounds', () => {
+test('parseChatSnapshot enforces explicit opt-in modes and never turns errors into 0 unread', () => {
+  assert.throws(() => chatWidget.parseChatSnapshot({}));
+  assert.throws(() => chatWidget.parseChatSnapshot({
+    schema_version: 1, display_zone: 'Europe/Berlin', preview_mode: 'preview',
+  }));
+  assert.equal(chatWidget.effectiveMode(null, { hidePreview: false }), 'off');
+  // off or missing unread_count must throw instead of silently rendering 0 unread!
+  assert.throws(() => chatWidget.parseChatSnapshot({
+    schema_version: 1, display_zone: 'Europe/Berlin', preview_mode: 'off', unread_count: 0,
+  }));
+  assert.throws(() => chatWidget.parseChatSnapshot({
+    schema_version: 1, display_zone: 'Europe/Berlin', preview_mode: 'count_only',
+  }));
+  assert.throws(() => chatWidget.parseChatSnapshot({
+    schema_version: 1, display_zone: 'Europe/Berlin', preview_mode: 'count_only', unread_count: -1,
+  }));
+
+  // count_only strips both sender and messages!
   const countOnly = chatWidget.parseChatSnapshot({
     schema_version: 1,
     display_zone: 'Europe/Berlin',
@@ -33,8 +50,24 @@ test('parseChatSnapshot enforces preview_mode privacy and bounds', () => {
   });
   assert.equal(countOnly.previewMode, 'count_only');
   assert.equal(countOnly.unreadCount, 3);
+  assert.equal(countOnly.latestSender, '');
   assert.deepEqual(countOnly.messages, []);
 
+  // sender keeps latestSender, strips messages.
+  const senderOnly = chatWidget.parseChatSnapshot({
+    schema_version: 1,
+    display_zone: 'Europe/Berlin',
+    preview_mode: 'sender',
+    unread_count: 2,
+    latest_sender: 'Nicole',
+    latest_at: '2026-12-31T16:30:00+00:00',
+    messages: [{ id: '1', sender: 'Nicole', body: 'Vertraulich?', created_at: '2026-12-31T16:30:00+00:00' }],
+    truncated: false,
+  });
+  assert.equal(senderOnly.latestSender, 'Nicole');
+  assert.deepEqual(senderOnly.messages, []);
+
+  // preview shows compact shared messages and respects local hide toggle.
   const preview = chatWidget.parseChatSnapshot({
     schema_version: 1,
     display_zone: 'Europe/Berlin',

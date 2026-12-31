@@ -96,9 +96,10 @@ internal object WidgetStore {
         val snapshot = if (age in 0..3_600_000L && state.has("chatSnapshot"))
             try { ChatSnapshot.parse(state.getString("chatSnapshot")) } catch (_: Exception) { null }
         else null
-        val status = if (snapshot == null && fetchedAt > 0) "Daten veraltet – bitte aktualisieren"
-            else state.optString("chatStatus", state.optString("status", "Nicht verbunden"))
         val configured = config(state)
+        val status = if (snapshot == null && fetchedAt > 0) "Daten veraltet – bitte aktualisieren"
+            else state.optString("chatStatus",
+                if (configured != null) "Noch nicht aktualisiert" else "Nicht verbunden")
         val chatUrl = configured?.let { runCatching { chatPage(it.url, butler = false).toASCIIString() }.getOrNull() }
         val butlerUrl = configured?.let { runCatching { chatPage(it.url, butler = true).toASCIIString() }.getOrNull() }
         return ChatDisplay(snapshot, fetchedAt, status, chatUrl, butlerUrl, state.optBoolean("chatHidePreview", false))

@@ -15,7 +15,18 @@ class ChatSnapshotTest {
     }
 
     @Test
-    fun respectsServerAndLocalPreviewPrivacyModes() {
+    fun rejectsUnenabledOrInvalidSnapshotsInsteadOfZeroUnread() {
+        for (bad in listOf(
+            """{"schema_version":1,"display_zone":"Europe/Berlin","preview_mode":"off","unread_count":0}""",
+            """{"schema_version":1,"display_zone":"Europe/Berlin","preview_mode":"count_only"}""",
+            """{"schema_version":1,"display_zone":"Europe/Berlin","preview_mode":"count_only","unread_count":-1}""",
+        )) {
+            assertTrue(runCatching { ChatSnapshot.parse(bad) }.isFailure)
+        }
+    }
+
+    @Test
+    fun respectsCountOnlySenderAndPreviewPrivacyModes() {
         val countOnly = ChatSnapshot.parse("""
             {"schema_version":1,"display_zone":"Europe/Berlin","preview_mode":"count_only",
              "unread_count":2,"latest_sender":"Nicole","latest_at":"2026-12-31T16:30:00+00:00",
@@ -24,7 +35,17 @@ class ChatSnapshotTest {
         """.trimIndent())
         assertEquals("count_only", countOnly.previewMode)
         assertEquals(2, countOnly.unreadCount)
+        assertEquals("", countOnly.latestSender)
         assertTrue(countOnly.messages.isEmpty())
+
+        val senderOnly = ChatSnapshot.parse("""
+            {"schema_version":1,"display_zone":"Europe/Berlin","preview_mode":"sender",
+             "unread_count":2,"latest_sender":"Nicole","latest_at":"2026-12-31T16:30:00+00:00",
+             "messages":[{"id":"1","sender":"Nicole","body":"Geheim","created_at":"2026-12-31T16:30:00+00:00"}],
+             "truncated":false}
+        """.trimIndent())
+        assertEquals("Nicole", senderOnly.latestSender)
+        assertTrue(senderOnly.messages.isEmpty())
 
         val preview = ChatSnapshot.parse("""
             {"schema_version":1,"display_zone":"Europe/Berlin","preview_mode":"preview",

@@ -1,20 +1,24 @@
-"""Two-member verification for Familienchat, standalone chat widget, and Butler privacy."""
+"""Two-member verification for Familienchat, opt-in chat widget, and Butler grants."""
 import base64
 from io import StringIO
 import json
+from threading import Barrier, Thread
+from unittest import skipUnless
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.test import Client, TestCase
+from django.db import connection, connections
+from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
 
 from .calendar_devices import issue_device, revoke_device
 from .changes import render_changes
+from .chat import OperationConflict, create_butler_turn, post_message
 from .models import (
-    ButlerTurn, CalendarDevice, ChangeNotice, ChatMessage, Document,
-    Household, Membership, WidgetChatSettings,
+    ButlerDeviceGrant, ButlerTurn, CalendarDevice, ChangeNotice, ChatMessage,
+    ChatReadState, Document, Household, Membership, WidgetChatSettings,
 )
 
 PNG_1X1 = (
@@ -60,209 +64,292 @@ class FamilyChatAndButlerTests(TestCase):
         assert self.c_nicole.login(username="nicole_syn", password="Password123!")
         assert self.c_other.login(username="fremd_syn", password="Password123!")
 
-    def test_human_chat_without_ai_photos_unread_and_isolation(self):
-        # Alex sends a human message + photo without any Butler/AI involvement.
+    def test_human_chat_notifications_off_by_default_request_id_and_monotonic_read(self):
+        # Chat notifications default to OFF.
+        self.assertFalse(self.nicole.notify_chat)
+
+        req_id = str(uuid4())
         photo = SimpleUploadedFile("bild.png", PNG_1X1, content_type="image/png")
-        resp = self.c_alex.post(reverse("chat_send", args=[self.h1.id]), {"body": "Hallo zusammen!", "photo": photo})
-        self.assertEqual(resp.status_code, 302)
-        msg = ChatMessage.objects.get()
-        self.assertEqual(msg.body, "Hallo zusammen!")
-        self.assertEqual(msg.sender_kind, ChatMessage.SenderKind.MEMBER)
-        self.assertIsNotNone(msg.photo)
-        self.assertEqual(msg.photo.visibility, Document.Visibility.SHARED)
+        r1 = self.c_alex.post(reverse("chat_send", args=[self.h1.id]), {
+            "body": "Hallo zusammen!", "photo": photo, "request_id": req_id,
+        }, HTTP_ACCEPT="application/json")
+        self.assertEqual(r1.status_code, 201)
+        msg1_id = r1.json()["message"]["id"]
 
-        # Non-image uploads are rejected cleanly.
-        bad = SimpleUploadedFile("note.txt", b"plain text", content_type="text/plain")
-        resp = self.c_alex.post(reverse("chat_send", args=[self.h1.id]), {"photo": bad})
-        self.assertEqual(resp.status_code, 400)
+        # Exact retry with the same request_id is idempotent (no duplicate message).
+        photo_retry = SimpleUploadedFile("bild.png", PNG_1X1, content_type="image/png")
+        r1_dup = self.c_alex.post(reverse("chat_send", args=[self.h1.id]), {
+            "body": "Hallo zusammen!", "photo": photo_retry, "request_id": req_id,
+        }, HTTP_ACCEPT="application/json")
+        self.assertEqual(r1_dup.status_code, 200)
+        self.assertEqual(r1_dup.json()["message"]["id"], msg1_id)
+        self.assertTrue(r1_dup.json()["replayed"])
+        self.assertEqual(ChatMessage.objects.count(), 1)
 
-        # Nicole sees unread count on Today, then 0 after opening chat, and can view the shared photo.
-        today = self.c_nicole.get(reverse("dashboard", args=[self.h1.id]) + "?section=today")
-        self.assertEqual(today.status_code, 200)
-        self.assertEqual(today.context["chat_unread"], 1)
-        chat_page = self.c_nicole.get(reverse("dashboard", args=[self.h1.id]) + "?section=chat")
-        self.assertEqual(chat_page.status_code, 200)
-        self.assertContains(chat_page, "Hallo zusammen!")
-        self.assertEqual(chat_page.context["chat_unread"], 0)
-        photo_resp = self.c_nicole.get(reverse("document_file", args=[self.h1.id, msg.photo_id]))
-        self.assertEqual(photo_resp.status_code, 200)
+        # Conflicting payload under the same request_id is rejected with 409.
+        r1_conflict = self.c_alex.post(reverse("chat_send", args=[self.h1.id]), {
+            "body": "Anderer Text", "request_id": req_id,
+        }, HTTP_ACCEPT="application/json")
+        self.assertEqual(r1_conflict.status_code, 409)
 
-        # Discreet coalesced change notice created for Nicole without leaking message body.
+        # Because Nicole's notify_chat defaults to False, no chat ChangeNotice was queued yet.
+        self.assertEqual(ChangeNotice.objects.filter(member=self.nicole, category="chat").count(), 0)
+
+        # Nicole enables chat notifications -> second message queues a discreet coalesced notice without text.
+        self.nicole.notify_chat = True
+        self.nicole.save(update_fields=["notify_chat"])
+        r2 = self.c_alex.post(reverse("chat_send", args=[self.h1.id]), {
+            "body": "Zweite Nachricht", "request_id": str(uuid4()),
+        }, HTTP_ACCEPT="application/json")
+        self.assertEqual(r2.status_code, 201)
+        msg2_id = r2.json()["message"]["id"]
         notices = list(ChangeNotice.objects.filter(member=self.nicole, category="chat"))
         self.assertEqual(len(notices), 1)
         rendered = render_changes(self.nicole, notices)
         self.assertIn("Familiengespräch", rendered)
-        self.assertNotIn("Hallo zusammen!", rendered)
+        self.assertNotIn("Zweite Nachricht", rendered)
 
-        # Second household cannot read chat or photo.
+        # GET never mutates read state!
+        chat_page = self.c_nicole.get(reverse("dashboard", args=[self.h1.id]) + "?section=chat")
+        self.assertEqual(chat_page.status_code, 200)
+        self.assertEqual(chat_page.context["chat_unread"], 2)
+        self.assertFalse(ChatReadState.objects.filter(member=self.nicole).exists())
+        msgs_json = self.c_nicole.get(reverse("chat_messages_json", args=[self.h1.id]))
+        self.assertEqual(msgs_json.json()["unread_count"], 2)
+        self.assertFalse(ChatReadState.objects.filter(member=self.nicole).exists())
+
+        # Explicit POST advances read state monotonically up to msg1, then msg2.
+        ack1 = self.c_nicole.post(reverse("chat_mark_read", args=[self.h1.id]),
+                                  {"last_message_id": msg1_id}, HTTP_ACCEPT="application/json")
+        self.assertEqual(ack1.status_code, 200)
+        self.assertEqual(ack1.json()["unread_count"], 1)
+        ack2 = self.c_nicole.post(reverse("chat_mark_read", args=[self.h1.id]),
+                                  {"last_message_id": msg2_id}, HTTP_ACCEPT="application/json")
+        self.assertEqual(ack2.status_code, 200)
+        self.assertEqual(ack2.json()["unread_count"], 0)
+        # Re-posting an older message ID never moves read state backwards.
+        ack_old = self.c_nicole.post(reverse("chat_mark_read", args=[self.h1.id]),
+                                     {"last_message_id": msg1_id}, HTTP_ACCEPT="application/json")
+        self.assertEqual(ack_old.status_code, 200)
+        self.assertEqual(ack_old.json()["unread_count"], 0)
+
+        # Shared photo visible to Nicole, denied to second household; non-images rejected.
+        msg1 = ChatMessage.objects.get(pk=msg1_id)
+        self.assertEqual(msg1.photo.visibility, Document.Visibility.SHARED)
+        self.assertEqual(self.c_nicole.get(reverse("document_file", args=[self.h1.id, msg1.photo_id])).status_code, 200)
+        self.assertEqual(self.c_other.get(reverse("document_file", args=[self.h1.id, msg1.photo_id])).status_code, 404)
         self.assertEqual(self.c_other.get(reverse("dashboard", args=[self.h1.id]) + "?section=chat").status_code, 404)
-        self.assertEqual(self.c_other.get(reverse("document_file", args=[self.h1.id, msg.photo_id])).status_code, 404)
+        bad = SimpleUploadedFile("note.txt", b"plain text", content_type="text/plain")
+        self.assertEqual(self.c_alex.post(reverse("chat_send", args=[self.h1.id]), {"photo": bad}).status_code, 400)
 
-    def test_standalone_chat_widget_api_privacy_and_revocation(self):
+    def test_existing_widget_credential_requires_explicit_chat_opt_in_and_levels(self):
         ChatMessage.objects.create(household=self.h1, author=self.alex, body="Bin um 18 Uhr da")
-        # Create a private Butler turn for Alex; must NEVER appear in any widget snapshot.
         ButlerTurn.objects.create(
             household=self.h1, member=self.alex, status=ButlerTurn.Status.COMPLETED,
             input_text="Private Frage", reply_text="Vertrauliche Butler-Antwort",
         )
-        w_login, w_secret = issue_device(self.nicole_u, self.nicole.pk, "Nicoles Widget",
+        w_login, w_secret = issue_device(self.nicole_u, self.nicole.pk, "Altes Widget",
                                          scope=CalendarDevice.Scope.WIDGET)
         cal_login, cal_secret = issue_device(self.nicole_u, self.nicole.pk, "CalDAV",
                                              scope=CalendarDevice.Scope.CALDAV)
         url = reverse("widget_chat")
 
-        # CalDAV cannot read chat widget.
+        # CalDAV cannot access chat widget (401).
         self.assertEqual(self.c_nicole.get(url, HTTP_AUTHORIZATION=_basic(cal_login, cal_secret)).status_code, 401)
 
-        # Default preview_mode is count_only: unread count and sender visible, body hidden!
-        resp = self.c_nicole.get(url, HTTP_AUTHORIZATION=_basic(w_login, w_secret))
-        self.assertEqual(resp.status_code, 200)
-        data = resp.json()
-        self.assertEqual(data["preview_mode"], "count_only")
-        self.assertEqual(data["unread_count"], 1)
-        self.assertEqual(data["latest_sender"], "Alex")
-        self.assertEqual(data["messages"], [])
-        self.assertNotIn("Vertrauliche Butler-Antwort", json.dumps(data))
+        # Existing widget credential WITHOUT explicit opt-in gets 403 and NO chat payload!
+        ungranted = self.c_nicole.get(url, HTTP_AUTHORIZATION=_basic(w_login, w_secret))
+        self.assertEqual(ungranted.status_code, 403)
+        self.assertEqual(ungranted.json(), {"error": "chat_not_enabled"})
+        # Meanwhile the existing calendar widget snapshot still works unchanged!
+        snap = self.c_nicole.get(reverse("widget_snapshot"), HTTP_AUTHORIZATION=_basic(w_login, w_secret))
+        self.assertEqual(snap.status_code, 200)
 
-        # Nicole explicitly enables preview mode for her existing widget device (no re-enrollment!).
         device_id = CalendarDevice.objects.get(member=self.nicole, scope=CalendarDevice.Scope.WIDGET).pk
-        toggle = self.c_nicole.post(reverse("calendar_devices", args=[self.h1.id]), {
+
+        # Mode 1: count_only -> ONLY unread_count and latest_at; NO sender, NO text!
+        self.c_nicole.post(reverse("calendar_devices", args=[self.h1.id]), {
+            "action": "widget_chat_preview", "device_id": str(device_id),
+            "preview_mode": WidgetChatSettings.PreviewMode.COUNT_ONLY,
+        })
+        d1 = self.c_nicole.get(url, HTTP_AUTHORIZATION=_basic(w_login, w_secret)).json()
+        self.assertEqual(d1["preview_mode"], "count_only")
+        self.assertEqual(d1["unread_count"], 1)
+        self.assertIsNotNone(d1["latest_at"])
+        self.assertEqual(d1["latest_sender"], "")
+        self.assertEqual(d1["messages"], [])
+
+        # Mode 2: sender -> unread_count + latest_at + latest_sender; NO message text!
+        self.c_nicole.post(reverse("calendar_devices", args=[self.h1.id]), {
+            "action": "widget_chat_preview", "device_id": str(device_id),
+            "preview_mode": WidgetChatSettings.PreviewMode.SENDER,
+        })
+        d2 = self.c_nicole.get(url, HTTP_AUTHORIZATION=_basic(w_login, w_secret)).json()
+        self.assertEqual(d2["preview_mode"], "sender")
+        self.assertEqual(d2["latest_sender"], "Alex")
+        self.assertEqual(d2["messages"], [])
+
+        # Mode 3: preview -> shared messages only; private Butler turns NEVER appear.
+        self.c_nicole.post(reverse("calendar_devices", args=[self.h1.id]), {
             "action": "widget_chat_preview", "device_id": str(device_id),
             "preview_mode": WidgetChatSettings.PreviewMode.PREVIEW,
         })
-        self.assertEqual(toggle.status_code, 302)
-        resp = self.c_nicole.get(url, HTTP_AUTHORIZATION=_basic(w_login, w_secret))
-        data = resp.json()
-        self.assertEqual(data["preview_mode"], "preview")
-        self.assertEqual(len(data["messages"]), 1)
-        self.assertEqual(data["messages"][0]["body"], "Bin um 18 Uhr da")
-        self.assertNotIn("Vertrauliche Butler-Antwort", json.dumps(data))
+        d3 = self.c_nicole.get(url, HTTP_AUTHORIZATION=_basic(w_login, w_secret)).json()
+        self.assertEqual(len(d3["messages"]), 1)
+        self.assertEqual(d3["messages"][0]["body"], "Bin um 18 Uhr da")
+        self.assertNotIn("Vertrauliche Butler-Antwort", json.dumps(d3))
 
-        # Calendar widget snapshot stays completely intact.
-        snap = self.c_nicole.get(reverse("widget_snapshot"), HTTP_AUTHORIZATION=_basic(w_login, w_secret))
-        self.assertEqual(snap.status_code, 200)
-        self.assertEqual(snap.json()["schema_version"], 1)
-
-        # Switching to "off" hides even unread count.
+        # Turning back to off returns 403 without payload again.
         self.c_nicole.post(reverse("calendar_devices", args=[self.h1.id]), {
             "action": "widget_chat_preview", "device_id": str(device_id),
             "preview_mode": WidgetChatSettings.PreviewMode.OFF,
         })
-        off_data = self.c_nicole.get(url, HTTP_AUTHORIZATION=_basic(w_login, w_secret)).json()
-        self.assertEqual(off_data["preview_mode"], "off")
-        self.assertEqual(off_data["unread_count"], 0)
-        self.assertEqual(off_data["messages"], [])
+        self.assertEqual(self.c_nicole.get(url, HTTP_AUTHORIZATION=_basic(w_login, w_secret)).status_code, 403)
 
-        # Revoking the credential immediately blocks both widgets.
+        # Revoking the credential immediately returns 401 on both endpoints.
         revoke_device(self.nicole_u, w_login)
         self.assertEqual(self.c_nicole.get(url, HTTP_AUTHORIZATION=_basic(w_login, w_secret)).status_code, 401)
         self.assertEqual(self.c_nicole.get(reverse("widget_snapshot"),
                                            HTTP_AUTHORIZATION=_basic(w_login, w_secret)).status_code, 401)
 
-    def test_deep_links_for_chat_and_butler(self):
+    def test_butler_requires_explicit_device_grant_old_personal_full_denied(self):
+        m_shared = ChatMessage.objects.create(household=self.h1, author=self.nicole, body="Bitte Fahrradlicht prüfen")
+        m_foreign = ChatMessage.objects.create(household=self.h2, author=self.other, body="Fremde Nachricht")
+
+        # Foreign context message and external_public+context are rejected.
+        self.assertEqual(self.c_alex.post(reverse("butler_ask", args=[self.h1.id]), {
+            "input_text": "Mach daraus eine Aufgabe", "context_message_id": str(m_foreign.id),
+        }, HTTP_ACCEPT="application/json").status_code, 400)
+        self.assertEqual(self.c_alex.post(reverse("butler_ask", args=[self.h1.id]), {
+            "input_text": "Frage", "context_message_id": str(m_shared.id), "allow_external_public": "yes",
+        }, HTTP_ACCEPT="application/json").status_code, 400)
+
+        # Stable request_id deduplicates retries and rejects conflicting payloads.
+        req_id = str(uuid4())
+        audio = SimpleUploadedFile("clip.webm", b"OggS-fake-audio", content_type="audio/webm")
+        ask = self.c_alex.post(reverse("butler_ask", args=[self.h1.id]), {
+            "input_text": "Mach daraus eine Aufgabe", "context_message_id": str(m_shared.id),
+            "audio": audio, "request_id": req_id,
+        }, HTTP_ACCEPT="application/json")
+        self.assertEqual(ask.status_code, 201)
+        turn_id = ask.json()["turn"]["id"]
+
+        ask_dup = self.c_alex.post(reverse("butler_ask", args=[self.h1.id]), {
+            "input_text": "Mach daraus eine Aufgabe", "context_message_id": str(m_shared.id),
+            "request_id": req_id,
+        }, HTTP_ACCEPT="application/json")
+        self.assertEqual(ask_dup.status_code, 200)
+        self.assertEqual(ask_dup.json()["turn"]["id"], turn_id)
+        self.assertTrue(ask_dup.json()["replayed"])
+        self.assertEqual(ButlerTurn.objects.count(), 1)
+
+        ask_conflict = self.c_alex.post(reverse("butler_ask", args=[self.h1.id]), {
+            "input_text": "Ganz andere Anfrage", "request_id": req_id,
+        }, HTTP_ACCEPT="application/json")
+        self.assertEqual(ask_conflict.status_code, 409)
+
+        # Nicole cannot view, confirm, cancel or share Alex's turn.
+        self.assertEqual(self.c_nicole.get(reverse("butler_turn_status", args=[self.h1.id, turn_id])).status_code, 404)
+        self.assertEqual(self.c_nicole.post(reverse("butler_turn_action", args=[self.h1.id, turn_id]),
+                                            {"action": "share"}).status_code, 404)
+
+        # Old personal_full credentials WITHOUT explicit ButlerDeviceGrant are DENIED (403)!
+        alex_login, alex_secret = issue_device(self.alex_u, self.alex.pk, "Alter Familienweber",
+                                               scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        nic_login, nic_secret = issue_device(self.nicole_u, self.nicole.pk, "Nicoles Butler",
+                                             scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        api = _https_client()
+        self.assertEqual(api.get(reverse("butler_pending"),
+                                 HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).status_code, 403)
+        self.assertEqual(api.get(reverse("butler_turn_detail", args=[turn_id]),
+                                 HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).status_code, 403)
+        self.assertEqual(api.get(reverse("butler_turn_audio", args=[turn_id]),
+                                 HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).status_code, 403)
+        # Meanwhile that same old personal_full credential STILL works on /api/v1/calendar-assistant/!
+        self.assertEqual(api.get(reverse("calendar_assistant"),
+                                 HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).status_code, 200)
+
+        # Explicitly grant Butler access to Alex's and Nicole's devices via Gerätezugänge UI.
+        alex_dev = CalendarDevice.objects.get(member=self.alex, scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        nic_dev = CalendarDevice.objects.get(member=self.nicole, scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        self.assertEqual(self.c_alex.post(reverse("calendar_devices", args=[self.h1.id]), {
+            "action": "butler_grant", "device_id": str(alex_dev.pk), "enabled": "1",
+        }).status_code, 302)
+        ButlerDeviceGrant.objects.create(device=nic_dev)
+
+        # Nicole's Butler-granted device sees 0 turns and 404 on Alex's turn/audio.
+        self.assertEqual(api.get(reverse("butler_pending"),
+                                 HTTP_AUTHORIZATION=_basic(nic_login, nic_secret)).json()["turns"], [])
+        self.assertEqual(api.get(reverse("butler_turn_detail", args=[turn_id]),
+                                 HTTP_AUTHORIZATION=_basic(nic_login, nic_secret)).status_code, 404)
+        self.assertEqual(api.get(reverse("butler_turn_audio", args=[turn_id]),
+                                 HTTP_AUTHORIZATION=_basic(nic_login, nic_secret)).status_code, 404)
+
+        # Alex's Butler-granted device sees ONLY Alex's turn, audio, and live detail.
+        pending = api.get(reverse("butler_pending"),
+                          HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).json()["turns"]
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["id"], turn_id)
+        self.assertFalse(pending[0]["allow_external_public"])
+        self.assertEqual(api.get(reverse("butler_turn_detail", args=[turn_id]),
+                                 HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).json()["status"], "pending")
+        self.assertEqual(api.get(reverse("butler_turn_audio", args=[turn_id]),
+                                 HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).content, b"OggS-fake-audio")
+
+        # Confirmation + result + idempotent sharing + independent grant withdrawal.
+        op_id = str(uuid4())
+        self.assertEqual(api.post(
+            reverse("butler_turn_result", args=[turn_id]),
+            data=json.dumps({
+                "status": "needs_confirmation", "transcript": "Mach daraus eine Aufgabe",
+                "reply_text": "Bitte bestätigen?", "route_kind": "local_intent",
+                "pending_action": {"summary": "Aufgabe anlegen", "payload": {"operation_id": op_id}},
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=_basic(alex_login, alex_secret),
+        ).status_code, 200)
+        self.assertIsNone(ButlerTurn.objects.get(pk=turn_id).audio_data)
+
+        conf = self.c_alex.post(reverse("butler_turn_action", args=[self.h1.id, turn_id]),
+                                {"action": "confirm"}, HTTP_ACCEPT="application/json")
+        self.assertEqual(conf.json()["turn"]["status"], "confirmed")
+
+        self.assertEqual(api.post(
+            reverse("butler_turn_result", args=[turn_id]),
+            data=json.dumps({
+                "status": "completed", "reply_text": "Erledigt.",
+                "route_kind": "local_intent", "executed_operation_id": op_id, "executed_summary": "Aufgabe angelegt",
+            }),
+            content_type="application/json",
+            HTTP_AUTHORIZATION=_basic(alex_login, alex_secret),
+        ).status_code, 200)
+
+        s1 = self.c_alex.post(reverse("butler_turn_action", args=[self.h1.id, turn_id]),
+                              {"action": "share"}, HTTP_ACCEPT="application/json")
+        s2 = self.c_alex.post(reverse("butler_turn_action", args=[self.h1.id, turn_id]),
+                              {"action": "share"}, HTTP_ACCEPT="application/json")
+        self.assertEqual(s1.json()["message"]["id"], s2.json()["message"]["id"])
+
+        # Withdrawing ButlerDeviceGrant blocks /api/v1/butler/* again while keeping calendar-assistant alive.
+        self.c_alex.post(reverse("calendar_devices", args=[self.h1.id]), {
+            "action": "butler_grant", "device_id": str(alex_dev.pk), "enabled": "0",
+        })
+        self.assertEqual(api.get(reverse("butler_pending"),
+                                 HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).status_code, 403)
+        self.assertEqual(api.get(reverse("calendar_assistant"),
+                                 HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).status_code, 200)
+
+    def test_deep_links_and_restore_invalidation(self):
         r1 = self.c_alex.get(reverse("home") + "?section=chat")
         self.assertEqual(r1.status_code, 302)
         self.assertEqual(r1["Location"], f"/h/{self.h1.id}/?section=chat")
         r2 = self.c_alex.get(reverse("home") + "?section=chat&butler=1")
         self.assertEqual(r2.status_code, 302)
         self.assertEqual(r2["Location"], f"/h/{self.h1.id}/?section=chat&butler=1")
-        page = self.c_alex.get(r2["Location"])
-        self.assertEqual(page.status_code, 200)
-        self.assertTrue(page.context["butler_open"])
-
-    def test_private_butler_lifecycle_isolation_confirm_and_idempotent_share(self):
-        m_shared = ChatMessage.objects.create(household=self.h1, author=self.nicole, body="Bitte Fahrradlicht prüfen")
-        m_foreign = ChatMessage.objects.create(household=self.h2, author=self.other, body="Fremde Nachricht")
-
-        # Foreign context message is rejected.
-        bad = self.c_alex.post(reverse("butler_ask", args=[self.h1.id]), {
-            "input_text": "Mach daraus eine Aufgabe", "context_message_id": str(m_foreign.id),
-        }, HTTP_ACCEPT="application/json")
-        self.assertEqual(bad.status_code, 400)
-
-        # Alex asks Butler with explicit single-message context and voice clip.
-        audio = SimpleUploadedFile("clip.webm", b"OggS-fake-audio", content_type="audio/webm")
-        ask = self.c_alex.post(reverse("butler_ask", args=[self.h1.id]), {
-            "input_text": "Mach daraus eine Aufgabe",
-            "context_message_id": str(m_shared.id),
-            "audio": audio,
-        }, HTTP_ACCEPT="application/json")
-        self.assertEqual(ask.status_code, 201)
-        turn_id = ask.json()["turn"]["id"]
-
-        # Nicole cannot see, poll, confirm, or share Alex's private Butler turn.
-        self.assertEqual(self.c_nicole.get(reverse("butler_turn_status", args=[self.h1.id, turn_id])).status_code, 404)
-        self.assertEqual(self.c_nicole.post(reverse("butler_turn_action", args=[self.h1.id, turn_id]),
-                                            {"action": "share"}).status_code, 404)
-
-        # Device API: personal_full for Nicole sees 0 turns; personal_full for Alex sees ONLY Alex's turn + 1 context msg.
-        alex_login, alex_secret = issue_device(self.alex_u, self.alex.pk, "Alex Butler",
-                                               scope=CalendarDevice.Scope.FULL_ASSISTANT)
-        nic_login, nic_secret = issue_device(self.nicole_u, self.nicole.pk, "Nicole Butler",
-                                             scope=CalendarDevice.Scope.FULL_ASSISTANT)
-        api_client = _https_client()
-        self.assertEqual(api_client.get(reverse("butler_pending"),
-                                        HTTP_AUTHORIZATION=_basic(nic_login, nic_secret)).json()["turns"], [])
-        pending = api_client.get(reverse("butler_pending"),
-                                 HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).json()["turns"]
-        self.assertEqual(len(pending), 1)
-        self.assertEqual(pending[0]["id"], turn_id)
-        self.assertEqual(pending[0]["context_message"]["id"], str(m_shared.id))
-        self.assertTrue(pending[0]["has_audio"])
-
-        # Nicole's device cannot fetch Alex's audio.
-        self.assertEqual(api_client.get(reverse("butler_turn_audio", args=[turn_id]),
-                                        HTTP_AUTHORIZATION=_basic(nic_login, nic_secret)).status_code, 404)
-        self.assertEqual(api_client.get(reverse("butler_turn_audio", args=[turn_id]),
-                                        HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).content, b"OggS-fake-audio")
-
-        # Butler returns needs_confirmation -> audio bytes wiped -> Alex confirms -> Butler completes.
-        op_id = str(uuid4())
-        res1 = api_client.post(
-            reverse("butler_turn_result", args=[turn_id]),
-            data=json.dumps({
-                "status": "needs_confirmation",
-                "transcript": "Mach daraus eine Aufgabe",
-                "reply_text": "Bitte bestätigen: Aufgabe anlegen?",
-                "route_kind": "local_intent",
-                "pending_action": {"summary": "Aufgabe anlegen", "payload": {"operation_id": op_id}},
-            }),
-            content_type="application/json",
-            HTTP_AUTHORIZATION=_basic(alex_login, alex_secret),
-        )
-        self.assertEqual(res1.status_code, 200)
-        self.assertIsNone(ButlerTurn.objects.get(pk=turn_id).audio_data)
-
-        conf = self.c_alex.post(reverse("butler_turn_action", args=[self.h1.id, turn_id]),
-                                {"action": "confirm"}, HTTP_ACCEPT="application/json")
-        self.assertEqual(conf.status_code, 200)
-        self.assertEqual(conf.json()["turn"]["status"], "confirmed")
-
-        res2 = api_client.post(
-            reverse("butler_turn_result", args=[turn_id]),
-            data=json.dumps({
-                "status": "completed",
-                "reply_text": "Erledigt: Aufgabe „Fahrradlicht prüfen“ angelegt.",
-                "route_kind": "local_intent",
-                "executed_operation_id": op_id,
-                "executed_summary": "Aufgabe angelegt",
-            }),
-            content_type="application/json",
-            HTTP_AUTHORIZATION=_basic(alex_login, alex_secret),
-        )
-        self.assertEqual(res2.status_code, 200)
-
-        # Alex explicitly shares Butler reply into household chat; clicking share twice is idempotent.
-        s1 = self.c_alex.post(reverse("butler_turn_action", args=[self.h1.id, turn_id]),
-                              {"action": "share"}, HTTP_ACCEPT="application/json")
-        s2 = self.c_alex.post(reverse("butler_turn_action", args=[self.h1.id, turn_id]),
-                              {"action": "share"}, HTTP_ACCEPT="application/json")
-        self.assertEqual(s1.status_code, 200)
-        self.assertEqual(s2.status_code, 200)
-        self.assertEqual(s1.json()["message"]["id"], s2.json()["message"]["id"])
-        self.assertEqual(ChatMessage.objects.filter(household=self.h1, sender_kind="butler").count(), 1)
-
-    def test_restore_invalidation_cancels_pending_butler_turns(self):
+        issue_device(self.alex_u, self.alex.pk, "Butler Grant vor Restore",
+                     scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        dev = CalendarDevice.objects.get(member=self.alex, scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        ButlerDeviceGrant.objects.create(device=dev)
         turn = ButlerTurn.objects.create(
             household=self.h1, member=self.alex, status=ButlerTurn.Status.PENDING,
             input_text="Pending before backup", audio_data=b"bytes",
@@ -271,3 +358,70 @@ class FamilyChatAndButlerTests(TestCase):
         turn.refresh_from_db()
         self.assertEqual(turn.status, ButlerTurn.Status.CANCELLED)
         self.assertIsNone(turn.audio_data)
+        self.assertFalse(ButlerDeviceGrant.objects.exists())
+
+
+@skipUnless(connection.vendor == "postgresql", "real concurrent PostgreSQL transaction test")
+class ConcurrentChatAndButlerTests(TransactionTestCase):
+    def test_concurrent_same_request_id_creates_exactly_one_message_and_one_turn(self):
+        User = get_user_model()
+        h = Household.objects.create(name="Concurrent Haushalt")
+        u = User.objects.create_user(username="conc_alex", password="Password123!", first_name="Alex")
+        member = Membership.objects.create(household=h, user=u)
+
+        msg_req = uuid4()
+        barrier1 = Barrier(2)
+        msg_ids = []
+        msg_errors = []
+
+        def send_worker():
+            try:
+                m = Membership.objects.get(pk=member.pk)
+                barrier1.wait(timeout=5)
+                msg, _replayed = post_message(m, "Gleichzeitige Nachricht", request_id=msg_req)
+                msg_ids.append(msg.id)
+            except Exception as err:
+                msg_errors.append(err)
+            finally:
+                connections.close_all()
+
+        t1, t2 = Thread(target=send_worker, daemon=True), Thread(target=send_worker, daemon=True)
+        t1.start()
+        t2.start()
+        t1.join(10)
+        t2.join(10)
+        self.assertEqual(msg_errors, [])
+        self.assertEqual(len(msg_ids), 2)
+        self.assertEqual(msg_ids[0], msg_ids[1])
+        self.assertEqual(ChatMessage.objects.filter(household=h).count(), 1)
+        with self.assertRaises(OperationConflict):
+            post_message(member, "Konflikttext", request_id=msg_req)
+
+        turn_req = uuid4()
+        barrier2 = Barrier(2)
+        turn_ids = []
+        turn_errors = []
+
+        def butler_worker():
+            try:
+                m = Membership.objects.get(pk=member.pk)
+                barrier2.wait(timeout=5)
+                turn, _replayed = create_butler_turn(m, input_text="Setz Milch auf die Einkaufsliste",
+                                                     request_id=turn_req)
+                turn_ids.append(turn.id)
+            except Exception as err:
+                turn_errors.append(err)
+            finally:
+                connections.close_all()
+
+        b1, b2 = Thread(target=butler_worker, daemon=True), Thread(target=butler_worker, daemon=True)
+        b1.start()
+        b2.start()
+        b1.join(10)
+        b2.join(10)
+        self.assertEqual(turn_errors, [])
+        self.assertEqual(len(turn_ids), 2)
+        self.assertEqual(turn_ids[0], turn_ids[1])
+        self.assertEqual(ButlerTurn.objects.filter(household=h).count(), 1)
+        with self.assertRaises(OperationConflict):
+            create_butler_turn(member, input_text="Andere Anfrage", request_id=turn_req)

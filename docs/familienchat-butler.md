@@ -8,14 +8,18 @@ und natives iPadOS-WidgetKit) sowie einen einheitlichen **Butler**.
 
 - **Menschlicher Chat unabhängig von KI:** Nachrichten, Fotos (über das
   bestehende `Document`-Modell mit `sandbox`-CSP) und optionale dezente
-  Benachrichtigungen (`ChangeNotice`, Kategorie `chat`) funktionieren
-  vollständig ohne laufende KI oder Heim-PC-Verbindung.
+  Benachrichtigungen (`notify_chat`, standardmäßig **aus**, gebündelt über
+  `ChangeNotice` ohne Nachrichtentext) funktionieren ohne KI oder Heim-PC.
 - **Keine neue Anmeldung:** Vorhandene Haushaltsmitgliedschaften und
   Widget-Gerätezugänge bleiben unverändert gültig.
-- **Familienweber als einzige Fachschnittstelle:** Der Butler greift
-  ausschließlich über `/api/v1/calendar-assistant/` und `/api/v1/butler/`
-  mit dem persönlichen `personal_full`-Gerätezugang des anfragenden Mitglieds
-  zu – ohne Datenbank-, Admin- oder Fremdrechte.
+- **Stabile Request-IDs & Entwürfe:** Nachrichten und Butler-Anfragen tragen
+  eine clientseitige UUID (`request_id`). Ungesendete Entwürfe samt
+  `request_id` überleben Reload und fehlgeschlagene Zustellung; erneutes
+  Senden erzeugt keine Duplikate (bei abweichendem Inhalt folgt `409`).
+- **Monotoner Lesestatus ohne GET-Schreibwirkung:** `GET`-Abrufe verändern
+  keinen Lesestatus. Erst nach tatsächlicher sichtbarer Anzeige im aktiven
+  Tab meldet `POST /h/<id>/chat/read/` monoton bis zur zuletzt angezeigten
+  Nachricht.
 
 ## Eigenständiges Gesprächs-Widget
 
@@ -28,57 +32,68 @@ separat platzierbares Gesprächs-Widget auf allen Plattformen:
 | iPad / iPhone (Scriptable) | `mobile/scriptable/familiengespraech.js` | `mobile/scriptable/familienkalender.js` unverändert |
 | iPad (WidgetKit) | `FamilienChatWidget` im `FamilienWidgetBundle` | `FamilienWidget` (`Familiengewebe.SharedOverview`) unverändert |
 
-- **Sichtbarkeit auf dem Startbildschirm:** Unter **Gerätezugänge → Meine Geräte**
-  lässt sich je Widget-Zugang zwischen `Aus`, `Nur Anzahl und Absender`
-  (Standard) und `Nachrichtenvorschau` wählen; zusätzlich gibt es auf dem
-  Gerät selbst einen lokalen Schalter zum Ausblenden von Nachrichtentext.
-- **Datenschutz:** `/api/v1/widget/chat/` liefert ausschließlich gemeinsame
-  Haushaltsnachrichten – niemals private Butler-Antworten.
+- **Ausdrückliche Freischaltung je Widget-Kennung:** Ohne Freischaltung
+  liefert `/api/v1/widget/chat/` `403 chat_not_enabled` ohne Chat-Payload.
+  Unter **Gerätezugänge → Meine Geräte** kann der Inhaber je vorhandenem
+  Widget-Zugang (ohne Neueinrichtung) freischalten:
+  - `Nur Anzahl und Zeitpunkt` (`count_only`, ohne Absender oder Text)
+  - `Anzahl, Zeitpunkt und Absender` (`sender`, ohne Nachrichtentext)
+  - `Nachrichtenvorschau` (`preview`, ausschließlich gemeinsame Nachrichten)
+- **Ehrliche Fehler- und Veraltungsanzeige:** Fehler, fehlende Freischaltung,
+  Widerruf (`401`) und veraltete Daten werden als klarer Status angezeigt,
+  niemals als `0 ungelesen`.
 - **Zwei klare Einstiege:** „Gespräch öffnen“ (`/?section=chat`) und
   „Butler“ (`/?section=chat&butler=1`). Kein dauerhaft offenes Mikrofon.
 
-## Butler, lokale ASR und Modellauswahl
+## Butler, Berechtigungen, lokale ASR und Modellauswahl
 
-Der Butler liest den Chat nicht automatisch mit. Eine einzelne Nachricht kann
-über **Als Kontext** gezielt übergeben werden. Antworten erscheinen zunächst
-privat beim anfragenden Mitglied und lassen sich bewusst per
-**Mit Haushalt teilen** in den Chat übernehmen.
+- **Gesonderte Butler-Freigabe (`ButlerDeviceGrant`):** Alte und neue
+  `personal_full`-Zugänge erhalten **nicht** automatisch Zugriff auf private
+  Butler-Anfragen oder Sprachaufnahmen (`/api/v1/butler/*` liefert ohne
+  Freigabe `403 butler_not_enabled`). Unter **Gerätezugänge → Meine Geräte**
+  lässt sich der Butler-Zugriff gezielt pro `personal_full`-Zugang erteilen
+  und jederzeit wieder entziehen.
+- **Deterministische Operations-IDs & Statusprüfung vor dem Schreiben:**
+  Jede Familienweber-Schreiboperation bindet ihre `operation_id` deterministisch
+  (UUIDv5) an `(ButlerTurn.id, kind, action, Ziel)`. Unmittelbar vor jedem
+  Schreiben prüft der Butler per `GET /api/v1/butler/turns/<id>/` den
+  aktuellen Turn- und Bestätigungsstatus sowie das vorhandene Receipt. Ein
+  zwischenzeitlicher Abbruch verhindert die Ausführung zuverlässig; ein
+  Zustellungsverlust der Antwort führt bei erneutem Lauf nicht zu doppelten
+  Einträgen.
+- **Lokal zuerst – keine Negativ-Wortliste:** Der Butler verarbeitet Anfragen
+  standardmäßig lokal (deterministischer Alltags-Intentpfad, gezielte
+  Rückfrage, lokales Ollama `nabu-qwen38-q3-text-renderer35:20261124` mit
+  Fallback `nabu-qwen3-14b-q6:20261121`). Eine externe öffentliche Route
+  (`heimgewebe_openai.py`) wird niemals per Wortliste freigegeben, sondern
+  ausschließlich bei expliziter Einzelanfrage-Freigabe ohne Chat-Kontext,
+  ohne Spracheingabe und bei konfigurierter Betreiberfreigabe mit minimierter
+  Einzelfrage. Keine zusätzliche Budgetverwaltung.
 
-### Empirische Modellbewertung auf dem Heim-PC (31.12.2026)
+## Dauerhafter NixOS-Betrieb (kein manueller Python-Endlosprozess)
 
-Gemessen auf der lokalen RTX 4070 Ti SUPER (16 GiB VRAM, `OLLAMA_MAX_LOADED_MODELS=1`)
-an synthetischen deutschen Haushaltsaufgaben (`think=false`):
-
-| Route / Modell | Latenz (warm) | Bewertung | Einsatz |
-| --- | --- | --- | --- |
-| Deterministischer lokaler Intentpfad (NABU + Butler) | < 0,05 s | Exakt, keine Halluzinationen, gezielte Rückfrage bei fehlenden Pflichtfeldern | Klare Alltagswünsche (Termin, Aufgabe, Einkauf, Tagesplan) |
-| `nabu-qwen38-q3-text-renderer35:20261124` (27B Q3) | 1,38–3,95 s (41 tok/s) | Beste lokale Planungs- und Deutschqualität; bereits aktives NABU-Modell (kein VRAM-Wechsel) | Primäres lokales Modell für offene Fragen & Planung |
-| `nabu-qwen3-14b-q6:20261121` (14B Q6) | 0,87–1,25 s (51 tok/s) | Sehr schnell, sauberes Deutsch & JSON | Lokales Fallback-Modell |
-| `gemma4:26b-a4b-it-qat` (25B MoE) | Kaltstart > 45 s Timeout | Zu groß für 14,9 GiB freies VRAM (Swapping beim Laden) | Nicht als Standard gewählt |
-| `qwen3.5:9b` (9B Q4) | 0,48–0,95 s (96 tok/s) | Schnell, aber schwächere Alltagslogik | Nur letzter lokaler Fallback |
-| Externe Text-Advice-Route (`heimgewebe_openai.py`) | – | Vertraglich strikt auf öffentliche Eingaben begrenzt | Niemals für private Familieninhalte oder Chat-Kontext |
-
-Lokale Spracheingabe nutzt `heimgewebe/asr` (`asr_engine.py transcribe`) mit
-privater temporärer Datei und sofortiger Löschung der Audiodaten nach
-Transkription.
-
-### Betrieb des Butler-Workers (Heim-PC)
-
-Private Konfigurationsdatei mit Modus `0600` außerhalb von Git
-(`~/.config/familiengewebe/butler.json`):
+Das Flake stellt das eigenständige Paket `.#family-butler` bereit; die
+gehärtete systemd-User-Unit liegt unter `deploy/familiengewebe-butler.service`.
+Sie wiederverwendet vorhandene `0600`-Familienweber-Zugangsdateien über
+`config_file`, das installierte `heimgewebe/asr` und das laufende Ollama:
 
 ```json
 {
   "members": [
     {
-      "origin": "https://<privater-familiengewebe-host>",
-      "login": "device-<32-hex>",
-      "password": "<43-zeichen-personal_full-geheimnis>"
+      "config_file": "~/.config/familiengewebe/mcp-personal.json",
+      "allow_public_fallback": false
     }
   ]
 }
 ```
 
-Start über `python -m familiengewebe.butler` (oder `--once` für einen
-einzelnen Abruf). Jedes teilnehmende Mitglied erhält einen eigenen,
-separat widerrufbaren `personal_full`-Zugang.
+Installation nach Integration auf `main`:
+
+```sh
+nix profile add 'github:heimgewebe/familiengewebe/main#family-butler'
+install -m 0644 deploy/familiengewebe-butler.service ~/.config/systemd/user/
+systemd-analyze --user verify ~/.config/systemd/user/familiengewebe-butler.service
+systemctl --user daemon-reload
+systemctl --user enable --now familiengewebe-butler.service
+```

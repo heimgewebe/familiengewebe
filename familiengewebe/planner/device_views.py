@@ -6,7 +6,7 @@ from django.shortcuts import render, redirect, get_object_or_404
 from django.views.decorators.http import require_http_methods
 from .calendar_devices import issue_device, revoke_device
 from .chat import set_widget_chat_mode
-from .models import CalendarDevice, WidgetChatSettings, WidgetPrivateEvents
+from .models import ButlerDeviceGrant, CalendarDevice, WidgetChatSettings, WidgetPrivateEvents
 from .services import membership
 from .views import NOTICES
 
@@ -35,12 +35,27 @@ def calendar_devices(request, household_id):
                 "calendar_assistant": calendar_assistant, "full_assistant": full_assistant, "is_widget": is_widget, "is_assistant": is_assistant, "personal_assistant": personal_assistant, "personal_widget": scope == CalendarDevice.Scope.PERSONAL_WIDGET,
                 "dav_url": request.build_absolute_uri("/api/v1/calendar-assistant/" if calendar_assistant else "/api/v1/personal-assistant/" if personal_assistant else "/api/v1/assistant/" if is_assistant else "/api/v1/widget/snapshot/" if is_widget else "/dav/" + login + "/shared/"),
             })
-        if action in ("revoke", "widget_private_events", "widget_chat_preview"):
+        if action in ("revoke", "widget_private_events", "widget_chat_preview", "butler_grant"):
             from uuid import UUID
             try:
                 device_id = UUID(request.POST.get("device_id", ""))
             except ValueError:
                 raise Http404 from None
+            if action == "butler_grant":
+                if (request.POST.getlist("enabled") not in (["0"], ["1"])
+                        or len(request.POST.getlist("device_id")) != 1):
+                    return HttpResponse("Ungültige Geräteauswahl", status=400)
+                with transaction.atomic():
+                    device = get_object_or_404(
+                        CalendarDevice.objects.select_for_update(), pk=device_id,
+                        scope=CalendarDevice.Scope.FULL_ASSISTANT, revoked_at__isnull=True,
+                        member=member, member__active=True, member__user__is_active=True,
+                    )
+                    if request.POST["enabled"] == "1":
+                        ButlerDeviceGrant.objects.get_or_create(device=device)
+                    else:
+                        ButlerDeviceGrant.objects.filter(device=device).delete()
+                return redirect(request.path + "?notice=saved")
             if action == "widget_chat_preview":
                 if len(request.POST.getlist("device_id")) != 1:
                     return HttpResponse("Ungültige Geräteauswahl", status=400)
@@ -80,6 +95,6 @@ def calendar_devices(request, household_id):
         "household": member.household, "section": "settings",
         "notice": NOTICES.get(request.GET.get("notice")),
         "devices": CalendarDevice.objects.filter(member=member).select_related(
-            "private_events_grant", "chat_widget_settings").order_by("-created_at"),
+            "private_events_grant", "chat_widget_settings", "butler_grant").order_by("-created_at"),
         "chat_preview_modes": WidgetChatSettings.PreviewMode.choices,
     })

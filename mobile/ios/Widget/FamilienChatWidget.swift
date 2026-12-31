@@ -45,6 +45,9 @@ struct FamilyChatProvider: TimelineProvider {
             } catch FamilyError.unauthorized {
                 finish([ChatWidgetEntry(date: now, snapshot: nil, fetchedAt: nil,
                                         status: "Gerätezugang ungültig oder widerrufen")])
+            } catch ChatWidgetError.notEnabled {
+                finish([ChatWidgetEntry(date: now, snapshot: nil, fetchedAt: nil,
+                                        status: "Gesprächs-Widget unter Gerätezugänge freischalten")])
             } catch {
                 finish([ChatWidgetEntry(date: now, snapshot: nil, fetchedAt: nil,
                                         status: "Familiengespräch nicht erreichbar")])
@@ -95,11 +98,14 @@ struct FamilyChatWidgetView: View {
                     if snap.previewMode == "off" {
                         Text("Nachrichten auf dem Startbildschirm ausgeblendet.")
                             .font(.caption).foregroundStyle(.secondary)
-                    } else if snap.previewMode == "count_only" {
+                    } else if snap.previewMode == "count_only" || snap.previewMode == "sender" {
                         Text(snap.unreadCount > 0 ? "\(snap.unreadCount) ungelesene Nachrichten" : "Keine ungelesenen Nachrichten")
                             .font(.caption.weight(.semibold))
-                        if !snap.latestSender.isEmpty {
+                        if snap.previewMode == "sender", !snap.latestSender.isEmpty {
                             Text("Zuletzt: \(snap.latestSender) \(formatTime(snap.latestAt))")
+                                .font(.caption2).foregroundStyle(.secondary)
+                        } else if snap.latestAt != nil {
+                            Text("Letzte Nachricht: \(formatTime(snap.latestAt))")
                                 .font(.caption2).foregroundStyle(.secondary)
                         }
                     } else if snap.messages.isEmpty {

@@ -1,5 +1,9 @@
 import Foundation
 
+enum ChatWidgetError: Error {
+    case notEnabled
+}
+
 let familyWidgetChatOpenURL = URL(string: "familiengewebe://open-chat")!
 let familyWidgetButlerOpenURL = URL(string: "familiengewebe://open-butler")!
 
@@ -80,7 +84,7 @@ struct ChatSnapshot: Equatable {
         guard let wire = try? JSONDecoder().decode(Wire.self, from: data),
               wire.schema_version == 1,
               wire.display_zone == "Europe/Berlin",
-              ["off", "count_only", "preview"].contains(wire.preview_mode),
+              ["count_only", "sender", "preview"].contains(wire.preview_mode),
               wire.unread_count >= 0,
               (wire.messages?.count ?? 0) <= 10 else {
             throw FamilyError.invalidSnapshot
@@ -107,10 +111,13 @@ struct ChatSnapshot: Equatable {
                 ))
             }
         }
+        let latestSender = (wire.preview_mode == "sender" || wire.preview_mode == "preview")
+            ? String((wire.latest_sender ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(60))
+            : ""
         return ChatSnapshot(
             previewMode: wire.preview_mode,
             unreadCount: wire.unread_count,
-            latestSender: String((wire.latest_sender ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(60)),
+            latestSender: latestSender,
             latestAt: parseDate(wire.latest_at),
             messages: items,
             truncated: wire.truncated == true

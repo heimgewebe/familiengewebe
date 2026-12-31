@@ -56,9 +56,16 @@ function parseChatSnapshot(raw) {
   if (!raw || typeof raw !== 'object' || raw.schema_version !== 1 || raw.display_zone !== 'Europe/Berlin') {
     fail('Ungültige Gesprächsdaten');
   }
-  const mode = ['off', 'count_only', 'preview'].includes(raw.preview_mode) ? raw.preview_mode : 'count_only';
-  const unread = Number.isInteger(raw.unread_count) && raw.unread_count >= 0 ? raw.unread_count : 0;
-  const latestSender = typeof raw.latest_sender === 'string' ? raw.latest_sender.trim().slice(0, 60) : '';
+  if (!['count_only', 'sender', 'preview'].includes(raw.preview_mode)) {
+    fail('Gesprächs-Widget nicht freigeschaltet');
+  }
+  if (!Number.isInteger(raw.unread_count) || raw.unread_count < 0) {
+    fail('Ungültige Gesprächsdaten');
+  }
+  const mode = raw.preview_mode;
+  const unread = raw.unread_count;
+  const latestSender = (mode === 'sender' || mode === 'preview') && typeof raw.latest_sender === 'string'
+    ? raw.latest_sender.trim().slice(0, 60) : '';
   const latestAt = typeof raw.latest_at === 'string' ? raw.latest_at : null;
   const list = Array.isArray(raw.messages) ? raw.messages : [];
   if (list.length > 10) fail('Ungültige Gesprächsdaten');
@@ -161,15 +168,17 @@ function makeChatWidget(c, data, message, family, prefs = { hidePreview: false }
       w.addSpacer();
       txt(w, 'Nachrichten auf dem Startbildschirm ausgeblendet.', 12, p.muted, false, 3);
       w.addSpacer();
-    } else if (mode === 'count_only') {
+    } else if (mode === 'count_only' || mode === 'sender') {
       w.addSpacer();
       const summary = data.unreadCount > 0
         ? `${data.unreadCount} ungelesene Nachricht${data.unreadCount === 1 ? '' : 'en'}`
         : 'Keine ungelesenen Nachrichten';
       txt(w, summary, 13, p.fg, true, 2);
-      if (data.latestSender) {
-        const when = formatMessageTime(data.latestAt, now);
+      const when = formatMessageTime(data.latestAt, now);
+      if (mode === 'sender' && data.latestSender) {
         txt(w, `Zuletzt: ${data.latestSender}${when ? ' · ' + when : ''}`, 11, p.muted, false, 2);
+      } else if (when) {
+        txt(w, `Letzte Nachricht: ${when}`, 11, p.muted, false, 2);
       }
       w.addSpacer();
     } else if (data.messages.length === 0) {
@@ -259,7 +268,8 @@ async function fetchChat(c) {
   };
   const body = await req.loadString();
   const status = req.response && req.response.statusCode;
-  if (status === 401 || status === 403) fail('Gerätezugang ungültig oder widerrufen.');
+  if (status === 401) fail('Gerätezugang ungültig oder widerrufen.');
+  if (status === 403) fail('Gesprächs-Widget unter Gerätezugänge freischalten.');
   if (status === 404) fail('Server unterstützt das Familiengespräch noch nicht.');
   if (status !== 200) fail('Familiengespräch derzeit nicht erreichbar.');
   return parseChatSnapshot(JSON.parse(body));

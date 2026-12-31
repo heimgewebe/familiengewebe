@@ -122,7 +122,8 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                                 chatRaw = data
                                 chatStatus = "Aktualisiert"
                             }
-                            401, 403 -> chatStatus = "Gerätezugang ungültig oder widerrufen"
+                            401 -> chatStatus = "Gerätezugang ungültig oder widerrufen"
+                            403 -> chatStatus = "Gesprächs-Widget unter Gerätezugänge freischalten"
                             404 -> chatStatus = "Server unterstützt das Familiengespräch noch nicht"
                             else -> chatStatus = "Serverantwort nicht nutzbar"
                         }

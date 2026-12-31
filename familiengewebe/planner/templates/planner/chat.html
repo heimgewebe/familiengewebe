@@ -1,6 +1,14 @@
-<div class="chat-shell" data-chat-root data-messages-url="{% url 'chat_messages_json' household.id %}" data-butler-url="{% url 'butler_ask' household.id %}" data-butler-status-template="{% url 'butler_turn_status' household.id '00000000-0000-0000-0000-000000000000' %}" data-butler-action-template="{% url 'butler_turn_action' household.id '00000000-0000-0000-0000-000000000000' %}">
+<div class="chat-shell" data-chat-root data-household-id="{{ household.id }}" data-read-url="{% url 'chat_mark_read' household.id %}" data-messages-url="{% url 'chat_messages_json' household.id %}" data-butler-url="{% url 'butler_ask' household.id %}" data-butler-status-template="{% url 'butler_turn_status' household.id '00000000-0000-0000-0000-000000000000' %}" data-butler-action-template="{% url 'butler_turn_action' household.id '00000000-0000-0000-0000-000000000000' %}">
   <section class="panel chat-room" aria-label="Familiengespräch">
     {% if chat_more %}<p class="muted chat-more">Es werden die letzten 60 Nachrichten angezeigt.</p>{% endif %}
+    {% if chat_last_message_id and chat_unread %}
+    <noscript>
+      <form method="post" action="{% url 'chat_mark_read' household.id %}" class="chat-read-fallback">
+        {% csrf_token %}<input type="hidden" name="last_message_id" value="{{ chat_last_message_id }}">
+        <button type="submit" class="quiet">Als gelesen markieren</button>
+      </form>
+    </noscript>
+    {% endif %}
     <div class="chat-log" data-chat-log aria-live="polite">
       {% for msg in chat_messages %}
       <article class="chat-msg{% if msg.mine %} chat-msg-mine{% endif %}{% if msg.sender_kind == 'butler' %} chat-msg-butler{% endif %}" data-msg-id="{{ msg.id }}" data-msg-sender="{{ msg.sender }}" data-msg-preview="{{ msg.body|default:'[Foto]'|truncatechars:140 }}">
@@ -22,6 +30,7 @@
 
     <form method="post" action="{% url 'chat_send' household.id %}" enctype="multipart/form-data" class="chat-composer" data-chat-form>
       {% csrf_token %}
+      <input type="hidden" name="request_id" value="{{ chat_request_id }}" data-chat-request-id>
       <label class="sr-only" for="chat-body">Nachricht</label>
       <textarea id="chat-body" name="body" rows="2" maxlength="4000" placeholder="Nachricht an den Haushalt …"></textarea>
       <div class="chat-composer-bar">
@@ -29,7 +38,7 @@
           <span>Foto</span>
           <input type="file" name="photo" accept="image/png,image/jpeg,image/gif,image/webp">
         </label>
-        <span class="muted chat-photo-hint" data-photo-name>Fotos sind für alle im Haushalt sichtbar.</span>
+        <span class="muted chat-photo-hint" data-chat-status data-photo-name role="status">Fotos sind für alle im Haushalt sichtbar.</span>
         <button type="submit" class="primary">Senden</button>
       </div>
     </form>
@@ -39,7 +48,7 @@
     <div class="butler-head">
       <div>
         <h2>Butler</h2>
-        <p class="muted">Antworten siehst zuerst nur du. Der Butler liest den Chat nicht automatisch mit.</p>
+        <p class="muted">Antworten siehst zuerst nur du. Der Butler liest den Chat nicht automatisch mit und arbeitet standardmäßig lokal.</p>
       </div>
       <button type="button" class="quiet" data-butler-close aria-label="Butler schließen">Schließen</button>
     </div>
@@ -51,9 +60,14 @@
 
     <form method="post" action="{% url 'butler_ask' household.id %}" enctype="multipart/form-data" class="butler-form" data-butler-form>
       {% csrf_token %}
+      <input type="hidden" name="request_id" value="{{ butler_request_id }}" data-butler-request-id>
       <input type="hidden" name="context_message_id" value="" data-context-input>
       <label class="sr-only" for="butler-input">Anfrage an den Butler</label>
       <textarea id="butler-input" name="input_text" rows="2" maxlength="4000" placeholder="z. B. „Setz Milch auf die Einkaufsliste“ oder „Leg Freitag um 17 Uhr einen Termin an“ …"></textarea>
+      <label class="butler-public-opt">
+        <input type="checkbox" name="allow_external_public" value="yes" data-butler-public-opt>
+        <span>Rein öffentliche Frage (ohne Familienkontext): externe Text-Route bei lokalem Ausfall erlauben</span>
+      </label>
       <div class="butler-controls">
         <button type="button" class="quiet butler-mic" data-butler-mic aria-pressed="false">Sprechen</button>
         <span class="muted butler-status" data-butler-status role="status"></span>
@@ -76,6 +90,13 @@
             {% csrf_token %}<input type="hidden" name="action" value="confirm">
             <button type="submit" class="primary">Bestätigen</button>
           </form>
+          <form method="post" action="{% url 'butler_turn_action' household.id turn.id %}" data-turn-action-form>
+            {% csrf_token %}<input type="hidden" name="action" value="cancel">
+            <button type="submit" class="quiet">Abbrechen</button>
+          </form>
+        </div>
+        {% elif turn.can_cancel %}
+        <div class="butler-turn-actions">
           <form method="post" action="{% url 'butler_turn_action' household.id turn.id %}" data-turn-action-form>
             {% csrf_token %}<input type="hidden" name="action" value="cancel">
             <button type="submit" class="quiet">Abbrechen</button>

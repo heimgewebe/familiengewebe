@@ -1,16 +1,35 @@
 (() => {
   const root = document.querySelector("[data-chat-root]");
+  const clearAllDrafts = () => {
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i -= 1) {
+        const key = sessionStorage.key(i);
+        if (key && key.startsWith("fg_chat_draft_")) sessionStorage.removeItem(key);
+      }
+    } catch (_) { /* ignore storage restrictions */ }
+  };
+  document.querySelectorAll("form[data-offline-logout]").forEach((f) => {
+    f.addEventListener("submit", clearAllDrafts);
+  });
   if (!root) return;
+
+  const householdId = root.dataset.householdId || "default";
+  const chatDraftKey = `fg_chat_draft_msg_${householdId}`;
+  const butlerDraftKey = `fg_chat_draft_butler_${householdId}`;
 
   const log = root.querySelector("[data-chat-log]");
   const chatForm = root.querySelector("[data-chat-form]");
+  const chatBody = chatForm ? chatForm.querySelector('textarea[name="body"]') : null;
+  const chatReqInput = chatForm ? chatForm.querySelector("[data-chat-request-id]") : null;
+  const chatStatus = root.querySelector("[data-chat-status]");
   const photoInput = chatForm ? chatForm.querySelector('input[name="photo"]') : null;
-  const photoName = root.querySelector("[data-photo-name]");
   const butlerPanel = root.querySelector("[data-butler-panel]");
   const butlerToggle = document.querySelector("[data-butler-toggle]");
   const butlerClose = root.querySelector("[data-butler-close]");
   const butlerForm = root.querySelector("[data-butler-form]");
   const butlerInput = butlerForm ? butlerForm.querySelector('textarea[name="input_text"]') : null;
+  const butlerReqInput = butlerForm ? butlerForm.querySelector("[data-butler-request-id]") : null;
+  const butlerPublicOpt = butlerForm ? butlerForm.querySelector("[data-butler-public-opt]") : null;
   const butlerStatus = root.querySelector("[data-butler-status]");
   const butlerTurns = root.querySelector("[data-butler-turns]");
   const butlerMic = root.querySelector("[data-butler-mic]");
@@ -19,10 +38,98 @@
   const ctxInput = root.querySelector("[data-context-input]");
   const ctxClear = root.querySelector("[data-clear-context]");
 
+  const makeUuid = () => {
+    if (window.crypto && typeof window.crypto.randomUUID === "function") {
+      return window.crypto.randomUUID();
+    }
+    const bytes = new Uint8Array(16);
+    window.crypto.getRandomValues(bytes);
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+  };
+
   const csrfToken = () => {
     const el = root.querySelector('input[name="csrfmiddlewaretoken"]');
     return el ? el.value : "";
   };
+
+  const readDraft = (key) => {
+    try {
+      const raw = sessionStorage.getItem(key);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) { return null; }
+  };
+
+  const writeDraft = (key, value) => {
+    try { sessionStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* ignore */ }
+  };
+
+  const dropDraft = (key) => {
+    try { sessionStorage.removeItem(key); } catch (_) { /* ignore */ }
+  };
+
+  // Restore unsent drafts and their stable request IDs across reload/retry.
+  const saveChatDraft = () => {
+    if (!chatBody || !chatReqInput) return;
+    if (!chatBody.value.trim()) {
+      dropDraft(chatDraftKey);
+      return;
+    }
+    if (!chatReqInput.value) chatReqInput.value = makeUuid();
+    writeDraft(chatDraftKey, { body: chatBody.value, request_id: chatReqInput.value });
+  };
+
+  const saveButlerDraft = () => {
+    if (!butlerInput || !butlerReqInput) return;
+    const hasCtx = Boolean(ctxInput && ctxInput.value);
+    if (!butlerInput.value.trim() && !hasCtx) {
+      dropDraft(butlerDraftKey);
+      return;
+    }
+    if (!butlerReqInput.value) butlerReqInput.value = makeUuid();
+    writeDraft(butlerDraftKey, {
+      input_text: butlerInput.value,
+      request_id: butlerReqInput.value,
+      context_id: hasCtx ? ctxInput.value : "",
+      context_label: ctxLabel ? ctxLabel.textContent : "",
+      allow_external_public: Boolean(butlerPublicOpt && butlerPublicOpt.checked && !hasCtx),
+    });
+  };
+
+  const syncPublicOpt = () => {
+    if (!butlerPublicOpt) return;
+    const hasCtx = Boolean(ctxInput && ctxInput.value);
+    if (hasCtx) {
+      butlerPublicOpt.checked = false;
+      butlerPublicOpt.disabled = true;
+    } else {
+      butlerPublicOpt.disabled = false;
+    }
+  };
+
+  const savedChat = readDraft(chatDraftKey);
+  if (savedChat && chatBody && chatReqInput) {
+    chatBody.value = savedChat.body || "";
+    if (savedChat.request_id) chatReqInput.value = savedChat.request_id;
+  }
+  const savedButler = readDraft(butlerDraftKey);
+  if (savedButler && butlerInput && butlerReqInput) {
+    butlerInput.value = savedButler.input_text || "";
+    if (savedButler.request_id) butlerReqInput.value = savedButler.request_id;
+    if (savedButler.context_id && ctxInput && ctxLabel && ctxBanner) {
+      ctxInput.value = savedButler.context_id;
+      ctxLabel.textContent = savedButler.context_label || "";
+      ctxBanner.classList.remove("is-hidden");
+    }
+    if (butlerPublicOpt) butlerPublicOpt.checked = Boolean(savedButler.allow_external_public);
+    syncPublicOpt();
+  }
+
+  if (chatBody) chatBody.addEventListener("input", saveChatDraft);
+  if (butlerInput) butlerInput.addEventListener("input", saveButlerDraft);
+  if (butlerPublicOpt) butlerPublicOpt.addEventListener("change", saveButlerDraft);
 
   const formatTime = (iso) => {
     const d = new Date(iso);
@@ -41,6 +148,41 @@
     });
   };
   localizeTimes(root);
+
+  // Monotonic read acknowledgement ONLY after actual visible display (never via GET).
+  let lastAckedMessageId = "";
+  const updateNavBadge = (count) => {
+    const badge = document.querySelector(".app-nav .nav-badge");
+    if (!badge) return;
+    if (!count) badge.remove();
+    else badge.textContent = String(count);
+  };
+
+  const acknowledgeVisibleRead = async () => {
+    if (document.visibilityState !== "visible" || !log || !root.dataset.readUrl) return;
+    const msgs = log.querySelectorAll("[data-msg-id]");
+    if (!msgs.length) return;
+    const latestId = msgs[msgs.length - 1].dataset.msgId;
+    if (!latestId || latestId === lastAckedMessageId) return;
+    const fd = new FormData();
+    fd.append("csrfmiddlewaretoken", csrfToken());
+    fd.append("last_message_id", latestId);
+    try {
+      const resp = await fetch(root.dataset.readUrl, {
+        method: "POST",
+        headers: { Accept: "application/json", "X-Requested-With": "fetch" },
+        body: fd,
+      });
+      if (!resp.ok) return;
+      lastAckedMessageId = latestId;
+      const data = await resp.json().catch(() => ({}));
+      if (typeof data.unread_count === "number") updateNavBadge(data.unread_count);
+    } catch (_) { /* retry on next visible update */ }
+  };
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") acknowledgeVisibleRead();
+  });
 
   const setButlerOpen = (open) => {
     if (!butlerPanel) return;
@@ -63,6 +205,8 @@
     ctxInput.value = id;
     ctxLabel.textContent = `${sender}: ${preview}`;
     ctxBanner.classList.remove("is-hidden");
+    syncPublicOpt();
+    saveButlerDraft();
     setButlerOpen(true);
   };
 
@@ -71,6 +215,8 @@
     ctxInput.value = "";
     ctxLabel.textContent = "";
     ctxBanner.classList.add("is-hidden");
+    syncPublicOpt();
+    saveButlerDraft();
   };
 
   if (ctxClear) ctxClear.addEventListener("click", clearContext);
@@ -83,10 +229,41 @@
     selectContext(msg.dataset.msgId, msg.dataset.msgSender || "", msg.dataset.msgPreview || "");
   });
 
-  if (photoInput && photoName) {
+  if (photoInput && chatStatus) {
     photoInput.addEventListener("change", () => {
       const file = photoInput.files && photoInput.files[0];
-      photoName.textContent = file ? `Foto gewählt: ${file.name}` : "Fotos sind für alle im Haushalt sichtbar.";
+      chatStatus.textContent = file ? `Foto gewählt: ${file.name}` : "Fotos sind für alle im Haushalt sichtbar.";
+    });
+  }
+
+  if (chatForm) {
+    chatForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (chatReqInput && !chatReqInput.value) chatReqInput.value = makeUuid();
+      saveChatDraft();
+      const fd = new FormData(chatForm);
+      if (chatStatus) chatStatus.textContent = "Wird gesendet …";
+      try {
+        const resp = await fetch(chatForm.action, {
+          method: "POST",
+          headers: { Accept: "application/json", "X-Requested-With": "fetch" },
+          body: fd,
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          // Keep draft & request_id intact on error so retry is safe and idempotent.
+          if (chatStatus) chatStatus.textContent = data.error || "Nachricht konnte nicht gesendet werden – Entwurf erhalten.";
+          return;
+        }
+        if (chatBody) chatBody.value = "";
+        if (photoInput) photoInput.value = "";
+        dropDraft(chatDraftKey);
+        if (chatReqInput) chatReqInput.value = makeUuid();
+        if (chatStatus) chatStatus.textContent = "Fotos sind für alle im Haushalt sichtbar.";
+        await refreshMessages();
+      } catch (_) {
+        if (chatStatus) chatStatus.textContent = "Verbindung unterbrochen – Entwurf erhalten, erneut senden möglich.";
+      }
     });
   }
 
@@ -144,6 +321,11 @@
       const wrap = document.createElement("div");
       wrap.className = "butler-turn-actions";
       addActionButton(wrap, "confirm", "Bestätigen", "primary");
+      addActionButton(wrap, "cancel", "Abbrechen", "quiet");
+      article.appendChild(wrap);
+    } else if (turn.can_cancel) {
+      const wrap = document.createElement("div");
+      wrap.className = "butler-turn-actions";
       addActionButton(wrap, "cancel", "Abbrechen", "quiet");
       article.appendChild(wrap);
     } else if (turn.can_share) {
@@ -284,6 +466,7 @@
         log.appendChild(article);
       }
       log.scrollTop = log.scrollHeight;
+      acknowledgeVisibleRead();
     } catch (_) {
       /* Human chat keeps its rendered state on transient errors. */
     }
@@ -291,8 +474,13 @@
 
   const submitButler = async (audioBlob = null) => {
     if (!butlerForm) return;
+    if (butlerReqInput && !butlerReqInput.value) butlerReqInput.value = makeUuid();
+    saveButlerDraft();
     const fd = new FormData(butlerForm);
-    if (audioBlob) fd.append("audio", audioBlob, "aufnahme.webm");
+    if (audioBlob) {
+      fd.delete("allow_external_public");
+      fd.append("audio", audioBlob, "aufnahme.webm");
+    }
     if (butlerStatus) butlerStatus.textContent = "Anfrage wird gesendet …";
     try {
       const resp = await fetch(butlerForm.action, {
@@ -302,17 +490,21 @@
       });
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
-        if (butlerStatus) butlerStatus.textContent = data.error || "Anfrage konnte nicht gesendet werden.";
+        // Keep draft and request_id intact on error/lost response so retry is idempotent.
+        if (butlerStatus) butlerStatus.textContent = data.error || "Anfrage konnte nicht gesendet werden – Entwurf erhalten.";
         return;
       }
       if (butlerInput) butlerInput.value = "";
+      if (butlerPublicOpt) butlerPublicOpt.checked = false;
       clearContext();
+      dropDraft(butlerDraftKey);
+      if (butlerReqInput) butlerReqInput.value = makeUuid();
       if (data.turn) {
         upsertTurn(data.turn);
         pollTurn(data.turn.id, 0);
       }
     } catch (_) {
-      if (butlerStatus) butlerStatus.textContent = "Butler derzeit nicht erreichbar.";
+      if (butlerStatus) butlerStatus.textContent = "Verbindung unterbrochen – Entwurf erhalten, erneut senden möglich.";
     }
   };
 
@@ -380,12 +572,12 @@
     });
   }
 
-  // Poll any already-pending turns on page load.
   root.querySelectorAll('[data-turn-status="pending"], [data-turn-status="confirmed"]').forEach((el) => {
     if (el.dataset.turnId) pollTurn(el.dataset.turnId, 0);
   });
 
   if (log) log.scrollTop = log.scrollHeight;
+  acknowledgeVisibleRead();
   window.setInterval(() => {
     if (!document.hidden) refreshMessages();
   }, 20000);

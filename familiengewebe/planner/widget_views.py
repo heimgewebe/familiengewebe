@@ -116,7 +116,7 @@ def widget_snapshot(request):
 
 @require_GET
 def widget_chat(request):
-    """Read-only shared chat preview for the standalone conversation widget."""
+    """Read-only shared chat preview for an explicitly enabled conversation widget."""
     credentials = _credentials(request)
     if credentials is None:
         return unauthorized()
@@ -126,7 +126,10 @@ def widget_chat(request):
         return unauthorized()
     if request.GET or not _single_values(request):
         return _invalid_query()
-    return JsonResponse(chat_widget_payload(member, _id(login)))
+    payload = chat_widget_payload(member, _id(login))
+    if payload is None:
+        return JsonResponse({"error": "chat_not_enabled"}, status=403)
+    return JsonResponse(payload)
 
 
 # --- Assistant (shared create/complete, optionally own private events) -----

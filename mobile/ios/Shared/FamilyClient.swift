@@ -70,7 +70,8 @@ enum FamilyClient {
         request.setValue("Basic " + basic, forHTTPHeaderField: "Authorization")
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw FamilyError.unavailable }
-        if http.statusCode == 401 || http.statusCode == 403 { throw FamilyError.unauthorized }
+        if http.statusCode == 401 { throw FamilyError.unauthorized }
+        if http.statusCode == 403 { throw ChatWidgetError.notEnabled }
         guard http.statusCode == 200 else { throw FamilyError.unavailable }
         var data = Data()
         let limit = 256 * 1024

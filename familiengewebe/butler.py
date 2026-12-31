@@ -1,16 +1,20 @@
-"""Unified Butler runtime: local ASR, minimalistic model routing, Familienweber API.
+"""Unified Butler runtime: local ASR, local-first model routing, Familienweber API.
 
 Security and architecture invariants:
 - No direct database, admin, or cross-member access: every call uses the
-  requesting member's own ``personal_full`` device credential over HTTPS.
+  requesting member's own explicitly Butler-granted ``personal_full``
+  credential over HTTPS.
 - Familienweber (``/api/v1/calendar-assistant/``) is the sole domain interface
   for calendar, tasks, and shopping.
-- Local intent path runs first with zero LLM cost; missing required parameters
-  trigger targeted clarifications instead of escalating to larger models.
-- Private household data stays strictly local (Ollama) and NEVER crosses into
-  the public-only ``heimgewebe_openai.py`` route.
-- Uncertain writes never re-POST; they check the member-scoped operation
-  receipt once and report the operation ID clearly.
+- Operation IDs are deterministically bound to (ButlerTurn.id, kind, action,
+  target) via UUIDv5 so crashes, retries, or lost responses never duplicate
+  writes.
+- Before EVERY Familienweber write, live turn status and confirmation state are
+  re-verified via GET ``/api/v1/butler/turns/<id>/`` so cancelled or
+  unconfirmed turns abort cleanly without mutating anything.
+- Default inference is strictly local (Ollama). External public text advice is
+  NEVER unlocked by a negative wordlist; it requires explicit per-turn public
+  clearance, zero chat context, zero audio, and operator config allowance.
 """
 from __future__ import annotations
 
@@ -22,6 +26,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -30,10 +35,11 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
-from uuid import uuid4
+from uuid import UUID, uuid5
 
 from .butler_intents import ZONE, ParsedIntent, parse_everyday_intent
 
+BUTLER_OP_NAMESPACE = UUID("6b8a2f2e-5d1c-4a9b-8f30-7c4d9e1a2b3c")
 DEFAULT_LOCAL_MODELS = (
     "nabu-qwen38-q3-text-renderer35:20261124",
     "nabu-qwen3-14b-q6:20261121",
@@ -45,11 +51,6 @@ DEFAULT_PUBLIC_ADVICE_CMD = ("python3", "-I", str(Path.home() / "repos" / "heim-
 MAX_RESPONSE_BYTES = 1024 * 1024
 LOGIN_RE = re.compile(r"device-[0-9a-f]{32}", re.ASCII)
 SECRET_RE = re.compile(r"[A-Za-z0-9_-]{43}")
-PRIVATE_CONTENT_RE = re.compile(
-    r"\b(mein(?:e|em|en|er)?|unser(?:e|em|en|er)?|familie|haushalt|kalender|termin|aufgabe|einkauf|"
-    r"wohnung|kind(?:er)?|schule|kita|arzt|adresse|telefon|passwort|konto|gehalt|privat)\b",
-    re.IGNORECASE,
-)
 
 
 class ButlerTransportError(RuntimeError):
@@ -63,6 +64,11 @@ class ButlerRejectedError(ButlerTransportError):
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def deterministic_operation_id(turn_id: str, kind: str, action: str, target_key: str = "") -> str:
+    """Bind one canonical UUIDv5 operation ID to a specific turn and concrete action."""
+    return str(uuid5(BUTLER_OP_NAMESPACE, f"butler-turn:{turn_id}:{kind}:{action}:{target_key}"))
 
 
 def _valid_origin(origin: str, *, allow_loopback_http: bool = False) -> str:
@@ -115,6 +121,12 @@ class ButlerApiClient:
             raise ButlerTransportError("Ungültige Butler-Warteschlange.")
         return data["turns"]
 
+    def fetch_turn_detail(self, turn_id: str) -> dict:
+        data = self._request("GET", f"/api/v1/butler/turns/{turn_id}/")
+        if data.get("schema_version") != 1 or data.get("id") != turn_id:
+            raise ButlerTransportError("Ungültiger Turn-Status.")
+        return data
+
     def fetch_audio(self, turn_id: str) -> bytes:
         return self._request("GET", f"/api/v1/butler/turns/{turn_id}/audio/", expect_json=False)
 
@@ -128,9 +140,16 @@ class ButlerApiClient:
         return data
 
     def calendar_write_safe(self, payload: dict) -> dict:
-        """Execute a Familienweber write; never re-POST on uncertain transport."""
+        """Execute a Familienweber write; check receipt first and never re-POST blindly."""
         op_id = payload["operation_id"]
         kind = payload["kind"]
+        # Pre-check receipt so restarts/retries after lost responses never re-POST.
+        try:
+            existing = self.calendar_read({"kind": kind, "operation_id": op_id})
+            if existing.get("status") == "committed":
+                return {"status": "committed", "operation_id": op_id, "item_id": existing.get("item_id")}
+        except ButlerTransportError:
+            pass
         try:
             data = self._request("POST", "/api/v1/calendar-assistant/", payload=payload)
             if data.get("schema_version") != 1 or data.get("operation_id") != op_id:
@@ -170,42 +189,40 @@ def transcribe_audio_bytes(audio_bytes: bytes, *, mime: str = "audio/webm",
     if proc.returncode != 0:
         raise ButlerTransportError("Lokale Spracherkennung nicht verfügbar.")
     payload = json.loads(proc.stdout)
-    text = (payload.get("text") or "").strip()
-    return text
-
-
-def is_public_safe_prompt(text: str, context_message: dict | None) -> bool:
-    """Only strictly non-private general questions without chat context may use public routes."""
-    if context_message is not None:
-        return False
-    if not text or len(text) > 800:
-        return False
-    return not PRIVATE_CONTENT_RE.search(text)
+    return (payload.get("text") or "").strip()
 
 
 @dataclass(frozen=True)
 class RouteDecision:
     route: str  # local_intent | clarification | local_strong | external_public | unavailable
     intent: ParsedIntent
-    public_safe: bool
+    explicit_public: bool
 
 
 def decide_route(text: str, context_message: dict | None, *,
                  local_llm_available: bool = True,
+                 explicit_public_clearance: bool = False,
                  external_public_allowed: bool = False,
                  today: date | None = None) -> RouteDecision:
-    """Deterministic, auditable model/route selection without a router LLM."""
+    """Deterministic, auditable local-first route selection (no wordlist heuristic)."""
     intent = parse_everyday_intent(text, context_message=context_message, today=today)
     if intent.mode == "action":
         return RouteDecision("local_intent", intent, False)
     if intent.mode == "clarify":
         return RouteDecision("clarification", intent, False)
-    public_safe = is_public_safe_prompt(text, context_message)
+    # External public route requires explicit per-turn clearance, zero chat context,
+    # bounded single question, and operator allowance. Never inferred from keywords.
+    public_ok = (
+        bool(explicit_public_clearance)
+        and bool(external_public_allowed)
+        and context_message is None
+        and 0 < len(text.strip()) <= 800
+    )
     if local_llm_available:
-        return RouteDecision("local_strong", intent, public_safe)
-    if public_safe and external_public_allowed:
+        return RouteDecision("local_strong", intent, public_ok)
+    if public_ok:
         return RouteDecision("external_public", intent, True)
-    return RouteDecision("unavailable", intent, public_safe)
+    return RouteDecision("unavailable", intent, False)
 
 
 class OllamaModelBackend:
@@ -331,11 +348,25 @@ class ButlerEngine:
         self.transcriber = transcriber
         self.allow_public_fallback = allow_public_fallback
 
-    def _execute_confirmed(self, pending_action: dict) -> dict:
+    def _verify_live_turn(self, turn_id: str, expected_status: str, *, expected_op_id: str | None = None) -> bool:
+        """Re-check live turn status/confirmation immediately before any Familienweber write."""
+        live = self.api.fetch_turn_detail(turn_id)
+        if live.get("status") != expected_status:
+            return False
+        if expected_op_id is not None:
+            action = live.get("pending_action")
+            payload = action.get("payload") if isinstance(action, dict) else None
+            if not isinstance(payload, dict) or payload.get("operation_id") != expected_op_id:
+                return False
+        return True
+
+    def _execute_confirmed(self, turn_id: str, pending_action: dict) -> dict | None:
         payload = pending_action.get("payload")
         summary = str(pending_action.get("summary") or "Aktion")
         if not isinstance(payload, dict) or not payload.get("operation_id"):
             return {"status": "failed", "reply_text": "Die bestätigte Aktion war unvollständig.", "route_kind": "local_intent"}
+        if not self._verify_live_turn(turn_id, "confirmed", expected_op_id=payload["operation_id"]):
+            return None
         try:
             res = self.api.calendar_write_safe(payload)
         except ButlerRejectedError:
@@ -395,7 +426,7 @@ class ButlerEngine:
             return None, "Diesen Eintrag kann nur das Mitglied löschen, das ihn angelegt hat."
         return matches[0], ""
 
-    def _execute_intent(self, intent: ParsedIntent) -> dict:
+    def _execute_intent(self, turn_id: str, intent: ParsedIntent) -> dict | None:
         if intent.action in ("search", "day_plan"):
             params = {"scope": "visible"}
             if intent.kind == "event":
@@ -407,17 +438,20 @@ class ButlerEngine:
                 params.update(kind=intent.kind, status="open")
             res = self.api.calendar_read(params)
             return {"status": "completed", "reply_text": _format_read_result(intent, res), "route_kind": "local_intent"}
-        op_id = str(uuid4())
         if intent.action == "create":
+            op_id = deterministic_operation_id(turn_id, intent.kind, "create", intent.fields.get("title", ""))
             payload = {
                 "kind": intent.kind, "action": "create", "operation_id": op_id,
                 "visibility": intent.visibility, "fields": intent.fields,
             }
+            if not self._verify_live_turn(turn_id, "pending"):
+                return None
             res = self.api.calendar_write_safe(payload)
             return self._write_outcome_reply(res, op_id, intent.summary)
         target, err = self._resolve_target(intent)
         if err:
             return {"status": "needs_clarification", "reply_text": err, "route_kind": "clarification"}
+        op_id = deterministic_operation_id(turn_id, intent.kind, intent.action, str(target["id"]))
         payload = {
             "kind": intent.kind, "action": intent.action, "operation_id": op_id,
             "item_id": target["id"], "revision": target["revision"],
@@ -431,6 +465,8 @@ class ButlerEngine:
                 "route_kind": "local_intent",
                 "pending_action": {"summary": intent.summary, "payload": payload},
             }
+        if not self._verify_live_turn(turn_id, "pending"):
+            return None
         res = self.api.calendar_write_safe(payload)
         return self._write_outcome_reply(res, op_id, intent.summary)
 
@@ -448,9 +484,10 @@ class ButlerEngine:
                 reply, _ = self.llm.generate(prompt, system_prompt=self.SYSTEM_PROMPT)
                 return {"status": "completed", "reply_text": reply, "route_kind": "local_strong"}
             except ButlerTransportError:
-                if decision.public_safe and self.allow_public_fallback and self.public_advice is not None:
+                if decision.explicit_public and self.public_advice is not None:
                     try:
-                        return {"status": "completed", "reply_text": self.public_advice.generate(prompt),
+                        # Minimized single public question only; never chat context.
+                        return {"status": "completed", "reply_text": self.public_advice.generate(text.strip()[:800]),
                                 "route_kind": "external_public"}
                     except ButlerTransportError:
                         pass
@@ -459,27 +496,28 @@ class ButlerEngine:
                     "reply_text": "Das lokale Sprachmodell ist gerade nicht erreichbar. Direkte Kalender-, Aufgaben- und Einkaufsbefehle sowie das Familiengespräch bleiben nutzbar.",
                     "route_kind": "unavailable",
                 }
-        if decision.route == "external_public" and self.public_advice is not None:
+        if decision.route == "external_public" and decision.explicit_public and self.public_advice is not None:
             try:
-                return {"status": "completed", "reply_text": self.public_advice.generate(prompt),
+                return {"status": "completed", "reply_text": self.public_advice.generate(text.strip()[:800]),
                         "route_kind": "external_public"}
             except ButlerTransportError:
                 pass
         return {
             "status": "completed",
-            "reply_text": "Für diese offene Frage ist gerade kein zulässiges Modell erreichbar. Direkte Kalender-, Aufgaben- und Einkaufsbefehle sowie der Familienchat funktionieren weiter.",
+            "reply_text": "Für diese offene Frage ist gerade kein lokales Modell erreichbar. Direkte Kalender-, Aufgaben- und Einkaufsbefehle sowie der Familienchat funktionieren weiter.",
             "route_kind": "unavailable",
         }
 
-    def handle_turn(self, turn: dict, *, today: date | None = None) -> dict:
-        """Process one pending or confirmed Butler turn for the authenticated member."""
+    def handle_turn(self, turn: dict, *, today: date | None = None) -> dict | None:
+        """Process one pending or confirmed Butler turn. Returns None if aborted/cancelled."""
+        turn_id = turn["id"]
         if turn.get("status") == "confirmed" and isinstance(turn.get("pending_action"), dict):
-            return self._execute_confirmed(turn["pending_action"])
+            return self._execute_confirmed(turn_id, turn["pending_action"])
         text = (turn.get("input_text") or "").strip()
         transcript = ""
         if turn.get("has_audio"):
             try:
-                audio = self.api.fetch_audio(turn["id"])
+                audio = self.api.fetch_audio(turn_id)
                 transcript = self.transcriber(audio, mime=turn.get("audio_mime") or "audio/webm")
             except ButlerTransportError:
                 if not text:
@@ -497,9 +535,11 @@ class ButlerEngine:
                 "route_kind": "clarification",
             }
         local_up = bool(self.llm.available_models())
+        explicit_public = bool(turn.get("allow_external_public")) and not turn.get("has_audio")
         decision = decide_route(
             text, turn.get("context_message"),
             local_llm_available=local_up,
+            explicit_public_clearance=explicit_public,
             external_public_allowed=self.allow_public_fallback and self.public_advice is not None,
             today=today,
         )
@@ -508,7 +548,7 @@ class ButlerEngine:
                    "route_kind": "clarification"}
         elif decision.route == "local_intent":
             try:
-                res = self._execute_intent(decision.intent)
+                res = self._execute_intent(turn_id, decision.intent)
             except ButlerRejectedError:
                 res = {"status": "completed",
                        "reply_text": "Familiengewebe hat diese Aktion abgelehnt. Bitte Angaben oder Berechtigung prüfen.",
@@ -517,6 +557,8 @@ class ButlerEngine:
                 res = {"status": "completed",
                        "reply_text": "Familiengewebe war für diese Anfrage kurz nicht erreichbar.",
                        "route_kind": "unavailable"}
+            if res is None:
+                return None
         else:
             res = self._run_model(decision, text, turn.get("context_message"))
         if transcript:
@@ -527,30 +569,64 @@ class ButlerEngine:
         processed = 0
         for turn in self.api.fetch_pending():
             result = self.handle_turn(turn)
-            self.api.submit_result(turn["id"], result)
+            if result is None:
+                continue
+            try:
+                self.api.submit_result(turn["id"], result)
+            except ButlerRejectedError:
+                # Turn may have been cancelled concurrently; never retry blind writes.
+                continue
             processed += 1
         return processed
 
 
-def load_butler_config(path: Path) -> list[dict]:
-    """Load private 0600 member credential list for the host Butler worker."""
+def _read_private_json(path: Path) -> dict:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise ValueError("Private Butler-Konfiguration (Modus 0600) erforderlich.")
-        data = json.loads(stream.read(65536))
-    members = data.get("members") if isinstance(data, dict) else None
-    if not isinstance(members, list) or not 1 <= len(members) <= 16:
-        raise ValueError("Ungültige Butler-Mitgliederkonfiguration.")
-    return members
+            raise ValueError(f"Private Konfigurationsdatei (Modus 0600) erforderlich: {path.name}")
+        return json.loads(stream.read(65536))
+
+
+def _resolve_member_entry(row: dict) -> dict:
+    if "config_file" in row:
+        # Reuse existing Familienweber 0600 credential file without duplicating secrets.
+        cred = _read_private_json(Path(os.path.expanduser(str(row["config_file"]))))
+        if cred.get("scope") != "personal_full":
+            raise ValueError("Butler benötigt einen personal_full-Zugang mit ausdrücklicher Freigabe.")
+        return {
+            "origin": cred["origin"],
+            "login": cred["login"],
+            "password": cred["password"],
+            "allow_public_fallback": bool(row.get("allow_public_fallback", False)),
+        }
+    return row
+
+
+def load_butler_config(path: Path) -> list[dict]:
+    """Load private 0600 Butler config (multi-member or reused Familienweber mcp.json)."""
+    data = _read_private_json(path)
+    if isinstance(data, dict) and isinstance(data.get("members"), list):
+        members = data["members"]
+        if not 1 <= len(members) <= 16:
+            raise ValueError("Ungültige Butler-Mitgliederkonfiguration.")
+        return [_resolve_member_entry(row) for row in members]
+    if isinstance(data, dict) and {"origin", "login", "password"} <= set(data):
+        if data.get("scope") != "personal_full":
+            raise ValueError("Butler benötigt einen personal_full-Zugang mit ausdrücklicher Freigabe.")
+        return [{"origin": data["origin"], "login": data["login"], "password": data["password"],
+                 "allow_public_fallback": False}]
+    raise ValueError("Ungültige Butler-Konfiguration.")
 
 
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
     once = "--once" in args
-    cfg_path = Path(os.environ.get("FAMILIENGEWEBE_BUTLER_CONFIG",
-                                   str(Path.home() / ".config" / "familiengewebe" / "butler.json")))
+    cfg_raw = os.environ.get("FAMILIENGEWEBE_BUTLER_CONFIG") or os.environ.get("FAMILIENGEWEBE_MCP_CONFIG")
+    cfg_path = Path(os.path.expanduser(cfg_raw)) if cfg_raw else (
+        Path.home() / ".config" / "familiengewebe" / "butler.json"
+    )
     entries = load_butler_config(cfg_path)
     llm = OllamaModelBackend(os.environ.get("FAMILIENGEWEBE_OLLAMA_URL", DEFAULT_OLLAMA_URL))
     engines = [
@@ -562,15 +638,27 @@ def main(argv: list[str] | None = None) -> int:
         )
         for row in entries
     ]
-    while True:
+    running = True
+
+    def _stop(_signum, _frame):
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    interval = float(os.environ.get("FAMILIENGEWEBE_BUTLER_POLL_SECONDS", "2.0"))
+    while running:
         for engine in engines:
+            if not running:
+                break
             try:
                 engine.poll_once()
             except ButlerTransportError:
                 continue
-        if once:
+        if once or not running:
             return 0
-        time.sleep(2.0)
+        time.sleep(max(0.5, min(interval, 30.0)))
+    return 0
 
 
 if __name__ == "__main__":

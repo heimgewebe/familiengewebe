@@ -3,7 +3,9 @@ from django.contrib.sessions.models import Session
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils import timezone
-from familiengewebe.planner.models import ButlerTurn, CalendarDevice, ChangeNotice, Household
+from familiengewebe.planner.models import (
+    ButlerDeviceGrant, ButlerTurn, CalendarDevice, ChangeNotice, Household,
+)
 
 
 class Command(BaseCommand):
@@ -24,5 +26,6 @@ class Command(BaseCommand):
                 status__in=[ButlerTurn.Status.PENDING, ButlerTurn.Status.CONFIRMED]
             ).update(status=ButlerTurn.Status.CANCELLED, audio_data=None)
             ButlerTurn.objects.filter(audio_data__isnull=False).update(audio_data=None)
+            ButlerDeviceGrant.objects.all().delete()
             devices = CalendarDevice.objects.filter(revoked_at__isnull=True).update(revoked_at=timezone.now())
         self.stdout.write(f"Invalidated restored sessions={sessions}, devices={devices}")

@@ -179,7 +179,7 @@ def _context(member, start, end, forms=None, mode="week", section="", create="",
     calendar_focus = today if section == "calendar" and start <= today < end else start
     return {"household": member.household, "member_id": member.pk, "start": start, "end": end,
             "notification_member": member, "push_host": settings.ALLOWED_HOSTS[0],
-            "chat_unread": 0 if section == "chat" else chat_unread_count(member),
+            "chat_unread": chat_unread_count(member),
             "previous": previous, "next": end, "last": end - timedelta(days=1), "days": days,
             "mode": mode, "heading": {"day":"Unser Tag","week":"Unsere Woche","month":"Unser Monat"}[mode],
             "nav_query": _navigation(start, mode, section, query), "list_query": search,

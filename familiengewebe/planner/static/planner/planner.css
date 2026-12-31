@@ -324,4 +324,5 @@ input[type=hidden] {display:none}
 .butler-turn-meta {margin:.35rem 0 0;font-size:.82rem;color:var(--muted,#5a665f)}
 .butler-turn-actions {display:flex;gap:.5rem;margin-top:.5rem}
 .butler-mic[aria-pressed="true"] {background:#b42318;color:#fff;border-color:#b42318}
+.butler-public-opt {display:flex;align-items:flex-start;gap:.4rem;font-size:.82rem;color:var(--muted,#5a665f)}
 .widget-chat-form {margin-top:.6rem;padding-top:.5rem;border-top:1px dashed var(--line,#d8ddd8)}

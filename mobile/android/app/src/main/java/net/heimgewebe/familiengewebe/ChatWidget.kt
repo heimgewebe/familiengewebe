@@ -144,15 +144,21 @@ class ChatWidget : GlanceAppWidget() {
                         style = TextStyle(fontSize = 12.sp, color = ColorProvider(muted)),
                         maxLines = 3,
                     )
-                    "count_only" -> {
+                    "count_only", "sender" -> {
                         val line = if (snapshot.unreadCount > 0)
                             "${snapshot.unreadCount} ungelesene Nachricht" + if (snapshot.unreadCount == 1) "" else "en"
                         else "Keine ungelesenen Nachrichten"
                         Text(line, style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Bold, color = ColorProvider(fg)), maxLines = 2)
-                        if (snapshot.latestSender.isNotEmpty()) {
-                            val stamp = ChatSnapshot.formatTime(snapshot.latestAt, now)
+                        val stamp = ChatSnapshot.formatTime(snapshot.latestAt, now)
+                        if (mode == "sender" && snapshot.latestSender.isNotEmpty()) {
                             Text(
                                 "Zuletzt: ${snapshot.latestSender}" + if (stamp.isNotEmpty()) " · $stamp" else "",
+                                style = TextStyle(fontSize = 11.sp, color = ColorProvider(muted)),
+                                maxLines = 2,
+                            )
+                        } else if (stamp.isNotEmpty()) {
+                            Text(
+                                "Letzte Nachricht: $stamp",
                                 style = TextStyle(fontSize = 11.sp, color = ColorProvider(muted)),
                                 maxLines = 2,
                             )
