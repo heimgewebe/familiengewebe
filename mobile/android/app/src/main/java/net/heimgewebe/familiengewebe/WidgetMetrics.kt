@@ -29,8 +29,8 @@ internal const val CHIP_PAD_X = 6
 internal const val MARK_GAP = 4
 internal const val HEAD_GAP = 4
 internal const val REFRESH_ICON = 12
-// Glance containers hold at most ten direct children.
-internal const val GLANCE_CHILDREN = 10
+// Most cards or items side by side.
+internal const val ROW_CHILDREN = 10
 
 private const val ROUNDING_ROOM = 2
 private const val EMPTY_WIDTH = 34
@@ -38,14 +38,16 @@ private const val MAX_WORD = 150
 private const val MIN_PANE = 110
 private const val UNBOUNDED = 4000
 // Android passes a widget on in one message, one-way to the launcher and so with at
-// most about 500 KB. What the widget holds is therefore bounded by its estimated size in
-// bytes. The costs are measured upper values; WidgetRenderTest checks the real size.
+// most about 500 KB. That message holds the widget once for every size the launcher asks for,
+// usually portrait and landscape. What one of them holds is therefore bounded by its estimated
+// size in bytes. The costs are measured upper values; WidgetRenderTest checks the real size.
 private const val MAX_SIZE = 400_000
-private const val MAX_LISTS_SIZE = 280_000
-private const val CARD_SIZE = 2_400
-private const val ENTRY_SIZE = 1_600
-private const val ITEM_SIZE = 2_600
-private const val FRAME_SIZE = 350
+private const val LISTS_PERCENT = 65
+private const val BASE_SIZE = 6_000
+private const val CARD_SIZE = 1_500
+private const val ENTRY_SIZE = 270
+private const val ITEM_SIZE = 1_450
+private const val FRAME_SIZE = 180
 private const val FULL_DAYS = 7
 // The upper edge of the next day cards, without any text, shows that there is more below.
 private const val PEEK = 5
@@ -149,7 +151,7 @@ internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
     private val shortDate = DateTimeFormatter.ofPattern("dd.MM.", Locale.GERMAN)
 
     fun plan(widthDp: Float, heightDp: Float, today: LocalDate, snapshot: Snapshot?,
-             stamp: String, status: String, now: Instant = Instant.now()): WidgetPlan {
+             stamp: String, status: String, now: Instant = Instant.now(), sizes: Int = 1): WidgetPlan {
         val width = (widthDp.toInt() - 2 * PAD_X - ROUNDING_ROOM).coerceAtLeast(1)
         val height = (heightDp.toInt() - 2 * PAD_Y - ROUNDING_ROOM).coerceAtLeast(1)
         if (snapshot == null) {
@@ -157,11 +159,14 @@ internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
         }
         val taskSize = snapshot.taskChips.sumOf(::size)
         val shoppingSize = snapshot.shoppingChips.sumOf(::size)
+        val calendarDays = snapshot.calendar(today, SNAPSHOT_DAYS, now)
+        val most = (MAX_SIZE / sizes.coerceAtLeast(1) - BASE_SIZE).coerceAtLeast(0)
+        val listsMost = max(most / 100 * LISTS_PERCENT, most - calendarDays.sumOf(::size))
         // Each list may use what the other one leaves, but at least half.
-        fun share(own: Int, other: Int) = min(own, max(MAX_LISTS_SIZE / 2, MAX_LISTS_SIZE - other))
+        fun share(own: Int, other: Int) = min(own, max(listsMost / 2, listsMost - other))
         val taskShare = share(taskSize, shoppingSize)
         val shoppingShare = share(shoppingSize, taskSize)
-        val days = bounded(snapshot.calendar(today, SNAPSHOT_DAYS, now), MAX_SIZE - taskShare - shoppingShare)
+        val days = bounded(calendarDays, most - taskShare - shoppingShare)
         val limited = days.isEmpty() || snapshot.partial(today)
         val timeWidth = (width - REFRESH_ICON - HEAD_GAP).coerceAtLeast(1)
         val time = measurer.measure(stamp + if (limited) " · Kalender unvollständig" else "", WidgetFont.META, timeWidth)
@@ -243,7 +248,7 @@ internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
                 val chip = ItemChip(item, marks[index], text, overdue(item), item.due == today)
                 // Dated tasks stay in order; everything else may fill an earlier gap.
                 val row = (if (item.due != null) rows.takeLast(1) else rows).firstOrNull {
-                    it.first().label.lines == text.lines && it.size < GLANCE_CHILDREN && used(it) + chip.width <= width
+                    it.first().label.lines == text.lines && it.size < ROW_CHILDREN && used(it) + chip.width <= width
                 }
                 if (row != null) row += chip else rows += mutableListOf(chip)
             }
@@ -401,7 +406,7 @@ internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
         val cards = mutableListOf<DayCard>()
         var used = 0
         var previous: YearMonth? = null
-        for (source in days.take(GLANCE_CHILDREN)) {
+        for (source in days.take(ROW_CHILDREN)) {
             val date = source.day.date
             val label = if (YearMonth.from(date) == previous) null else natural(
                 month.format(date) + if (date > today.plusDays(300)) " ${date.year}" else "", WidgetFont.MONTH)
@@ -465,7 +470,7 @@ internal class WidgetMetrics(private val measurer: WidgetTextMeasurer) {
     }
 
     private fun weekdayText(date: LocalDate) = weekday.format(date).removeSuffix(".")
-    private fun titleFont(entry: DayEntry) = if (entry.past) WidgetFont.PAST else WidgetFont.TITLE
+    private fun titleFont(entry: DayEntry) = if (entry.past && !entry.mark.attention) WidgetFont.PAST else WidgetFont.TITLE
     private fun timeText(entry: DayEntry) = (if (entry.mark.attention) "! " else if (entry.mark.important) "★ " else "") +
         (if (entry.next) "→ " else "") + entry.time
 }

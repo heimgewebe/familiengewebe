@@ -71,7 +71,9 @@ Scrollen, deshalb stehen spätere Tage unter den ersten, nicht rechts daneben:
 - Reicht die Grenze nicht einmal für heute, steht „Kalender unvollständig“ neben
   der Abrufzeit, bei wenig Platz ein `!` davor.
 - Android begrenzt die Größe einer Widget-Aktualisierung (rund 500 KB für die
-  Übergabe an den Launcher). Das Widget bleibt darunter: Bei sehr vielen Einträgen
+  Übergabe an den Launcher). Sie enthält das Widget für jede Größe, die der
+  Launcher nennt, meist Hoch- und Querformat, bei Faltgeräten mehr. Die Grenze wird
+  deshalb durch die Zahl der Größen geteilt. Bei sehr vielen Einträgen
   endet der Kalender früher, volle Tage der ersten Woche nennen einmal
   `+N weitere`, sehr lange Listen enden mit einem Verweis auf die Web-App.
 - Die ersten Tage bekommen ihre natürliche Höhe, höchstens 55 Prozent. Höhe, die

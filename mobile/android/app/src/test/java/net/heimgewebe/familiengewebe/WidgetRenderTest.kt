@@ -2,7 +2,11 @@ package net.heimgewebe.familiengewebe
 
 import android.app.Activity
 import android.appwidget.AppWidgetHostView
+import android.appwidget.AppWidgetManager
+import android.content.Context
+import android.os.Bundle
 import android.os.Parcel
+import android.util.SizeF
 import android.view.View
 import android.view.View.MeasureSpec
 import android.view.ViewGroup
@@ -11,8 +15,13 @@ import android.widget.RemoteViews
 import android.widget.TextView
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
+import androidx.glance.ExperimentalGlanceApi
+import androidx.glance.GlanceId
 import androidx.glance.appwidget.ExperimentalGlanceRemoteViewsApi
+import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceRemoteViews
+import androidx.glance.appwidget.compose
+import androidx.glance.appwidget.provideContent
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,7 +40,7 @@ import java.time.LocalDate
  * Draws the widget with Android's own views. The planner tests replace the text measurement and
  * therefore cannot notice when the real one fails or when a title does not fit its planned size.
  */
-@OptIn(ExperimentalGlanceRemoteViewsApi::class)
+@OptIn(ExperimentalGlanceApi::class, ExperimentalGlanceRemoteViewsApi::class)
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "de-rDE-w411dp-h891dp-xxhdpi")
 class WidgetRenderTest {
@@ -70,15 +79,15 @@ class WidgetRenderTest {
             .put("shopping", group(List(50) { row(it).put("quantity", "Q".repeat(100)) })).toString(), now)
     }
 
-    private fun remoteViews(width: Int, height: Int, snapshot: Snapshot?): RemoteViews {
-        val display = WidgetStore.Display(snapshot, now.toEpochMilli(), "Nicht verbunden",
-            WidgetSection.entries.associateWith { "https://family.invalid/?section=${it.query}" })
-        return runBlocking {
-            GlanceRemoteViews().compose(RuntimeEnvironment.getApplication(), DpSize(width.dp, height.dp)) {
-                FamilyWidget().Content(display, today, now)
-            }
-        }.remoteViews
-    }
+    private fun display(snapshot: Snapshot?) = WidgetStore.Display(snapshot, now.toEpochMilli(), "Nicht verbunden",
+        WidgetSection.entries.associateWith { "https://family.invalid/?section=${it.query}" })
+
+    private fun remoteViews(width: Int, height: Int, snapshot: Snapshot?): RemoteViews = runBlocking {
+        val display = display(snapshot)
+        GlanceRemoteViews().compose(RuntimeEnvironment.getApplication(), DpSize(width.dp, height.dp)) {
+            FamilyWidget().Content(display, today, now)
+        }
+    }.remoteViews
 
     private fun draw(width: Int, height: Int, snapshot: Snapshot?): View {
         val views = remoteViews(width, height, snapshot)
@@ -118,14 +127,52 @@ class WidgetRenderTest {
         for ((width, height) in listOf(326 to 350, 180 to 110, 360 to 560)) assertNoTextIsCut(draw(width, height, snapshot()))
     }
 
+    @Test @Config(qualifiers = "de-rDE-w384dp-h832dp-450dpi", fontScale = 1.1f) fun fractionalPixelsKeepWholeTitles() {
+        for ((width, height) in listOf(180 to 110, 326 to 350, 660 to 180)) {
+            assertNoTextIsCut(draw(width, height, snapshot()))
+            assertNoTextIsCut(draw(width, height, largestSnapshot(7)))
+        }
+    }
+
+    /** The widget's own update for all sizes a launcher names, composed as in production. */
+    private fun update(options: Bundle, snapshot: Snapshot): RemoteViews {
+        val display = display(snapshot)
+        val widget = object : GlanceAppWidget() {
+            override val sizeMode = FamilyWidget().sizeMode
+            override suspend fun provideGlance(context: Context, id: GlanceId) =
+                provideContent { FamilyWidget().Content(display, today, now) }
+        }
+        return runBlocking { widget.compose(RuntimeEnvironment.getApplication(), options = options) }
+    }
+
+    private fun sizes(vararg sizes: Pair<Int, Int>) = Bundle().apply {
+        putParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES,
+            ArrayList(sizes.map { (width, height) -> SizeF(width.toFloat(), height.toFloat()) }))
+    }
+
+    /** What a launcher without a list of sizes reports for portrait and landscape. */
+    private fun limits() = Bundle().apply {
+        putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 326)
+        putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 660)
+        putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 180)
+        putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 350)
+    }
+
+    private fun kilobytes(views: RemoteViews): Int {
+        val parcel = Parcel.obtain()
+        views.writeToParcel(parcel, 0)
+        return (parcel.dataSize() / 1024).also { parcel.recycle() }
+    }
+
     @Test fun largestAnswerStaysWellBelowTheMessageLimit() {
         // One process may have 1 MB in flight, half of it for the one-way call to the launcher.
-        for (days in listOf(1L, 7L, 31L)) for ((width, height) in listOf(180 to 110, 326 to 350, 660 to 420)) {
-            val parcel = Parcel.obtain()
-            remoteViews(width, height, largestSnapshot(days)).writeToParcel(parcel, 0)
-            val size = parcel.dataSize() / 1024
-            parcel.recycle()
-            assertTrue("$size KB with $days days at ${width}×$height", size < 450)
+        // Android sends all sizes together: a phone has two, a foldable four.
+        val launchers = listOf(sizes(180 to 110), sizes(326 to 350), sizes(660 to 420), limits(),
+            sizes(326 to 350, 660 to 180), sizes(326 to 350, 660 to 180, 600 to 420, 760 to 300),
+            sizes(*Array(8) { 300 + 50 * it to 200 + 40 * it }))
+        for ((index, options) in launchers.withIndex()) for (days in listOf(1L, 7L, 31L)) {
+            val size = kilobytes(update(options, largestSnapshot(days)))
+            assertTrue("$size KB with $days days for launcher $index", size < 450)
         }
     }
 

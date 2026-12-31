@@ -1,10 +1,15 @@
 package net.heimgewebe.familiengewebe
 
+import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.text.Layout
+import android.util.SizeF
+import android.util.TypedValue
 import android.view.LayoutInflater
 import android.view.View.MeasureSpec
 import android.view.ViewGroup
@@ -26,14 +31,15 @@ import androidx.glance.LocalSize
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
+import androidx.glance.appwidget.AndroidRemoteViews
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.LocalAppWidgetOptions
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity as startBrowserActivity
-import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.itemsIndexed
 import androidx.glance.appwidget.provideContent
@@ -63,6 +69,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.ceil
+import kotlin.math.floor
 
 private val refreshRevision = stringPreferencesKey("family_display_revision")
 private val berlin = ZoneId.of("Europe/Berlin")
@@ -96,8 +103,6 @@ class FamilyWidget : GlanceAppWidget() {
 
     private fun color(rgb: Long) = Color(0xFF000000L or rgb)
 
-    private fun GlanceModifier.fill(rgb: Long, radius: Int) = background(color(rgb)).cornerRadius(radius.dp)
-
     private fun GlanceModifier.open(url: String?): GlanceModifier =
         if (url == null) this else clickable(startBrowserActivity(
             Intent(Intent.ACTION_VIEW, Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE)))
@@ -111,127 +116,11 @@ class FamilyWidget : GlanceAppWidget() {
                 color = ColorProvider(color(rgb))))
     }
 
-    /**
-     * A filled shape, passed on as the modifier of its content: every further container makes the
-     * update larger. A frame is a second shape behind the first, because Glance has no border.
-     */
-    @Composable
-    private fun Shape(frame: Long?, fill: Long, radius: Int, width: Int, height: Int,
-                      padX: Int, padY: Int, content: @Composable (GlanceModifier) -> Unit) {
-        val outer = GlanceModifier.width(width.dp).height(height.dp)
-        if (frame == null) {
-            content(outer.fill(fill, radius).padding(horizontal = padX.dp, vertical = padY.dp))
-        } else {
-            Box(outer.fill(frame, radius).padding(1.dp)) {
-                content(GlanceModifier.fillMaxSize().fill(fill, radius - 1)
-                    .padding(horizontal = (padX - 1).dp, vertical = (padY - 1).dp))
-            }
-        }
-    }
-
-    @Composable
-    private fun Entry(value: EntryBox, width: Int) {
-        val entry = value.entry
-        val tint = entry.mark.rgb?.let(WidgetColors::tint)
-        val frame = if (entry.mark.attention) WidgetColors.WARNING else if (entry.next) WidgetColors.ACCENT else null
-        val fill = tint ?: if (entry.deadline || entry.next) WidgetColors.ACCENT_SOFT else WidgetColors.CARD
-        Box(GlanceModifier.padding(top = CELL_GAP.dp)) {
-            Shape(frame, fill, 6, width, value.height, ENTRY_PAD_X, ENTRY_PAD_Y) { shape ->
-                Column(shape) {
-                    Caption(value.time, if (tint != null) WidgetColors.ON_TINT
-                        else if (entry.past) WidgetColors.MUTED else WidgetColors.ACCENT)
-                    Caption(value.title, if (entry.past) WidgetColors.MUTED
-                        else if (tint != null) WidgetColors.ON_TINT else WidgetColors.INK)
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun Entries(values: List<EntryBox>, width: Int) {
-        // The card also holds its heading and the count of hidden entries.
-        val most = GLANCE_CHILDREN - 2
-        if (values.size <= most) values.forEach { Entry(it, width) }
-        else values.chunked((values.size + most - 1) / most).forEach { part ->
-            Column { Entries(part, width) }
-        }
-    }
-
-    @Composable
-    private fun Card(value: DayCard, height: Int) {
-        val inset = if (value.entries.isEmpty()) EMPTY_INSET else CELL_INSET
-        val headColor = if (value.today) WidgetColors.ACCENT else
-            if (value.entries.isEmpty()) WidgetColors.MUTED else WidgetColors.INK
-        Column(GlanceModifier.width(value.width.dp).height(height.dp)
-            .fill(if (value.today) WidgetColors.ACCENT_SOFT else if (value.weekend) WidgetColors.WEEKEND
-                else WidgetColors.CARD_DARK, 9)
-            .padding(horizontal = inset.dp, vertical = CELL_PAD.dp)) {
-            // Date and month are one child.
-            if (value.monthBeside && value.month != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Caption(value.head, headColor)
-                    Caption(value.month, WidgetColors.MUTED, start = HEAD_GAP)
-                }
-            } else {
-                Column {
-                    Caption(value.head, headColor)
-                    value.number?.let {
-                        Spacer(GlanceModifier.height(CELL_GAP.dp))
-                        Caption(it, if (value.today) WidgetColors.ACCENT else WidgetColors.INK)
-                    }
-                    value.month?.let {
-                        Spacer(GlanceModifier.height(CELL_GAP.dp))
-                        Caption(it, WidgetColors.MUTED)
-                    }
-                }
-            }
-            Entries(value.entries, value.width - 2 * CELL_INSET)
-            value.more?.let {
-                Box(GlanceModifier.padding(top = CELL_GAP.dp)) { Caption(it, WidgetColors.MUTED) }
-            }
-        }
-    }
-
-    @Composable
-    private fun Item(value: ItemChip) {
-        val tint = value.chip.mark.rgb?.let(WidgetColors::tint)
-        val fill = tint ?: if (value.overdue) WidgetColors.WARNING_SOFT
-            else if (value.today) WidgetColors.ACCENT_SOFT else WidgetColors.CARD
-        val ink = if (tint != null) WidgetColors.ON_TINT else if (value.overdue) WidgetColors.WARNING else null
-        Shape(if (value.chip.mark.attention) WidgetColors.WARNING else null, fill, 8,
-            value.width, value.height, CHIP_PAD_X, CHIP_PAD_Y) { shape ->
-            Row(shape, verticalAlignment = Alignment.CenterVertically) {
-                Caption(value.mark, ink ?: WidgetColors.ACCENT)
-                Caption(value.label, ink ?: WidgetColors.INK, start = MARK_GAP)
-            }
-        }
-    }
-
     @Composable
     private fun Heading(value: WidgetBlock.Head) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Caption(value.title, WidgetColors.ACCENT)
             Caption(value.count, WidgetColors.MUTED, start = HEAD_GAP)
-        }
-    }
-
-    /** The gap to the left neighbour is padding: ten cards or chips stay ten children. */
-    @Composable
-    private fun Spaced(index: Int, gap: Int, content: @Composable () -> Unit) {
-        if (index == 0) content() else Box(GlanceModifier.padding(start = gap.dp)) { content() }
-    }
-
-    @Composable
-    private fun Block(value: WidgetBlock) {
-        when (value) {
-            is WidgetBlock.Days -> Row {
-                value.cards.forEachIndexed { index, card -> Spaced(index, CARD_GAP) { Card(card, value.body) } }
-            }
-            is WidgetBlock.Items -> if (value.chips.size == 1) Item(value.chips.single()) else Row {
-                value.chips.forEachIndexed { index, chip -> Spaced(index, CHIP_GAP) { Item(chip) } }
-            }
-            is WidgetBlock.Head -> Heading(value)
-            is WidgetBlock.Note -> Caption(value.text, WidgetColors.MUTED)
         }
     }
 
@@ -245,10 +134,18 @@ class FamilyWidget : GlanceAppWidget() {
     /** The only scrolling Android offers to widgets: up and down, each list on its own. */
     @Composable
     private fun Area(value: WidgetArea, width: Int, links: Map<WidgetSection, String>) {
+        val context = LocalContext.current
+        val rows = remember(context) { WidgetRows(context) }
         LazyColumn(GlanceModifier.width(width.dp).height(value.height.dp)) {
             itemsIndexed(value.blocks, itemId = { index, _ -> index.toLong() }) { _, block ->
-                Box(GlanceModifier.fillMaxWidth().height(block.height.dp).padding(top = block.top.dp)
-                    .open(links[section(block)])) { Block(block) }
+                val frame = GlanceModifier.fillMaxWidth().height(block.height.dp).padding(top = block.top.dp)
+                    .open(links[section(block)])
+                when (block) {
+                    is WidgetBlock.Days -> AndroidRemoteViews(rows.days(block), frame)
+                    is WidgetBlock.Items -> AndroidRemoteViews(rows.items(block), frame)
+                    is WidgetBlock.Head -> Box(frame) { Heading(block) }
+                    is WidgetBlock.Note -> Box(frame) { Caption(block.text, WidgetColors.MUTED) }
+                }
             }
         }
     }
@@ -285,10 +182,11 @@ class FamilyWidget : GlanceAppWidget() {
         val context = LocalContext.current
         val configuration = context.resources.configuration
         val stamp = stampFormat.format(Instant.ofEpochMilli(display.fetchedAt))
-        val plan = remember(size, display, today, configuration.fontScale, configuration.densityDpi,
+        val sizes = sizeCount(LocalAppWidgetOptions.current)
+        val plan = remember(size, sizes, display, today, configuration.fontScale, configuration.densityDpi,
             configuration.locales) {
             WidgetMetrics(AndroidWidgetText(context)).plan(size.width.value, size.height.value,
-                today, display.snapshot, stamp, display.status, now)
+                today, display.snapshot, stamp, display.status, now, sizes)
         }
         val frame = GlanceModifier.fillMaxSize().background(color(WidgetColors.CANVAS))
             .padding(horizontal = PAD_X.dp, vertical = PAD_Y.dp)
@@ -317,6 +215,16 @@ class FamilyWidget : GlanceAppWidget() {
     }
 }
 
+/** SizeMode.Exact composes the widget once per size and sends all of them in one update. */
+@Suppress("DEPRECATION")
+internal fun sizeCount(options: Bundle): Int {
+    val listed = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) null
+        else options.getParcelableArrayList<SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+    // Without a list Glance derives portrait and landscape from the limits.
+    return if (!listed.isNullOrEmpty()) listed.distinct().size
+        else if (options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH) > 0) 2 else 1
+}
+
 /** Tapping the fetch time asks for new data; the widget redraws when they have arrived. */
 class RefreshAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
@@ -325,13 +233,17 @@ class RefreshAction : ActionCallback {
 }
 
 /** Measure the same TextView Glance inflates in RemoteViews, with Android's SP conversion and fonts. */
+private val glanceFonts = setOf(WidgetFont.HEADING, WidgetFont.META, WidgetFont.MESSAGE)
+
 private class AndroidWidgetText(context: Context) : WidgetTextMeasurer {
     private val density = context.resources.displayMetrics.density
     private val inflater = LayoutInflater.from(context)
     private val cache = mutableMapOf<Triple<String, WidgetFont, Int>, WidgetText>()
     private val views = WidgetFont.entries.associateWith { font ->
         (inflater.inflate(androidx.glance.appwidget.R.layout.glance_text, null) as TextView).apply {
-            textSize = font.sizeSp.toFloat()
+            // The row layouts round to whole pixels, Glance passes the exact size on.
+            val exact = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, font.sizeSp.toFloat(), resources.displayMetrics)
+            setTextSize(TypedValue.COMPLEX_UNIT_PX, if (font in glanceFonts) ceil(exact) else floor(exact + .5f))
             setTypeface(Typeface.SANS_SERIF, if (font.bold) Typeface.BOLD else Typeface.NORMAL)
             ellipsize = null
             // Without a parent there are none, and setText on a measured view then fails.
@@ -343,12 +255,12 @@ private class AndroidWidgetText(context: Context) : WidgetTextMeasurer {
         cache.getOrPut(Triple(value, font, width)) {
             val view = views.getValue(font)
             view.text = value
-            // Leave a pixel/dp margin for RemoteViews rounding and the launcher's text layout.
+            // Leave a dp of width for RemoteViews rounding and the launcher's text layout.
             val limit = ((width - 1) * density).toInt().coerceAtLeast(1)
             val pixels = ceil(Layout.getDesiredWidth(value, view.paint)).toInt().coerceIn(1, limit)
             view.measure(MeasureSpec.makeMeasureSpec(pixels, MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED))
             WidgetText(value, font, (ceil(pixels / density).toInt() + 1).coerceAtMost(width),
-                ceil(view.measuredHeight / density).toInt() + 1, view.lineCount.coerceAtLeast(1))
+                ceil(view.measuredHeight / density).toInt(), view.lineCount.coerceAtLeast(1))
         }
 }

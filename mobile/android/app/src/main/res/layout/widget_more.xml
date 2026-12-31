@@ -1,0 +1,3 @@
+<TextView xmlns:android="http://schemas.android.com/apk/res/android" style="@style/WidgetText"
+    android:id="@+id/widget_label" android:layout_marginTop="2dp"
+    android:textSize="10sp" android:textColor="@color/widget_muted"/>
