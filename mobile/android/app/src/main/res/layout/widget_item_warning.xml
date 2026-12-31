@@ -1,0 +1,12 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_box" android:layout_width="wrap_content" android:layout_height="wrap_content"
+    android:orientation="horizontal" android:gravity="center_vertical" android:baselineAligned="false"
+    android:paddingHorizontal="6dp" android:paddingVertical="3dp"
+    android:background="@drawable/widget_item"
+    android:foreground="@drawable/widget_item_warning">
+    <TextView style="@style/WidgetText" android:id="@+id/widget_mark"
+        android:textSize="12sp" android:textStyle="bold" android:textColor="@color/widget_accent"/>
+    <TextView style="@style/WidgetText" android:id="@+id/widget_label"
+        android:textSize="12sp" android:textStyle="bold"
+        android:layout_marginStart="4dp"/>
+</LinearLayout>

@@ -1,0 +1,16 @@
+<resources>
+    <!-- Defaults of the row layouts, equal to WidgetColors. Only differences are sent to the launcher. -->
+    <color name="widget_ink">#F2F6FB</color>
+    <color name="widget_muted">#B9C5D2</color>
+    <color name="widget_accent">#A6E5CD</color>
+    <color name="widget_card">#273440</color>
+    <color name="widget_card_dark">#1D2732</color>
+    <color name="widget_warning">#FFC0AE</color>
+    <style name="WidgetText">
+        <item name="android:layout_width">wrap_content</item>
+        <item name="android:layout_height">wrap_content</item>
+        <item name="android:textDirection">locale</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textColor">@color/widget_ink</item>
+    </style>
+</resources>

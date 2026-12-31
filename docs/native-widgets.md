@@ -52,6 +52,39 @@ Update geleert. Bereits gerenderte Launcher-Daten kann der Server nicht
 sofort entfernen; das Abrufdatum bleibt sichtbar. Keine Garantie einer
 exakten Ablaufzeit bei OS-Suspendierung.
 
+### Darstellung ab 0.7.0
+
+Das Android-Widget sieht aus wie das Scriptable-Widget V16: Tageskarten mit
+Uhrzeit über dem Titel, hervorgehobenes Heute, abgesetztes Wochenende, darunter
+Aufgaben und Einkäufe als Einträge in der Farbe der zuständigen Person. Der
+nächste Termin ist umrandet, vergangene treten zurück, wichtige Einträge mit
+nahender oder verpasster Frist haben einen Warnrahmen.
+
+Statt Pfeilen wird gescrollt. Android erlaubt in Widgets nur senkrechtes
+Scrollen, deshalb stehen spätere Tage unter den ersten, nicht rechts daneben:
+
+- Kalender, Aufgaben und Einkäufe scrollen getrennt. Titel werden nicht gekürzt,
+  die Zahl neben der Überschrift ist die Gesamtzahl.
+- Der Abruf umfasst 31 Tage. Der Server überträgt höchstens 50 Einträge je
+  Bereich. Ist die Grenze bei Terminen erreicht, endet der Kalender vor dem Tag des
+  letzten übertragenen Termins. Danach führt eine Zeile in die Web-App.
+- Reicht die Grenze nicht einmal für heute, steht „Kalender unvollständig“ neben
+  der Abrufzeit, bei wenig Platz ein `!` davor.
+- Android begrenzt die Größe einer Widget-Aktualisierung (rund 500 KB für die
+  Übergabe an den Launcher). Sie enthält das Widget für jede Größe, die der
+  Launcher nennt, meist Hoch- und Querformat, bei Faltgeräten mehr. Die Grenze wird
+  deshalb durch die Zahl der Größen geteilt. Bei sehr vielen Einträgen
+  endet der Kalender früher, volle Tage der ersten Woche nennen einmal
+  `+N weitere`, sehr lange Listen enden mit einem Verweis auf die Web-App.
+- Die ersten Tage bekommen ihre natürliche Höhe, höchstens 55 Prozent. Höhe, die
+  die Listen nicht brauchen, zeigt weitere Tage. Vor dem Scrollen enden Listen
+  zwischen zwei Zeilen und ein überfüllter Tag zwischen zwei Einträgen.
+- Ist das Widget für getrennte Listen zu schmal, stehen Aufgaben und Einkäufe
+  untereinander in einer Liste. Ist es auch dafür zu niedrig, ist alles eine
+  Liste: die nächsten sieben Tage, Aufgaben, Einkäufe, spätere Tage.
+- Antippen öffnet den Bereich in der Web-App, Antippen der Abrufzeit ruft neue
+  Daten ab. Text wird mit der Schriftgröße des Geräts gemessen.
+
 Build aus mobile/android: JDK 17, Android SDK 35, Gradle 8.11.1:
 `gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug`.
 CI stellt den Debug-APK als kurzlebiges Artefakt für synthetische

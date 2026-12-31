@@ -4,12 +4,15 @@ import org.json.JSONObject
 import java.net.URI
 import java.time.Instant
 import java.time.LocalDate
+import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal const val SNAPSHOT_PATH = "/api/v1/widget/snapshot/"
 internal const val MAX_BYTES = 512 * 1024
+// The longest window the endpoint offers. The widget scrolls through it.
+internal const val SNAPSHOT_DAYS = 31
 
 internal fun endpoint(value: String): URI {
     val uri = URI(value.trim())
@@ -32,7 +35,8 @@ internal fun shoppingPage(widgetUrl: String): URI = widgetPage(widgetUrl, Widget
 
 internal fun snapshotWithAppearance(widgetUrl: String, assignment: Boolean = true): URI {
     val source = endpoint(widgetUrl)
-    return URI(source.scheme, null, source.host, source.port, source.path, if (assignment) "appearance=1&assignment=1" else "appearance=1", null)
+    return URI(source.scheme, null, source.host, source.port, source.path,
+        "days=$SNAPSHOT_DAYS&appearance=1" + if (assignment) "&assignment=1" else "", null)
 }
 
 internal fun validLogin(value: String) = Regex("device-[0-9a-f]{32}").matches(value)
@@ -41,25 +45,41 @@ internal fun validSecret(value: String) = Regex("[A-Za-z0-9_-]{43}").matches(val
 private fun String.takeCodePoints(limit: Int): String =
     substring(0, offsetByCodePoints(0, minOf(limit, codePointCount(0, length))))
 
-internal data class WidgetMark(val rgb: Long? = null, val important: Boolean = false)
+/** near and late: the entry is important and its warning window has begun or its deadline has passed. */
+internal data class WidgetMark(val rgb: Long? = null, val important: Boolean = false,
+                               val near: Boolean = false, val late: Boolean = false) {
+    val attention get() = near || late
+}
 internal data class WidgetChip(val title: String, val mark: WidgetMark,
                                val due: LocalDate? = null, val quantity: String? = null)
 internal data class CalendarEvent(val title: String, val date: LocalDate, val end: LocalDate,
-                                  val time: String, val mark: WidgetMark)
+                                  val time: String, val mark: WidgetMark,
+                                  val startAt: Instant? = null, val endAt: Instant? = null)
 internal data class CalendarDeadline(val title: String, val date: LocalDate, val mark: WidgetMark)
-internal data class CalendarDay(val date: LocalDate, val chips: List<WidgetChip>) {
-    val entries get() = chips.map { it.title }
-}
+internal data class DayEntry(val title: String, val time: String, val mark: WidgetMark,
+                             val deadline: Boolean = false, val past: Boolean = false, val next: Boolean = false)
+internal data class CalendarDay(val date: LocalDate, val entries: List<DayEntry>)
+
+private const val ALL_DAY = "Ganztägig"
 
 private fun safeRgb(value: Any?): Long? = (value as? String)
     ?.takeIf { Regex("#[0-9a-fA-F]{6}").matches(it) }?.substring(1)?.toLongOrNull(16)
 
-internal fun widgetMark(row: JSONObject): WidgetMark {
+private fun instant(value: Any?): Instant? = (value as? String)
+    ?.let { runCatching { OffsetDateTime.parse(it).toInstant() }.getOrNull() }
+
+internal fun widgetMark(row: JSONObject, now: Instant = Instant.now()): WidgetMark {
     val appearance = row.optJSONObject("appearance")
     val assignment = row.optJSONObject("assignment")
     val personal = if (assignment?.optString("state") == "assigned") safeRgb(assignment.opt("color")) else null
-    return WidgetMark(personal ?: safeRgb(appearance?.opt("color")),
-        appearance?.opt("important") == true && !row.optBoolean("done"))
+    val important = appearance?.opt("important") == true && appearance.opt("done") != true && !row.optBoolean("done")
+    val at = instant(appearance?.opt("attention_at"))
+    val minutes = (appearance?.opt("warning_minutes") as? Int)?.takeIf { it in 1..10080 }
+    val expires = appearance?.opt("expires") as? Boolean
+    val warns = important && at != null && minutes != null && expires != null
+    return WidgetMark(personal ?: safeRgb(appearance?.opt("color")), important,
+        near = warns && now < at && now >= at!!.minusSeconds(minutes!! * 60L),
+        late = warns && now >= at && expires == false)
 }
 
 private fun assignedTitle(row: JSONObject, title: String): String {
@@ -75,8 +95,16 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
                              val calendarEvents: List<CalendarEvent>, val deadlines: List<CalendarDeadline>,
                              val taskChips: List<WidgetChip>, val shoppingChips: List<WidgetChip>,
                              val tasksTruncated: Boolean, val shoppingTruncated: Boolean,
-                             val eventsCapped: Boolean) {
-    fun calendar(today: LocalDate, maxDays: Int): List<CalendarDay> {
+                             val eventsCapped: Boolean, val eventsIncomplete: Boolean,
+                             val eventsInvalid: Boolean) {
+    /**
+     * Whether shown days may lack appointments. A full server window ends the calendar early, which is
+     * no gap, unless it is already used up by today: that day is shown although only part of it is known.
+     */
+    fun partial(today: LocalDate) = eventsInvalid || eventsIncomplete &&
+        (!eventsCapped || calendarEvents.none { it.date > today })
+
+    fun calendar(today: LocalDate, maxDays: Int, now: Instant = Instant.now()): List<CalendarDay> {
         val end = until ?: return emptyList()
         val start = from ?: return emptyList()
         if (today < start || today >= end) return emptyList()
@@ -85,16 +113,21 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
         val knownEnd = if (eventsCapped) {
             minOf(end, maxOf(today.plusDays(1), calendarEvents.maxOfOrNull { it.date } ?: today))
         } else end
+        // Never claim a next appointment from an incomplete calendar.
+        val next = if (eventsIncomplete) null else
+            calendarEvents.filter { it.startAt != null && it.startAt >= now }.minByOrNull { it.startAt!! }
         return (0 until maxDays).map { today.plusDays(it.toLong()) }.takeWhile { it < knownEnd }.map { day ->
             val events = calendarEvents.filter { day >= it.date && day < it.end }.map {
-                WidgetChip((if (day > it.date && it.time != "Ganztägig") "Fortsetzung" else it.time) + " · " + it.title, it.mark)
-            }
-            CalendarDay(day, events + deadlines.filter { it.date == day }.map { WidgetChip("Fällig · " + it.title, it.mark) })
+                DayEntry(it.title, if (day > it.date && it.time != ALL_DAY) "Fortsetzung" else it.time, it.mark,
+                    past = it.endAt != null && it.endAt <= now, next = it === next && day == it.date)
+            }.sortedWith(compareBy({ !it.next }, { it.past }))
+            CalendarDay(day, events + deadlines.filter { it.date == day }
+                .map { DayEntry(it.title, "Fällig", it.mark, deadline = true) })
         }
     }
 
     companion object {
-        fun parse(raw: String): Snapshot {
+        fun parse(raw: String, now: Instant = Instant.now()): Snapshot {
             val root = JSONObject(raw)
             require(root.getInt("schema_version") == 1)
             require(root.getString("display_zone") == "Europe/Berlin")
@@ -128,14 +161,20 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
                 val row = root.getJSONObject("events").getJSONArray("items").getJSONObject(i)
                 val day = date(row, "start") ?: return@mapNotNull null
                 val end = date(row, "end")?.takeIf { it > day } ?: return@mapNotNull null
-                val time = if (row.getBoolean("all_day")) "Ganztägig" else clock.format(Instant.parse(row.getString("start_at")))
-                CalendarEvent(title(row), day, end, time, widgetMark(row))
+                if (row.getBoolean("all_day")) {
+                    return@mapNotNull CalendarEvent(title(row), day, end, ALL_DAY, widgetMark(row, now))
+                }
+                val startAt = Instant.parse(row.getString("start_at"))
+                val endAt = instant(row.opt("end_at"))?.takeIf { it > startAt }
+                val open = row.opt("open_end") == true || instant(row.opt("end_at")) == startAt
+                CalendarEvent(title(row), day, end, (if (open) "ab " else "") + clock.format(startAt),
+                    widgetMark(row, now), startAt, if (open) null else endAt)
             }
             val taskRows = root.getJSONObject("tasks").getJSONArray("items")
             val taskChips = tasks.indices.mapNotNull { i ->
                 val row = taskRows.getJSONObject(i)
                 if (row.optBoolean("done")) return@mapNotNull null
-                WidgetChip(assignedTitle(row, title(row)), widgetMark(row), due = date(row, "due"))
+                WidgetChip(assignedTitle(row, title(row)), widgetMark(row, now), due = date(row, "due"))
             }.sortedWith(compareBy(nullsLast(naturalOrder<LocalDate>())) { it.due })
             val deadlines = taskChips.mapNotNull { chip ->
                 chip.due?.let { CalendarDeadline(chip.title, it, chip.mark) }
@@ -146,13 +185,16 @@ internal data class Snapshot(val events: List<String>, val tasks: List<String>,
                 if (row.optBoolean("done")) return@mapNotNull null
                 val quantity = row.getString("quantity").trim().replace(Regex("\\s+"), " ")
                     .takeCodePoints(100).takeIf { it.isNotBlank() }
-                WidgetChip(assignedTitle(row, title(row)), widgetMark(row), quantity = quantity)
+                WidgetChip(assignedTitle(row, title(row)), widgetMark(row, now), quantity = quantity)
             }
             val eventsCapped = root.getJSONObject("events").getBoolean("truncated") && events.size == 50
             return Snapshot(events, tasks, shopping, incomplete, date(root, "from"),
                 date(root, "to_exclusive"), calendarEvents, deadlines, taskChips, shoppingChips,
                 root.getJSONObject("tasks").getBoolean("truncated"),
-                root.getJSONObject("shopping").getBoolean("truncated"), eventsCapped)
+                root.getJSONObject("shopping").getBoolean("truncated"), eventsCapped,
+                root.getJSONObject("events").getBoolean("truncated") ||
+                    root.getJSONObject("events").optInt("invalid_count", 0) > 0,
+                root.getJSONObject("events").optInt("invalid_count", 0) > 0)
         }
     }
 }
