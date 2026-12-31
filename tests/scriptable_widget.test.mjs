@@ -610,16 +610,15 @@ const page = (d, family, view) => {
   return {w, texts:labels(w), strip:labels(w.children[0]), lists:w.children.slice(1).flatMap(labels), arrows:arrows(w)};
 };
 
-test('arrows turn through every task, purchase and day exactly once and back again',()=>{
+test('arrows turn through every task and purchase exactly once and back again',()=>{
   const d=manyDays();
   for (const [screen,family] of [[IPAD,'extraLarge'],[IPAD,'large'],[IPHONE,'large'],[{width:320,height:568},'large']]) onScreen(screen,()=>{
     const box=api.widgetMetrics(family,screen);
-    for (const [next,back,pattern,total] of [['Aufgaben: weitere','Aufgaben: zurück',/Aufgabe Nummer \d+$/,50],['Einkäufe: weitere','Einkäufe: zurück',/^Artikel Nummer \d+$/,45],
-      ['Spätere Tage','Frühere Tage',/^(Mo|Di|Mi|Do|Fr|Sa|So)( \d+\.)?$/,31]]) {
+    for (const [next,back,pattern,total] of [['Aufgaben: weitere','Aufgaben: zurück',/Aufgabe Nummer \d+$/,50],['Einkäufe: weitere','Einkäufe: zurück',/^Artikel Nummer \d+$/,45]]) {
       const seen=[], views=[api.loadView(family,'2026-03-29',+now)];
       for (let n=0; n<40; n++) {
-        const {w,strip:days,lists,arrows:a}=page(d,family,views.at(-1));
-        seen.push((next==='Spätere Tage'?days:lists).filter(t=>pattern.test(t)));
+        const {w,lists,arrows:a}=page(d,family,views.at(-1));
+        seen.push(lists.filter(t=>pattern.test(t)));
         assert.ok(drawnHeight(w)<=box.height+16,`${family} page ${n} stays inside`);
         const strip=w.children[0], width=strip.children.reduce((sum,c)=>sum+c.size.width,0)+4*(strip.children.length-1);
         assert.equal(width,box.width,`${family} page ${n} strip ends flush`);
@@ -637,10 +636,70 @@ test('arrows turn through every task, purchase and day exactly once and back aga
       }
       const all=seen.flat().map(t=>t.replace(/^.* · /,''));
       assert.equal(all.length,total,`${family} ${next}`);
-      if (next!=='Spätere Tage') assert.equal(new Set(all).size,total);
+      assert.equal(new Set(all).size,total);
       assert.ok(seen.length>1);
     }
   });
+});
+
+// The widget endpoint for any start day: 31 days, at most 50 events by start.
+const START=Date.parse('2026-03-29T00:00:00Z'), iso=o=>new Date(START+o*86400000).toISOString().slice(0,10);
+const serve = (offset, eventsOn) => {
+  const events=Array.from({length:31},(_,i)=>eventsOn(offset+i).map(title=>allDay(title,iso(offset+i),iso(offset+i+1)))).flat();
+  return {...snapshot([],[{id:'abc00000-0000',title:'Eine'}],[{id:'def00000-0000',title:'Zwei'}]),from:iso(offset),to_exclusive:iso(offset+31),events:group(events.slice(0,50),events.length>50)};
+};
+const turnTo = (family, view, eventsOn) => {
+  const start=view.days.at(-1), result=page(api.project(serve(start,eventsOn),now,iso(start)),family,view);
+  const cells=result.w.children[0].children.filter(c=>!c.action && !c.children.some(x=>x.action));
+  return {...result, start, cells:cells.map(labels), strip:result.w.children[0]};
+};
+
+test('the calendar turns on for years without a gap, back again and straight to today',()=>{
+  const sparse=o=>o%4 ? [] : ['Termin am Tag '+o];
+  const busy=o=>Array.from({length:8},(_,i)=>`Termin ${i} am Tag ${o}`);
+  const short=()=>[...'ABCDEFGHIJKL']; // More days fit than 50 events cover.
+  for (const [screen,family,eventsOn,pages] of [[IPAD,'extraLarge',short,20],[IPAD,'extraLarge',sparse,60],[IPAD,'large',sparse,120],[IPHONE,'large',sparse,120],[IPAD,'extraLarge',busy,40],[IPHONE,'large',busy,40]]) onScreen(screen,()=>{
+    const box=api.widgetMetrics(family,screen), views=[api.loadView(family,'2026-03-29',+now)];
+    for (let n=0; n<pages; n++) {
+      const {w,start,cells,strip,arrows:a}=turnTo(family,views.at(-1),eventsOn), note=`${family} page ${n}`;
+      assert.ok(drawnHeight(w)<=box.height+16,note+' stays inside');
+      assert.equal(strip.children.reduce((sum,c)=>sum+c.size.width,0)+4*(strip.children.length-1),box.width,note+' strip ends flush');
+      for (const c of strip.children) assert.ok(drawnHeight({...c,size:null})<=c.size.height+1,note+' content fits');
+      cells.forEach((texts,i)=>{
+        const date=new Date(START+(start+i)*86400000), own=eventsOn(start+i);
+        assert.ok(texts.some(t=>new RegExp(`(^| )${date.getUTCDate()}\\.$`).test(t)),note+' shows consecutive days');
+        assert.equal(texts.some(t=>own.includes(t)),own.length>0,`${note} never shows day ${start+i} as empty by mistake`);
+      });
+      assert.equal('Frühere Tage' in a,n>0);
+      assert.equal('Zurück zu heute' in a,n>1);
+      if (n) assert.deepEqual(json(api.readView(a['Frühere Tage'])),json(views.at(-2)));
+      if (n>1) assert.deepEqual(json(api.readView(a['Zurück zu heute'])).days,[0]);
+      views.push(api.readView(a['Spätere Tage']));
+      assert.equal(views.at(-1).days.at(-1),start+cells.length,'the next page starts on the following day');
+    }
+    if (eventsOn===sparse) assert.ok(views.at(-1).days.at(-1)>300,`${family} reaches ${views.at(-1).days.at(-1)} days`);
+  });
+});
+
+test('distant months name their year and the calendar has an end',()=>{
+  const none=()=>[], at=n=>api.readView(JSON.stringify({from:'2026-03-29',days:[0,n],tasks:[],shopping:[]}));
+  assert.ok(turnTo('extraLarge',at(200),none).cells[0].includes('Oktober'));
+  assert.ok(turnTo('extraLarge',at(400),none).cells[0].includes('Mai 2027'));
+  const end=turnTo('extraLarge',at(3655),none);
+  assert.equal(end.start+end.cells.length,3660);
+  assert.ok(!('Spätere Tage' in end.arrows));
+  assert.equal(at(3660),null);
+});
+
+test('a later page asks for its own days and marks neither a next event nor wrong due dates',()=>{
+  const raw=serve(40,()=>[]);
+  raw.events=group([{title:'Später',start:iso(41),end:iso(42),start_at:iso(41)+'T09:00:00Z',end_at:iso(41)+'T10:00:00Z',all_day:false}]);
+  raw.tasks=group([{title:'Überfällig',due:iso(-1)},{title:'Heute',due:iso(0)},{title:'Bald',due:iso(5)},{title:'Dann',due:iso(42)}]);
+  assert.throws(()=>api.project(raw,now),/veraltet/);
+  const d=api.project(raw,now,iso(40));
+  assert.deepEqual(json(d.tasks.map(t=>t.urgency)),['overdue','today','later','later']);
+  assert.deepEqual(json(d.days.map(x=>x.deadlines.length).slice(0,4)),[0,0,1,0]);
+  assert.equal(d.days[1].events[0].next,false);
 });
 
 test('a later page names its position and is not marked as today',()=>{
@@ -657,7 +716,7 @@ test('a later page names its position and is not marked as today',()=>{
 
 test('nothing to turn to, small families and older Scriptable versions show no arrows',()=>{
   const few=api.project(snapshot([],[{title:'Eine'}],[{title:'Zwei'}]),now), view=api.loadView('extraLarge','2026-03-29',+now);
-  assert.deepEqual(page(few,'extraLarge',view).arrows,{});
+  assert.deepEqual(Object.keys(page(few,'extraLarge',view).arrows),['Spätere Tage']);
   for (const family of ['small','medium']) {
     assert.equal(api.loadView(family,'2026-03-29',+now),null);
     assert.deepEqual(page(manyDays(),family,view).arrows,{});
@@ -679,7 +738,7 @@ test('a stored position survives changed entries, ends after ten minutes and rej
   assert.deepEqual(json(api.pageData({...d,tasks:d.tasks.slice(1)},view).tasks.map(t=>t.title)),before);
   // All later entries are gone: fall back to the page before.
   assert.equal(api.pageData({...d,tasks:d.tasks.slice(0,2)},view).view.tasks.length,0);
-  for (const bad of ['','null','{}','[]',42,undefined,'{"from":"2026-03-29","days":[0,99],"tasks":[],"shopping":[]}','{"from":"2026-03-29","days":[0],"tasks":["<x>"],"shopping":[]}']) api.saveView('large',bad,+now+5);
+  for (const bad of ['','null','{}','[]',42,undefined,'{"from":"2026-03-29","days":[0,9999],"tasks":[],"shopping":[]}','{"from":"2026-03-29","days":[0],"tasks":["<x>"],"shopping":[]}']) api.saveView('large',bad,+now+5);
   assert.equal(api.loadView('large','2026-03-29',+now+60000).tasks.length,1,'invalid taps change nothing');
   api.clearConfig();
   assert.ok(!keychain.has(api.viewKey('large')));
@@ -690,13 +749,16 @@ test('the complete script: a tap keeps the position, an unknown or failing tap s
   const raw={schema_version:1,display_zone:'Europe/Berlin',from,to_exclusive:to(31),events:group(),shopping:group(),
     tasks:group(Array.from({length:50},(_,i)=>({id:(0xabc00000+i).toString(16)+'-0000',title:'Aufgabe Nummer '+i})))};
   const store=new Map([['net.heimgewebe.familiengewebe.scriptable.widget.v2',JSON.stringify({url:'https://example.invalid/api/v1/widget/snapshot/',login:'a',secret:'b'})]]);
+  const asked=[];
   const run=async(widgetAction,{broken=false}={})=>{
     let shown=null;
     const c=vm.createContext({ListWidget:TapStack,Color,Size,Font:ctx.Font,Device:{screenSize:()=>IPAD},console,
       args:{widgetAction},config:{runsInWidget:true,widgetFamily:'extraLarge'},Script:{setWidget:w=>{shown=w;},complete(){}},
       Data:{fromString:()=>({toBase64String:()=>'x'})},
       Keychain:{contains:k=>store.has(k),get:k=>store.get(k),set:(k,v)=>{ if(broken) throw new Error('locked'); store.set(k,v); }},
-      Request:class { constructor(url){this.url=url;} async loadString(){ this.response={statusCode:200,url:this.url}; return JSON.stringify(raw); } }});
+      Request:class { constructor(url){this.url=url;} async loadString(){ this.response={statusCode:200,url:this.url}; 
+        const start=/[?&]from=([\d-]+)/.exec(this.url)?.[1] || from; asked.push(this.url);
+        return JSON.stringify({...raw,from:start,to_exclusive:new Date(Date.parse(start+'T00:00:00Z')+31*86400000).toISOString().slice(0,10)}); } }});
     await vm.runInContext(`(async()=>{${source}\n})()`,c);
     return {texts:labels(shown),arrows:arrows(shown)};
   };
@@ -707,4 +769,9 @@ test('the complete script: a tap keeps the position, an unknown or failing tap s
   const tapped=await run({id}), reload=await run(null);
   assert.ok(!tapped.texts.includes('Aufgabe Nummer 0') && tapped.texts.includes('Aufgabe Nummer 49') || 'Aufgaben: weitere' in tapped.arrows);
   assert.deepEqual(reload.texts.filter(t=>/Nummer/.test(t)),tapped.texts.filter(t=>/Nummer/.test(t)),'the reload after the tap shows the same page');
+  assert.ok(asked.every(url=>!url.includes('from=')),'the first calendar page asks as before');
+  asked.length=0;
+  const later=await run({id:first.arrows['Spätere Tage']}), days=JSON.parse(first.arrows['Spätere Tage']).days;
+  assert.deepEqual(asked,[`https://example.invalid/api/v1/widget/snapshot/?days=31&from=${to(days[1])}&appearance=1&assignment=1`],'one request per tap');
+  assert.ok('Frühere Tage' in later.arrows && 'Spätere Tage' in later.arrows);
 });
