@@ -17,7 +17,7 @@ from .calendar_devices import _id, authenticate_device
 from .chat import (
     butler_expiry_message, clean_text, expire_locked_butler_turn, expire_stale_butler_turns, member_label,
 )
-from .models import ButlerDeviceGrant, ButlerTurn, CalendarDevice, ChatMessage
+from .models import ButlerDeviceGrant, ButlerTurn, CalendarDevice, ChatMessage, CreationReceipt
 from .operations import InvalidOperation, parse_json, parse_uuid
 from .services import OperationConflict
 from .widget_views import _ambient_browser_request, _credentials, unauthorized
@@ -83,6 +83,15 @@ def lock_butler_turn_for_write(request, login, member, operation_uuid, submitted
     ):
         raise OperationConflict
     if action.get("mode") not in ("execute", "confirm"):
+        raise OperationConflict
+    if turn.status == ButlerTurn.Status.EXECUTING and (
+        turn.executed_operation_id != operation_uuid
+        or not CreationReceipt.objects.filter(
+            member=member, operation_id=operation_uuid, kind=payload.get("kind")
+        ).exists()
+    ):
+        # An already executing effect must have its authoritative receipt.
+        # An inconsistent restored record cannot authorize a fresh POST.
         raise OperationConflict
     if action.get("mode") == "confirm" and turn.status not in (
         ButlerTurn.Status.CONFIRMED,

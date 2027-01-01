@@ -473,7 +473,7 @@ class ButlerEngine:
         return True
 
     def _execute_bound_payload(self, turn_id: str, pending_action: dict, *,
-                               expected_statuses: tuple[str, ...]) -> dict | None:
+                               expected_statuses: tuple[str, ...], receipt_only: bool = False) -> dict | None:
         payload = pending_action.get("payload")
         summary = str(pending_action.get("summary") or "Aktion")
         if not isinstance(payload, dict) or not payload.get("operation_id"):
@@ -481,6 +481,17 @@ class ButlerEngine:
         op_id = payload["operation_id"]
         if not self._verify_live_turn(turn_id, expected_statuses, expected_op_id=op_id):
             return None
+        if receipt_only:
+            # EXECUTING is persisted atomically with the effect. Do not send
+            # any POST, even if a restored receipt is missing or unavailable.
+            try:
+                res = self.api.calendar_read({"kind": payload["kind"], "operation_id": op_id})
+            except ButlerTransportError:
+                res = {}
+            if (res.get("status") != "committed" or res.get("operation_id") != op_id
+                    or res.get("kind") != payload["kind"]):
+                res = {"status": "outcome_unknown", "operation_id": op_id}
+            return self._write_outcome_reply(res, op_id, summary)
         try:
             res = self.api.calendar_write_safe(payload, turn_id=turn_id)
         except ButlerRejectedError as exc:
@@ -738,6 +749,17 @@ class ButlerEngine:
         turn_id = turn["id"]
         status = turn.get("status")
         pending_action = turn.get("pending_action")
+        if status == "executing":
+            op_id = turn.get("executed_operation_id")
+            payload = pending_action.get("payload") if isinstance(pending_action, dict) else None
+            if (op_id and isinstance(payload, dict) and payload.get("operation_id") == op_id
+                    and payload.get("kind") in ("event", "task", "shopping")):
+                return self._execute_bound_payload(turn_id, pending_action,
+                                                   expected_statuses=("executing",), receipt_only=True)
+            result = {"status": "completed", "reply_text": "Ergebnis unklar – bitte erst in Familiengewebe prüfen und nicht erneut ausführen.", "route_kind": "local_intent"}
+            if op_id:
+                result["executed_operation_id"] = op_id
+            return result
         if isinstance(pending_action, dict) and isinstance(pending_action.get("payload"), dict):
             if status in ("confirmed", "executing") or pending_action.get("mode") == "execute":
                 expected = ("confirmed", "executing") if status == "confirmed" else ("pending", "confirmed", "executing")

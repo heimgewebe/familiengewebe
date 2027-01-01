@@ -28,10 +28,14 @@ class Command(BaseCommand):
                     ButlerTurn.Status.NEEDS_CLARIFICATION,
                     ButlerTurn.Status.NEEDS_CONFIRMATION,
                     ButlerTurn.Status.CONFIRMED,
-                    ButlerTurn.Status.EXECUTING,
                 ]
             ).update(status=ButlerTurn.Status.CANCELLED, pending_action=None, audio_data=None)
-            ButlerTurn.objects.filter(pending_action__isnull=False).update(pending_action=None)
+            # EXECUTING is committed atomically with the domain receipt.
+            # Preserve the exact operation binding for receipt-only recovery
+            # after fresh device enrollment; never label a committed effect cancelled.
+            ButlerTurn.objects.exclude(status=ButlerTurn.Status.EXECUTING).filter(
+                pending_action__isnull=False
+            ).update(pending_action=None)
             ButlerTurn.objects.filter(audio_data__isnull=False).update(audio_data=None)
             ButlerDeviceGrant.objects.all().delete()
             devices = CalendarDevice.objects.filter(revoked_at__isnull=True).update(revoked_at=timezone.now())

@@ -383,6 +383,39 @@ await ev("(()=>{const b=document.querySelector('#chat-body');b.value='Während S
 await wait("document.querySelector('[data-chat-log]').innerText.includes('Gesendet vor Tippen')");
 assert.equal(await ev("document.querySelector('#chat-body').value"),"Während Sendung getippt");
 console.log("PASS browser chat session-expiry draft survival, lost-response edit rotation, 409 recovery and in-flight typing preservation");
+/* Synthetic MediaRecorder: no microphone, client only. Failed transmission must
+ * never splice an abandoned recording into a fresh typed question. */
+await ev("(()=>{const form=document.querySelector('[data-butler-form]');window.voiceSent=[];window.voiceFail=true;window.voiceHold=false;const original=window.fetch;window.voiceOriginalFetch=original;window.fetch=async(u,o)=>{if(o?.method==='POST'&&String(u)===form.action){window.voiceSent.push({audio:o.body.has('audio'),id:o.body.get('request_id'),text:o.body.get('input_text')});if(window.voiceHold){window.voiceHold=false;await new Promise((_,reject)=>{window.releaseVoiceFailure=()=>reject(new TypeError('synthetic late voice failure'))})}if(window.voiceFail){window.voiceFail=false;throw new TypeError('synthetic voice failure')}}return original(u,o)};Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>({getTracks:()=>[{stop(){}}]})});window.MediaRecorder=class extends EventTarget{constructor(){super();this.mimeType='audio/webm';this.state='inactive'}start(){this.state='recording'}stop(){this.state='inactive';const event=new Event('dataavailable');event.data=new Blob(['synthetic recording'],{type:'audio/webm'});this.dispatchEvent(event);this.dispatchEvent(new Event('stop'))}};const b=document.querySelector('#butler-input');b.value='Erste gesprochene Anfrage';b.dispatchEvent(new Event('input'))})()");
+const recordSyntheticVoice=async()=>{
+  await ev("document.querySelector('[data-butler-mic]').click()");
+  await wait("document.querySelector('[data-butler-mic]').getAttribute('aria-pressed')==='true'");
+  await ev("document.querySelector('[data-butler-mic]').click()");
+};
+await recordSyntheticVoice();
+await wait("window.voiceSent.length===1 && !document.querySelector('[data-butler-retry-audio]').classList.contains('is-hidden')");
+assert(await ev("window.voiceSent[0].audio"));
+await ev("document.querySelector('[data-butler-retry-audio]').click()");
+await wait("window.voiceSent.length===2 && document.querySelector('[data-butler-retry-audio]').classList.contains('is-hidden')");
+assert(await ev("window.voiceSent[1].audio && window.voiceSent[1].id===window.voiceSent[0].id"));
+await ev("(()=>{window.voiceFail=true;const b=document.querySelector('#butler-input');b.value='Alte Anfrage';b.dispatchEvent(new Event('input'))})()");
+await recordSyntheticVoice();
+await wait("window.voiceSent.length===3 && !document.querySelector('[data-butler-retry-audio]').classList.contains('is-hidden')");
+await ev("(()=>{const b=document.querySelector('#butler-input');b.value='Nur neue getippte Frage';b.dispatchEvent(new Event('input'));document.querySelector('[data-butler-form]').requestSubmit()})()");
+await wait("window.voiceSent.length===4");
+assert(await ev("!window.voiceSent[3].audio && window.voiceSent[3].id!==window.voiceSent[2].id && window.voiceSent[3].text==='Nur neue getippte Frage'"));
+await wait("document.querySelector('#butler-input').value==='' && document.querySelector('[data-butler-retry-audio]').classList.contains('is-hidden')");
+await ev("(()=>{window.voiceHold=true;const b=document.querySelector('#butler-input');b.value='Später abgebrochene Aufnahme';b.dispatchEvent(new Event('input'))})()");
+await recordSyntheticVoice();
+await wait("typeof window.releaseVoiceFailure==='function' && window.voiceSent.length===5");
+await ev("(()=>{const b=document.querySelector('#butler-input');b.value='Neue Frage während Versand';b.dispatchEvent(new Event('input'));window.releaseVoiceFailure()})()");
+await wait("document.querySelector('[data-butler-status]').innerText.includes('Verbindung unterbrochen')");
+assert(await ev("document.querySelector('[data-butler-retry-audio]').classList.contains('is-hidden')"));
+await ev("document.querySelector('[data-butler-form]').requestSubmit()");
+await wait("window.voiceSent.length===6");
+assert(await ev("!window.voiceSent[5].audio && window.voiceSent[5].id!==window.voiceSent[4].id && window.voiceSent[5].text==='Neue Frage während Versand'"));
+await wait("document.querySelector('#butler-input').value===''");
+await ev("window.fetch=window.voiceOriginalFetch");
+console.log("PASS browser explicit voice retry keeps identity; edited text and late failures never retain abandoned recording");
 await nav(home+"?section=settings");
 await wait("!!document.querySelector('form[data-offline-logout]')");
 await ev("document.querySelector('form[data-offline-logout]').requestSubmit()");

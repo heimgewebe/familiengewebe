@@ -133,9 +133,15 @@
     });
   };
 
-  const saveButlerDraft = () => {
+  const saveButlerDraft = (audioBlob = retainedAudioBlob) => {
     if (!butlerInput || !butlerReqInput) return;
-    const sig = currentButlerSig(retainedAudioBlob);
+    if (retainedAudioBlob && audioBlob === retainedAudioBlob && butlerAttemptSig !== null &&
+        currentButlerSig(audioBlob) !== butlerAttemptSig) {
+      // A changed text, reply, or context is a new intent, not an audio retry.
+      setRetainedAudio(null);
+      audioBlob = null;
+    }
+    const sig = currentButlerSig(audioBlob);
     if (butlerAttemptSig !== null && sig !== butlerAttemptSig) {
       butlerReqInput.value = makeUuid();
       butlerAttemptSig = null;
@@ -155,7 +161,7 @@
       context_label: ctxLabel ? ctxLabel.textContent : "",
       reply_id: hasReply ? replyInput.value : "",
       reply_label: replyLabel ? replyLabel.textContent : "",
-      allow_external_public: Boolean(butlerPublicOpt && butlerPublicOpt.checked && !hasCtx),
+      allow_external_public: Boolean(butlerPublicOpt && butlerPublicOpt.checked && !hasCtx && !audioBlob),
     });
   };
 
@@ -204,8 +210,11 @@
   }
 
   if (chatBody) chatBody.addEventListener("input", saveChatDraft);
-  if (butlerInput) butlerInput.addEventListener("input", saveButlerDraft);
-  if (butlerPublicOpt) butlerPublicOpt.addEventListener("change", saveButlerDraft);
+  if (butlerInput) butlerInput.addEventListener("input", () => {
+    setRetainedAudio(null);
+    saveButlerDraft();
+  });
+  if (butlerPublicOpt) butlerPublicOpt.addEventListener("change", () => saveButlerDraft());
 
   const formatTime = (iso) => {
     const d = new Date(iso);
@@ -843,7 +852,13 @@
     const submittedText = butlerInput ? butlerInput.value : "";
     const submittedSig = currentButlerSig(audioBlob);
     butlerAttemptSig = submittedSig;
-    saveButlerDraft();
+    saveButlerDraft(audioBlob);
+    const submittedId = butlerReqInput ? butlerReqInput.value : "";
+    const sameAttempt = () => currentButlerSig(audioBlob) === submittedSig &&
+        (!butlerReqInput || butlerReqInput.value === submittedId);
+    const retainFailedRecording = () => {
+      if (audioBlob && sameAttempt()) setRetainedAudio(audioBlob);
+    };
     const fd = new FormData(butlerForm);
     if (audioBlob) {
       fd.delete("allow_external_public");
@@ -858,22 +873,24 @@
       });
       const parsed = await parseJsonResponse(resp);
       if (parsed.sessionExpired) {
-        if (audioBlob) setRetainedAudio(audioBlob);
+        retainFailedRecording();
         if (butlerStatus) butlerStatus.textContent = "Sitzung abgelaufen – Entwurf erhalten. Bitte neu anmelden.";
         return;
       }
       if (parsed.status === 409) {
-        if (butlerReqInput) butlerReqInput.value = makeUuid();
-        butlerAttemptSig = null;
-        if (audioBlob) setRetainedAudio(audioBlob);
-        saveButlerDraft();
+        if (sameAttempt()) {
+          retainFailedRecording();
+          if (butlerReqInput) butlerReqInput.value = makeUuid();
+          butlerAttemptSig = null;
+          saveButlerDraft();
+        }
         if (butlerStatus) {
           butlerStatus.textContent = "Eine frühere Anfrage mit dieser Kennung wurde bereits registriert – neue Kennung vergeben, bitte bei Bedarf erneut senden.";
         }
         return;
       }
       if (!parsed.ok || !parsed.data || !parsed.data.turn || typeof parsed.data.turn.id !== "string") {
-        if (audioBlob) setRetainedAudio(audioBlob);
+        retainFailedRecording();
         const msg = (parsed.data && parsed.data.error) || "Anfrage konnte nicht bestätigt werden – Entwurf erhalten.";
         if (butlerStatus) butlerStatus.textContent = msg;
         return;
@@ -893,7 +910,7 @@
       upsertTurn(parsed.data.turn);
       pollTurn(parsed.data.turn.id, 0);
     } catch (_) {
-      if (audioBlob) setRetainedAudio(audioBlob);
+      retainFailedRecording();
       if (butlerStatus) butlerStatus.textContent = "Verbindung unterbrochen – Entwurf erhalten, erneut senden möglich.";
     }
   };
@@ -901,7 +918,11 @@
   if (butlerForm) {
     butlerForm.addEventListener("submit", (event) => {
       event.preventDefault();
-      submitButler(retainedAudioBlob);
+      // "Fragen" submits only the current typed draft. The explicit retry
+      // button is the only way to resend an unchanged failed recording.
+      setRetainedAudio(null);
+      saveButlerDraft();
+      submitButler();
     });
   }
 
@@ -953,6 +974,7 @@
           recorder = null;
           releaseMic();
           if (blob.size > 0) {
+            setRetainedAudio(null);
             if (butlerReqInput) butlerReqInput.value = makeUuid();
             butlerAttemptSig = null;
             submitButler(blob);

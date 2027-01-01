@@ -629,6 +629,70 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
         self.assertEqual(turn.status, ButlerTurn.Status.COMPLETED)
         self.assertEqual(ShoppingItem.objects.filter(title="Milch").count(), 1)
 
+    def test_restored_executing_turn_reconciles_receipt_without_reposting(self):
+        from .models import CreationReceipt
+        turn, _ = create_butler_turn(self.alex, input_text="Setz Milch auf die Einkaufsliste")
+        api = ButlerApiClient(self.live_server_url, self.login_a, self.secret_a, allow_loopback_http=True)
+        engine = ButlerEngine(api, llm=_StubLLM())
+        self._confirm_proposal(engine, turn)
+        with patch.object(api, "submit_result", side_effect=ButlerTransportError("lost result")):
+            with self.assertRaises(ButlerTransportError):
+                engine.poll_once()
+        turn.refresh_from_db()
+        self.assertEqual(turn.status, ButlerTurn.Status.EXECUTING)
+        original_op = turn.executed_operation_id
+        original_payload = turn.pending_action
+        self.assertIsNotNone(original_op)
+        self.assertTrue(CreationReceipt.objects.filter(member=self.alex, operation_id=original_op).exists())
+        self.assertEqual(ShoppingItem.objects.filter(title="Milch").count(), 1)
+
+        # The isolated restore invalidates all access, not committed effects.
+        call_command("invalidate_restored_access", confirm_restored_database=True, stdout=StringIO())
+        self.assertFalse(ButlerDeviceGrant.objects.exists())
+        turn.refresh_from_db()
+        self.assertEqual(turn.status, ButlerTurn.Status.EXECUTING)
+        self.assertEqual(turn.pending_action, original_payload)
+        self.assertEqual(turn.executed_operation_id, original_op)
+        self.assertIsNone(turn.audio_data)
+        new_login, new_secret = issue_device(self.u_a, self.alex.pk, "Restored Butler",
+                                             scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        ButlerDeviceGrant.objects.create(device=CalendarDevice.objects.get(member=self.alex, revoked_at__isnull=True))
+        restored = ButlerApiClient(self.live_server_url, new_login, new_secret, allow_loopback_http=True)
+        with patch.object(restored, "calendar_write_safe", side_effect=AssertionError("executing turn must not POST")):
+            self.assertEqual(ButlerEngine(restored, llm=_StubLLM()).poll_once(), 1)
+        turn.refresh_from_db()
+        self.assertEqual(turn.status, ButlerTurn.Status.COMPLETED)
+        self.assertEqual(turn.executed_operation_id, original_op)
+        self.assertIn("registriert", turn.reply_text)
+        self.assertEqual(ShoppingItem.objects.filter(title="Milch").count(), 1)
+
+        # Even with an unexpectedly missing receipt, a historical EXECUTING
+        # operation must report uncertainty, never reissue its write.
+        absent_op = uuid4()
+        orphan = ButlerTurn.objects.create(
+            household=self.h, member=self.alex, status=ButlerTurn.Status.EXECUTING,
+            input_text="Synthetic orphan", executed_operation_id=absent_op,
+            pending_action={"mode": "confirm", "summary": "Hafermilch anlegen",
+                            "payload": {"kind": "shopping", "action": "create", "operation_id": str(absent_op),
+                                        "visibility": "shared", "fields": {"title": "Hafermilch"}}},
+        )
+        # A stale client may still attempt the old POST. The authority itself
+        # must refuse it if the supposedly committed receipt is absent.
+        direct = _https_client().post(
+            reverse("calendar_assistant"), data=json.dumps(orphan.pending_action["payload"]),
+            content_type="application/json", HTTP_AUTHORIZATION=_basic(new_login, new_secret),
+            HTTP_X_FAMILIENGEWEBE_BUTLER_TURN=str(orphan.pk),
+        )
+        self.assertEqual(direct.status_code, 409)
+        self.assertFalse(ShoppingItem.objects.filter(title="Hafermilch").exists())
+        with patch.object(restored, "calendar_write_safe", side_effect=AssertionError("missing receipt must not POST")):
+            self.assertEqual(ButlerEngine(restored, llm=_StubLLM()).poll_once(), 1)
+        orphan.refresh_from_db()
+        self.assertEqual(orphan.status, ButlerTurn.Status.COMPLETED)
+        self.assertEqual(orphan.executed_operation_id, absent_op)
+        self.assertIn("unklar", orphan.reply_text)
+        self.assertFalse(ShoppingItem.objects.filter(title="Hafermilch").exists())
+
     def test_shared_typed_proposal_contract_never_creates_receipt_or_family_row(self):
         client = _https_client()
         auth = {"HTTP_AUTHORIZATION": _basic(self.login_a, self.secret_a)}
