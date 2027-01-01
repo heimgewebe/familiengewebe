@@ -219,7 +219,8 @@ def _record_authenticated_poll(login, secret):
         if member is None:
             return None, unauthorized()
         grants = list(
-            ButlerDeviceGrant.objects.select_for_update()
+            # Lock grants in device order without also taking other devices' locks.
+            ButlerDeviceGrant.objects.select_for_update(of=("self",))
             .filter(
                 device__member=member,
                 device__scope=Scope.FULL_ASSISTANT,

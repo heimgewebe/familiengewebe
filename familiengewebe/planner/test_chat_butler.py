@@ -1576,6 +1576,32 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
 
 @skipUnless(connection.vendor == "postgresql", "real concurrent PostgreSQL transaction test")
 class ConcurrentChatAndButlerTests(TransactionTestCase):
+    def test_simultaneous_device_heartbeats_for_one_member(self):
+        household = Household.objects.create(name="Poll concurrency")
+        user = get_user_model().objects.create_user(username="poll_concurrency")
+        member = Membership.objects.create(household=household, user=user)
+        credentials = [issue_device(user, member.pk, name, scope=CalendarDevice.Scope.FULL_ASSISTANT)
+                       for name in ("Phone", "Tablet")]
+        for device in CalendarDevice.objects.filter(member=member):
+            ButlerDeviceGrant.objects.create(device=device)
+        barrier = Barrier(2)
+
+        def poll(auth):
+            try:
+                barrier.wait(timeout=5)
+                response = _https_client().get(
+                    reverse("butler_pending") + "?heartbeat=1", HTTP_AUTHORIZATION=_basic(*auth))
+                return response.status_code, response.json()
+            finally:
+                connections.close_all()
+
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(poll, credentials))
+        self.assertEqual(results, [(200, {"schema_version": 1, "heartbeat": True})] * 2)
+        self.assertEqual(ButlerDeviceGrant.objects.filter(
+            device__member=member, last_polled_at__isnull=False).count(), 2)
+
     def test_concurrent_same_request_id_creates_exactly_one_message_and_one_turn(self):
         User = get_user_model()
         h = Household.objects.create(name="Concurrent Haushalt")

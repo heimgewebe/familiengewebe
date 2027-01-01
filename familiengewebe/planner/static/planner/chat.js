@@ -69,9 +69,7 @@
   let voiceActiveTurnId = null;
   let voiceActiveTurnToken = null;
   let activeRecording = null; // { recorder, stream, chunks, timer, discarded, token }
-  let followupTimer = null;
   let activeAudioAbort = null;
-  let activeAudioSource = null;
 
   const isPageVisible = () => document.visibilityState === "visible" && !document.hidden;
   const isButlerPanelVisible = () => !butlerPanel || !butlerPanel.classList.contains("is-hidden");
@@ -236,7 +234,6 @@
 
   if (chatBody) chatBody.addEventListener("input", saveChatDraft);
   if (butlerInput) butlerInput.addEventListener("input", () => {
-    if (voiceState === "followup") stopVoiceConversation("");
     setRetainedAudio(null, false);
     saveButlerDraft();
   });
@@ -315,7 +312,7 @@
     if (butlerMic) {
       const busy = voiceState === "checking" || voiceState === "starting" ||
         voiceState === "sending" || voiceState === "processing" ||
-        voiceState === "playing" || voiceState === "followup";
+        voiceState === "playing";
       butlerMic.disabled = busy;
       butlerMic.setAttribute("aria-pressed", voiceState === "recording" ? "true" : "false");
       if (voiceState === "recording") {
@@ -328,8 +325,6 @@
         butlerMic.textContent = "Butler arbeitet …";
       } else if (voiceState === "playing") {
         butlerMic.textContent = "Butler spricht …";
-      } else if (voiceState === "followup") {
-        butlerMic.textContent = "Nächste Runde …";
       } else {
         butlerMic.textContent = "Mit Butler sprechen";
       }
@@ -417,25 +412,15 @@
       try { activeAudioAbort.abort(); } catch (_) { /* ignore */ }
       activeAudioAbort = null;
     }
-    if (activeAudioSource) {
-      activeAudioSource.onended = null;
-      try { activeAudioSource.stop(); } catch (_) { /* already stopped */ }
-      try { activeAudioSource.disconnect(); } catch (_) { /* ignore */ }
-      activeAudioSource = null;
-    }
   };
 
   const stopVoiceConversation = (reasonText = "") => {
     const wasActive = voiceState !== "idle" || Boolean(activeRecording) ||
-      Boolean(activeAudioSource) || Boolean(activeAudioAbort) || Boolean(followupTimer) ||
+      Boolean(activeAudioAbort) ||
       Boolean(voiceActiveTurnId);
     voiceSessionToken += 1;
     voiceActiveTurnId = null;
     voiceActiveTurnToken = null;
-    if (followupTimer) {
-      window.clearTimeout(followupTimer);
-      followupTimer = null;
-    }
     stopAudioPlayback();
     const recSession = activeRecording;
     activeRecording = null;
@@ -1182,54 +1167,54 @@
     renderVoiceControls("Butler spricht … tippe auf „Stopp“ zum Beenden.");
     const controller = new AbortController();
     activeAudioAbort = controller;
+    let source = null;
+    let timeout = null;
+    const aborted = new Promise((resolve) => {
+      controller.signal.addEventListener("abort", () => resolve(false), { once: true });
+    });
+    const bounded = async (operation, ms) => {
+      timeout = window.setTimeout(() => controller.abort(), ms);
+      try {
+        return await Promise.race([operation, aborted]);
+      } finally {
+        window.clearTimeout(timeout);
+      }
+    };
+    const stopped = () => token !== voiceSessionToken || !isPageVisible();
+    const fallback = () => ({ played: false, stopped: stopped() });
     try {
-      const resp = await fetch(url, {
+      const resp = await bounded(fetch(url, {
         headers: { Accept: "audio/wav" },
         cache: "no-store",
         credentials: "same-origin",
         signal: controller.signal,
-      });
-      if (activeAudioAbort === controller) activeAudioAbort = null;
-      if (token !== voiceSessionToken || !isPageVisible()) {
-        return { played: false, stopped: true };
+      }), 10000);
+      if (!resp || !resp.ok || stopped()) return fallback();
+      const rawBuf = await bounded(resp.arrayBuffer(), 10000);
+      if (!rawBuf || stopped()) return fallback();
+      if (!audioCtx || audioCtx.state === "closed") audioCtx = new AudioCtx();
+      if (audioCtx.state !== "running") {
+        await bounded(audioCtx.resume(), 2000);
+        if (controller.signal.aborted || stopped() || audioCtx.state !== "running") return fallback();
       }
-      if (!resp.ok) {
-        return { played: false, stopped: false };
-      }
-      const rawBuf = await resp.arrayBuffer();
-      if (token !== voiceSessionToken || !isPageVisible()) {
-        return { played: false, stopped: true };
-      }
-      if (!audioCtx || audioCtx.state === "closed") {
-        audioCtx = new AudioCtx();
-      }
-      if (audioCtx.state === "suspended") {
-        await audioCtx.resume();
-      }
-      const decoded = await decodeWavBuffer(audioCtx, rawBuf);
-      if (token !== voiceSessionToken || !isPageVisible()) {
-        return { played: false, stopped: true };
-      }
-      return await new Promise((resolve) => {
-        const source = audioCtx.createBufferSource();
-        source.buffer = decoded;
-        source.connect(audioCtx.destination);
-        activeAudioSource = source;
-        source.onended = () => {
-          if (activeAudioSource === source) activeAudioSource = null;
-          try { source.disconnect(); } catch (_) { /* ignore */ }
-          resolve({ played: true, stopped: token !== voiceSessionToken });
-        };
-        try {
-          source.start(0);
-        } catch (_) {
-          if (activeAudioSource === source) activeAudioSource = null;
-          resolve({ played: false, stopped: false });
-        }
-      });
+      const decoded = await bounded(decodeWavBuffer(audioCtx, rawBuf), 5000);
+      if (!decoded || stopped() || audioCtx.state !== "running") return fallback();
+      source = audioCtx.createBufferSource();
+      source.buffer = decoded;
+      source.connect(audioCtx.destination);
+      const ended = new Promise((resolve) => { source.onended = () => resolve(true); });
+      source.start(0);
+      const played = await bounded(ended, decoded.duration * 1000 + 2000);
+      return { played, stopped: stopped() };
     } catch (_) {
+      return fallback();
+    } finally {
       if (activeAudioAbort === controller) activeAudioAbort = null;
-      return { played: false, stopped: token !== voiceSessionToken };
+      if (source) {
+        source.onended = null;
+        try { source.stop(); } catch (_) { /* already stopped */ }
+        try { source.disconnect(); } catch (_) { /* disconnected */ }
+      }
     }
   };
 
@@ -1240,13 +1225,11 @@
     voiceActiveTurnId = null;
     voiceActiveTurnToken = null;
     let fallbackNote = "";
-    let audioPlayed = false;
     if (turn.has_reply_audio && turn.reply_audio_url) {
       const outcome = await playReplyAudio(turn.reply_audio_url, token);
       if (token !== voiceSessionToken || outcome.stopped || !isPageVisible()) {
         return;
       }
-      audioPlayed = Boolean(outcome.played);
       if (!outcome.played) {
         fallbackNote = "Sprachausgabe nicht verfügbar – Antwort steht als Text bereit.";
       }
@@ -1258,26 +1241,11 @@
     }
     if (turn.status === "needs_clarification" && turn.can_reply_clarify) {
       selectReplyBinding(turn.id, (turn.reply_text || "").slice(0, 100));
-      if (!audioPlayed || !isButlerPanelVisible()) {
-        voiceState = "idle";
-        renderVoiceControls(
-          (fallbackNote ? `${fallbackNote} ` : "") +
-          "Rückfrage steht unten als Text bereit – tippe auf „Mit Butler sprechen“ oder antworte unten."
-        );
-        return;
-      }
-      voiceState = "followup";
+      voiceState = "idle";
       renderVoiceControls(
-        "Rückfrage: nächste Aufnahme startet gleich – tippe auf „Stopp“ zum Beenden."
+        (fallbackNote ? `${fallbackNote} ` : "") +
+        "Rückfrage: Tippe zum Antworten auf „Mit Butler sprechen“ oder schreibe unten."
       );
-      followupTimer = window.setTimeout(() => {
-        followupTimer = null;
-        if (token !== voiceSessionToken || !isPageVisible() || !isButlerPanelVisible()) {
-          stopVoiceConversation("");
-          return;
-        }
-        startVoiceRecording({ fromFollowup: true, expectedToken: token });
-      }, 1400);
       return;
     }
     voiceState = "idle";
@@ -1443,7 +1411,7 @@
     });
   }
 
-  const startVoiceRecording = async ({ fromFollowup = false, expectedToken = null } = {}) => {
+  const startVoiceRecording = async () => {
     if (!isPageVisible() || !isButlerPanelVisible()) {
       stopVoiceConversation(isPageVisible() ? "" : "Sprachgespräch beendet (Seitenwechsel).");
       return;
@@ -1453,8 +1421,7 @@
       if (butlerStatus) butlerStatus.textContent = "Sprachaufnahme wird in diesem Browser nicht unterstützt.";
       return;
     }
-    const token = expectedToken !== null ? expectedToken : voiceSessionToken;
-    if (token !== voiceSessionToken) return;
+    const token = voiceSessionToken;
     let checkedOffline = false;
     if (!butlerAvailable) {
       checkedOffline = true;
@@ -1476,9 +1443,7 @@
       if (token !== voiceSessionToken) return;
       const msg = checkedOffline
         ? "Lokaler Butler ist wieder bereit – bitte erneut auf „Mit Butler sprechen“ tippen."
-        : fromFollowup
-          ? "Tippe auf „Mit Butler sprechen“, um auf die Rückfrage zu antworten."
-          : "Mikrofon nicht freigegeben – du kannst die Anfrage unten eintippen.";
+        : "Mikrofon nicht freigegeben – du kannst die Anfrage unten eintippen.";
       stopVoiceConversation(msg);
       if (butlerStatus) butlerStatus.textContent = msg;
       return;
@@ -1508,6 +1473,7 @@
       chunks: [],
       timer: null,
       discarded: false,
+      sendRequested: false,
       token,
     };
     activeRecording = recSession;
@@ -1523,6 +1489,10 @@
       const chunksCopy = isCurrent ? recSession.chunks.slice() : [];
       recSession.chunks.length = 0;
       cleanupRecording(recSession);
+      if (isCurrent && !recSession.sendRequested) {
+        stopVoiceConversation("Aufnahme beendet und verworfen.");
+        return;
+      }
       if (!isCurrent || !isPageVisible()) {
         return;
       }
@@ -1555,7 +1525,7 @@
         recSession.token === voiceSessionToken &&
         recInstance.state === "recording"
       ) {
-        recInstance.stop();
+        stopVoiceConversation("Zeitlimit erreicht. Aufnahme verworfen – bitte erneut tippen.");
       }
     }, 45000);
   };
@@ -1576,6 +1546,7 @@
         activeRecording.recorder &&
         activeRecording.recorder.state === "recording"
       ) {
+        activeRecording.sendRequested = true;
         activeRecording.recorder.stop();
         return;
       }
@@ -1585,7 +1556,7 @@
       setButlerOpen(true, { focusInput: false });
       stopVoiceConversation("");
       unlockAudioContext();
-      startVoiceRecording({ fromFollowup: false, expectedToken: voiceSessionToken });
+      startVoiceRecording();
     });
   }
 

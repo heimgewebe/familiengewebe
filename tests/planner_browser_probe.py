@@ -32,7 +32,7 @@ def main():
                 from familiengewebe.planner.calendar_devices import issue_device
                 from familiengewebe.planner.models import ButlerDeviceGrant, CalendarDevice
                 issue_device(user, member.pk, "Browser voice probe", scope=CalendarDevice.Scope.FULL_ASSISTANT)
-                ButlerDeviceGrant.objects.create(
+                probe_grant=ButlerDeviceGrant.objects.create(
                     device=CalendarDevice.objects.get(member=member, scope=CalendarDevice.Scope.FULL_ASSISTANT),
                     last_polled_at=timezone.now(),
                 )
@@ -87,11 +87,15 @@ def main():
                 while runner.poll() is None:
                     if time.monotonic() > deadline:
                         raise RuntimeError("Browser probe timed out")
-                    for action in ("stop","start","bump","race","revoke","reactivate"):
+                    for action in ("stop","start","bump","race","revoke","reactivate","voice-off","voice-on"):
                         marker=root/(action+".request")
                         if marker.exists():
                             marker.unlink()
-                            if action == "stop":
+                            if action in ("voice-off", "voice-on"):
+                                probe_grant.last_polled_at=timezone.now() if action=="voice-on" else None
+                                probe_grant.save(update_fields=["last_polled_at"])
+                                connections.close_all()
+                            elif action == "stop":
                                 assert app is not None
                                 stop_server(app)
                                 app=None

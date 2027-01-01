@@ -258,9 +258,8 @@ Route aus dem Konzept ableiten.
   bereit. Aufnahmen starten niemals heimlich (auch nicht bei `?butler=voice`
   oder nach fehlgeschlagener Audiowiedergabe), sondern nur sichtbar und
   explizit. **Stopp**, Seitenwechsel (`visibilitychange` / `pagehide`) oder
-  Schließen des Panels beenden laufende Aufnahme, Wiedergabe und geplante
-  Rückfrage-Folgerunden sofort; jeder Recorder hält seinen eigenen Stream,
-  Timer und Chunk-Puffer isoliert.
+  Schließen des Panels beenden laufende Aufnahme, Wiedergabe sofort. Auf eine Rückfrage folgt erst nach einem erneuten Tippen eine Aufnahme.
+  Nur „Antwort anfordern“ sendet die Aufnahme. Nach 45 Sekunden wird sie verworfen.
 - **Bidirektionale lokale Sprachkette ohne neue Dienste/WSS:**
   Spracheingabe (WebM/Opus auf Android, MP4/M4A auf iOS) läuft über den
   bestehenden autorisierten HTTPS-Weg zum Familien-Worker. Dieser wandelt
@@ -290,9 +289,7 @@ Route aus dem Konzept ableiten.
   und Nicole behalten jeweils eigene, freiwillige `ButlerDeviceGrant`-Freigaben.
   Grenzen: Die mobile Sprachrunde ist bewusst turn-basiert über bestehendes
   HTTPS (kein Streaming-WebSocket). Längere Antworten werden für die
-  Sprachausgabe kompakt gekürzt (vollständiger Text bleibt sichtbar). Auf iOS
-  Safari kann für eine Rückfrage-Folgerunde nach der Audiowiedergabe ein
-  erneutes Tippen auf den Gesprächsknopf nötig sein. Produktive Geräte- und
+  Sprachausgabe kompakt gekürzt (vollständiger Text bleibt sichtbar). Bei blockierter oder unterbrochener Audiowiedergabe bleibt die Textantwort verfügbar. Produktive Geräte- und
   Audio-End-to-End-Abnahme erfolgt separat über Grabowski.
 
 ## Getrennte Zugangsdaten & dauerhafter NixOS-Betrieb
