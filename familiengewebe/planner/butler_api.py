@@ -10,20 +10,19 @@ from uuid import UUID
 
 from django.db import transaction
 from django.http import Http404, HttpResponse, JsonResponse
-from django.utils import timezone
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_GET, require_POST
 
 from .calendar_devices import _id, authenticate_device
-from .chat import clean_text, member_label
+from .chat import (
+    butler_expiry_message, clean_text, expire_locked_butler_turn, expire_stale_butler_turns, member_label,
+)
 from .models import ButlerDeviceGrant, ButlerTurn, CalendarDevice, ChatMessage
 from .operations import InvalidOperation, parse_json, parse_uuid
 from .services import OperationConflict
 from .widget_views import _ambient_browser_request, _credentials, unauthorized
 
 Scope = CalendarDevice.Scope
-BUTLER_EXECUTION_TTL = timedelta(minutes=15)
-BUTLER_CLARIFICATION_TTL = timedelta(minutes=5)
 
 ALLOWED_RESULT_STATUSES = frozenset({
     ButlerTurn.Status.COMPLETED,
@@ -52,52 +51,6 @@ def has_butler_grant(login, member):
     ).exists()
 
 
-def expire_stale_butler_turns(member, *, now=None):
-    """Expire stale unexecuted turns and scrub lingering audio bytes."""
-    current = now or timezone.now()
-    exec_cutoff = current - BUTLER_EXECUTION_TTL
-    clarify_cutoff = current - BUTLER_CLARIFICATION_TTL
-    ButlerTurn.objects.filter(
-        member=member,
-        household_id=member.household_id,
-        status=ButlerTurn.Status.PENDING,
-        created_at__lt=exec_cutoff,
-    ).update(
-        status=ButlerTurn.Status.FAILED,
-        reply_text="Anfrage abgelaufen, da der Butler nicht rechtzeitig erreichbar war – sicherheitshalber wurde nichts ausgeführt.",
-        route_kind="unavailable",
-        pending_action=None,
-        audio_data=None,
-        updated_at=current,
-    )
-    ButlerTurn.objects.filter(
-        member=member,
-        household_id=member.household_id,
-        status=ButlerTurn.Status.CONFIRMED,
-        updated_at__lt=exec_cutoff,
-    ).update(
-        status=ButlerTurn.Status.FAILED,
-        reply_text="Bestätigte Aktion abgelaufen – sicherheitshalber wurde nichts ausgeführt.",
-        route_kind="unavailable",
-        pending_action=None,
-        audio_data=None,
-        updated_at=current,
-    )
-    ButlerTurn.objects.filter(
-        member=member,
-        household_id=member.household_id,
-        status=ButlerTurn.Status.NEEDS_CLARIFICATION,
-        updated_at__lt=clarify_cutoff,
-        pending_action__isnull=False,
-    ).update(pending_action=None, audio_data=None, updated_at=current)
-    ButlerTurn.objects.filter(
-        member=member,
-        household_id=member.household_id,
-        created_at__lt=exec_cutoff,
-        audio_data__isnull=False,
-    ).exclude(status=ButlerTurn.Status.EXECUTING).update(audio_data=None)
-
-
 def lock_butler_turn_for_write(request, login, member, operation_uuid, submitted_payload):
     """Atomically lock and validate a Butler turn inside _calendar_write's DB transaction."""
     raw_turn = (request.headers.get("X-Familiengewebe-Butler-Turn") or "").strip()
@@ -111,10 +64,7 @@ def lock_butler_turn_for_write(request, login, member, operation_uuid, submitted
     ).first()
     if turn is None:
         raise Http404
-    now = timezone.now()
-    if turn.status == ButlerTurn.Status.PENDING and turn.created_at < now - BUTLER_EXECUTION_TTL:
-        raise OperationConflict
-    if turn.status == ButlerTurn.Status.CONFIRMED and turn.updated_at < now - BUTLER_EXECUTION_TTL:
+    if butler_expiry_message(turn):
         raise OperationConflict
     if turn.status not in (
         ButlerTurn.Status.PENDING,
@@ -320,6 +270,7 @@ def butler_turn_bind(request, turn_id):
         ).first()
         if turn is None:
             return JsonResponse({"error": "not_found"}, status=404)
+        expire_locked_butler_turn(turn)
         if turn.status not in (
             ButlerTurn.Status.PENDING,
             ButlerTurn.Status.CONFIRMED,
@@ -433,6 +384,9 @@ def butler_turn_result(request, turn_id):
         ).first()
         if turn is None:
             return JsonResponse({"error": "not_found"}, status=404)
+        # The worker may have fetched this turn before the deadline. The
+        # locked row is authoritative; a late result cannot revive it.
+        expire_locked_butler_turn(turn)
         allowed_from = (
             (ButlerTurn.Status.PENDING, ButlerTurn.Status.CONFIRMED, ButlerTurn.Status.EXECUTING)
             if values["status"] in (ButlerTurn.Status.COMPLETED, ButlerTurn.Status.FAILED)

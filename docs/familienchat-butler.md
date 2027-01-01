@@ -49,7 +49,13 @@ Heimgewebe-Diensten – ohne eigene Fachdatenbank und ohne zweiten Modellpfad:
    getrennte Benutzerbestätigung; keine direkt schreibende Sprachgrammatik.
    Rückfragen sind an Mitglied, Turn und eine kurze Frist (5 Minuten im
    Butler, 60 Sekunden im NABU-Sprachdialog) gebunden; alte unvollendete
-   Aufträge laufen nach 15 Minuten ab.
+   Aufträge laufen nach 15 Minuten ab (Anfrage ab Erstellung, unbestätigter
+   Vorschlag ab Bereitstellung, bestätigte Ausführung ab Bestätigung). Eine
+   lesende Web-Statusabfrage zeigt ausschließlich den gespeicherten Zustand
+   und kennzeichnet eine erreichte Frist getrennt; sie greift nicht in den
+   Datenbestand ein. Veraltete Bestätigungen und Worker-Ergebnisse werden
+   unter derselben Turn-Sperre endgültig abgewiesen. Bereits gespeicherte
+   `executing`-Wirkungen bleiben unabhängig von ihrem Alter abgleichbar.
 4. **Atomare Kopplung von Abbruch und Schreibwirkung:** Vor dem ersten
    Schreibeffekt wird der kanonische Payload samt Ziel-ID, Revision und
    deterministischer UUIDv5-`operation_id` serverseitig an den `ButlerTurn`

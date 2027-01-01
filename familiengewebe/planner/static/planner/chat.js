@@ -565,6 +565,12 @@
       body.textContent = turn.status === "executing" ? "Butler führt Änderung aus …" : "Butler verarbeitet Anfrage …";
     }
     if (body.textContent) article.appendChild(body);
+    if (turn.status_note) {
+      const note = document.createElement("p");
+      note.className = "muted butler-turn-meta";
+      note.textContent = turn.status_note;
+      article.appendChild(note);
+    }
 
     if (turn.executed_summary) {
       const meta = document.createElement("p");
@@ -655,7 +661,7 @@
       upsertTurn(turn);
       if (turn.status === "pending" || turn.status === "confirmed" || turn.status === "executing") {
         if (attempts >= 15 && butlerStatus) {
-          butlerStatus.textContent = "Butler arbeitet noch (lokales Modell / Spracherkennung) – Antwort erscheint automatisch.";
+          butlerStatus.textContent = turn.status_note || "Butler arbeitet noch (lokales Modell / Spracherkennung) – Antwort erscheint automatisch.";
         }
         if (attempts >= 80) {
           activePollers.delete(turnId);

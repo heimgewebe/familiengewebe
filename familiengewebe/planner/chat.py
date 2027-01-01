@@ -31,6 +31,11 @@ MAX_WIDGET_MESSAGES = 6
 MAX_WIDGET_BODY = 160
 BUTLER_CLARIFICATION_TTL = timedelta(minutes=5)
 BUTLER_EXECUTION_TTL = timedelta(minutes=15)
+BUTLER_EXPIRY_RULES = {
+    ButlerTurn.Status.PENDING: ("created_at", "Anfrage abgelaufen, da der Butler nicht rechtzeitig erreichbar war – sicherheitshalber wurde nichts ausgeführt."),
+    ButlerTurn.Status.NEEDS_CONFIRMATION: ("updated_at", "Vorschlag abgelaufen – sicherheitshalber wurde nichts ausgeführt."),
+    ButlerTurn.Status.CONFIRMED: ("updated_at", "Bestätigte Aktion abgelaufen – sicherheitshalber wurde nichts ausgeführt."),
+}
 ALLOWED_AUDIO_MIMES = frozenset({
     "audio/webm", "audio/ogg", "audio/mp4", "audio/mpeg", "audio/wav",
     "audio/x-wav", "audio/aac", "audio/flac", "video/webm", "application/octet-stream",
@@ -384,9 +389,51 @@ def _find_bound_clarification(member, *, reply_to_turn_id=None, now=None):
     return parent, draft
 
 
+def butler_expiry_message(turn, *, now=None):
+    """The single pre-effect deadline contract; executing turns never expire."""
+    rule = BUTLER_EXPIRY_RULES.get(turn.status)
+    if rule is not None:
+        field, message = rule
+        if getattr(turn, field) <= (now or timezone.now()) - BUTLER_EXECUTION_TTL:
+            return message
+    return ""
+
+
+def _expired_butler_values(message):
+    return {"status": ButlerTurn.Status.FAILED, "reply_text": message,
+            "route_kind": "unavailable", "pending_action": None, "audio_data": None}
+
+
+def expire_locked_butler_turn(turn, *, now=None):
+    """Persist expiry only under the caller's row lock; never revive a turn."""
+    message = butler_expiry_message(turn, now=now)
+    if not message:
+        return False
+    values = _expired_butler_values(message)
+    for field, value in values.items():
+        setattr(turn, field, value)
+    turn.save(update_fields=[*values, "updated_at"])
+    return True
+
+
+def expire_stale_butler_turns(member, *, now=None):
+    """Scoped atomic conditional updates; committed effects stay recoverable."""
+    current = now or timezone.now()
+    rows = ButlerTurn.objects.filter(member=member, household_id=member.household_id)
+    exec_cutoff = current - BUTLER_EXECUTION_TTL
+    for status, (field, message) in BUTLER_EXPIRY_RULES.items():
+        rows.filter(status=status, **{field + "__lte": exec_cutoff}).update(
+            **_expired_butler_values(message), updated_at=current)
+    rows.filter(status=ButlerTurn.Status.NEEDS_CLARIFICATION,
+                updated_at__lt=current - BUTLER_CLARIFICATION_TTL,
+                pending_action__isnull=False).update(
+        pending_action=None, audio_data=None, updated_at=current)
+    rows.filter(created_at__lte=exec_cutoff, audio_data__isnull=False).exclude(
+        status=ButlerTurn.Status.EXECUTING).update(audio_data=None)
+
+
 def create_butler_turn(member, *, input_text="", audio_upload=None, context_message_id=None,
                        request_id=None, allow_external_public=False, reply_to_turn_id=None):
-    from .butler_api import expire_stale_butler_turns
     req_uuid = parse_request_id(request_id)
     reply_uuid = parse_request_id(reply_to_turn_id) if reply_to_turn_id else None
     text = clean_text(input_text, MAX_MESSAGE_LENGTH)
@@ -476,7 +523,11 @@ def confirm_butler_turn(member, turn_id):
     ).first()
     if turn is None:
         return None
-    if turn.status == ButlerTurn.Status.NEEDS_CONFIRMATION and isinstance(turn.pending_action, dict):
+    if expire_locked_butler_turn(turn):
+        return turn
+    if (turn.status == ButlerTurn.Status.NEEDS_CONFIRMATION and isinstance(turn.pending_action, dict)
+            and turn.pending_action.get("mode") == "confirm"
+            and isinstance(turn.pending_action.get("payload"), dict)):
         turn.status = ButlerTurn.Status.CONFIRMED
         turn.save(update_fields=["status", "updated_at"])
     return turn
@@ -543,14 +594,7 @@ def serialize_butler_turn(turn, *, now=None):
     effective_status = turn.status
     reply_text = turn.reply_text
     route_kind = turn.route_kind
-    if effective_status == ButlerTurn.Status.PENDING and turn.created_at < current - BUTLER_EXECUTION_TTL:
-        effective_status = ButlerTurn.Status.FAILED
-        reply_text = "Anfrage abgelaufen, da der Butler nicht rechtzeitig erreichbar war – sicherheitshalber wurde nichts ausgeführt."
-        route_kind = "unavailable"
-    elif effective_status == ButlerTurn.Status.CONFIRMED and turn.updated_at < current - BUTLER_EXECUTION_TTL:
-        effective_status = ButlerTurn.Status.FAILED
-        reply_text = "Bestätigte Aktion abgelaufen – sicherheitshalber wurde nichts ausgeführt."
-        route_kind = "unavailable"
+    deadline_passed = bool(butler_expiry_message(turn, now=current))
 
     ctx = None
     if turn.context_message_id and turn.context_message is not None:
@@ -575,12 +619,15 @@ def serialize_butler_turn(turn, *, now=None):
             and turn.updated_at >= current - BUTLER_CLARIFICATION_TTL
         ):
             has_active_clarify = True
-        if effective_status == ButlerTurn.Status.NEEDS_CONFIRMATION and isinstance(turn.pending_action.get("payload"), dict):
+        if (effective_status == ButlerTurn.Status.NEEDS_CONFIRMATION and not deadline_passed
+                and turn.pending_action.get("mode") == "confirm"
+                and isinstance(turn.pending_action.get("payload"), dict)):
             has_confirm = True
     route_label = ROUTE_LABELS.get(route_kind, "")
     return {
         "id": str(turn.pk),
         "status": effective_status,
+        "status_note": "Frist erreicht – der gespeicherte Status wird noch abgeglichen." if deadline_passed else "",
         "input_text": turn.input_text,
         "transcript": turn.transcript,
         "reply_text": reply_text,

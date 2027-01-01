@@ -112,6 +112,7 @@
         {% elif turn.input_text %}<p class="butler-turn-q"><strong>Du:</strong> {{ turn.input_text }}</p>{% endif %}
         {% if turn.reply_text %}<p class="butler-turn-a">{{ turn.reply_text|linebreaksbr }}</p>
         {% elif turn.status == "pending" or turn.status == "confirmed" or turn.status == "executing" %}<p class="muted">Butler verarbeitet Anfrage …</p>{% endif %}
+        {% if turn.status_note %}<p class="muted butler-turn-meta">{{ turn.status_note }}</p>{% endif %}
         {% if turn.executed_summary %}<p class="butler-turn-meta">{{ turn.executed_summary }}</p>{% endif %}
         {% if turn.can_confirm %}
         <div class="butler-turn-actions">

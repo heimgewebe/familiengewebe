@@ -536,6 +536,99 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
         self.assertEqual(turn.status, ButlerTurn.Status.NEEDS_CONFIRMATION)
         confirm_butler_turn(self.alex, turn.pk)
 
+    def test_read_only_status_does_not_invent_terminal_state_and_late_result_is_rejected(self):
+        browser = _https_client()
+        browser.force_login(self.u_a)
+        worker = _https_client()
+        auth = {"HTTP_AUTHORIZATION": _basic(self.login_a, self.secret_a)}
+        for status in (ButlerTurn.Status.PENDING, ButlerTurn.Status.CONFIRMED):
+            with self.subTest(status=status):
+                turn, _ = create_butler_turn(self.alex, input_text="Setz Milch auf die Einkaufsliste")
+                old = timezone.now() - timedelta(minutes=16)
+                payload = {"kind": "shopping", "action": "create", "operation_id": str(uuid4()),
+                           "visibility": "shared", "fields": {"title": "Milch"}}
+                ButlerTurn.objects.filter(pk=turn.pk).update(
+                    status=status, created_at=old, updated_at=old, audio_data=b"stale",
+                    pending_action={"mode": "confirm", "summary": "Milch", "payload": payload},
+                )
+                opened = browser.get(reverse("butler_turn_status", args=[self.h.pk, turn.pk])).json()["turn"]
+                turn.refresh_from_db()
+                with self.subTest(stage="read-only committed status"):
+                    self.assertEqual(opened["status"], turn.status)
+                    self.assertEqual(turn.status, status)  # GET remains read-only.
+                    self.assertTrue(opened["status_note"])
+                if status == ButlerTurn.Status.PENDING:
+                    result = {"status": "needs_confirmation", "reply_text": "Milch bestätigen",
+                              "pending_action": {"summary": "Milch", "payload": payload}}
+                else:
+                    result = {"status": "completed", "reply_text": "Erledigt"}
+                late = worker.post(reverse("butler_turn_result", args=[turn.pk]), data=json.dumps(result),
+                                   content_type="application/json", **auth)
+                self.assertEqual(late.status_code, 409)
+                turn.refresh_from_db()
+                self.assertEqual(turn.status, ButlerTurn.Status.FAILED)
+                self.assertIsNone(turn.pending_action)
+                self.assertIsNone(turn.audio_data)
+                self.assertEqual(browser.get(reverse("butler_turn_status", args=[self.h.pk, turn.pk]))
+                                 .json()["turn"]["status"], "failed")
+                self.assertEqual(ShoppingItem.objects.count(), 0)
+
+    def test_expired_confirmation_disarmed_before_any_write(self):
+        browser = _https_client()
+        browser.force_login(self.u_a)
+        worker = _https_client()
+        auth = {"HTTP_AUTHORIZATION": _basic(self.login_a, self.secret_a)}
+        for mechanism in ("confirm", "worker_poll"):
+            with self.subTest(mechanism=mechanism):
+                turn, _ = create_butler_turn(self.alex, input_text="Setz Milch auf die Einkaufsliste")
+                payload = {"kind": "shopping", "action": "create", "operation_id": str(uuid4()),
+                           "visibility": "shared", "fields": {"title": "Milch"}}
+                ButlerTurn.objects.filter(pk=turn.pk).update(
+                    status=ButlerTurn.Status.NEEDS_CONFIRMATION,
+                    updated_at=timezone.now() - timedelta(minutes=16),
+                    pending_action={"mode": "confirm", "summary": "Milch", "payload": payload},
+                    audio_data=b"stale",
+                )
+                opened = browser.get(reverse("butler_turn_status", args=[self.h.pk, turn.pk])).json()["turn"]
+                with self.subTest(stage="read-only confirmation availability"):
+                    self.assertFalse(opened["can_confirm"])
+                    self.assertEqual(opened["status"], "needs_confirmation")
+                if mechanism == "confirm":
+                    denied = browser.post(reverse("butler_turn_action", args=[self.h.pk, turn.pk]),
+                                          {"action": "confirm"}, HTTP_ACCEPT="application/json")
+                    self.assertEqual(denied.json()["turn"]["status"], "failed")
+                else:
+                    worker.get(reverse("butler_pending"), **auth)
+                turn.refresh_from_db()
+                self.assertEqual(turn.status, ButlerTurn.Status.FAILED)
+                self.assertIsNone(turn.pending_action)
+                self.assertIsNone(turn.audio_data)
+                denied_write = worker.post(reverse("calendar_assistant"), data=json.dumps(payload),
+                                           content_type="application/json",
+                                           HTTP_X_FAMILIENGEWEBE_BUTLER_TURN=str(turn.pk), **auth)
+                self.assertEqual(denied_write.status_code, 409)
+                self.assertEqual(ShoppingItem.objects.count(), 0)
+
+    def test_executing_turn_is_not_expired_after_committed_effect(self):
+        turn, _ = create_butler_turn(self.alex, input_text="Setz Milch auf die Einkaufsliste")
+        api = ButlerApiClient(self.live_server_url, self.login_a, self.secret_a, allow_loopback_http=True)
+        engine = ButlerEngine(api, llm=_StubLLM())
+        self._confirm_proposal(engine, turn)
+        original = api.submit_result
+        def delayed_result(turn_id, result):
+            ButlerTurn.objects.filter(pk=turn.pk).update(
+                updated_at=timezone.now() - timedelta(minutes=20),
+                created_at=timezone.now() - timedelta(minutes=25),
+            )
+            turn.refresh_from_db()
+            self.assertEqual(turn.status, ButlerTurn.Status.EXECUTING)
+            return original(turn_id, result)
+        api.submit_result = delayed_result
+        self.assertEqual(engine.poll_once(), 1)
+        turn.refresh_from_db()
+        self.assertEqual(turn.status, ButlerTurn.Status.COMPLETED)
+        self.assertEqual(ShoppingItem.objects.filter(title="Milch").count(), 1)
+
     def test_shared_typed_proposal_contract_never_creates_receipt_or_family_row(self):
         client = _https_client()
         auth = {"HTTP_AUTHORIZATION": _basic(self.login_a, self.secret_a)}
