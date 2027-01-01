@@ -416,6 +416,44 @@ assert(await ev("!window.voiceSent[5].audio && window.voiceSent[5].id!==window.v
 await wait("document.querySelector('#butler-input').value===''");
 await ev("window.fetch=window.voiceOriginalFetch");
 console.log("PASS browser explicit voice retry keeps identity; edited text and late failures never retain abandoned recording");
+/* Same request identity invariant for human chat: an older actual successful
+ * response cannot touch the newer message draft after its lost response. */
+await ev("(()=>{const form=document.querySelector('[data-chat-form]');const orig=window.fetch;window.parallelChatSent=[];window.parallelChatOriginal=orig;window.fetch=async(u,o)=>{if(o?.method==='POST'&&String(u)===form.action){window.parallelChatSent.push({id:o.body.get('request_id'),text:o.body.get('body')});const response=await orig(u,o);if(window.parallelChatSent.length===1){await new Promise(resolve=>{window.releaseFirstChat=resolve});return response}if(window.parallelChatSent.length===2){await new Promise((_,reject)=>{window.releaseSecondChat=()=>reject(new TypeError('synthetic chat response lost'))})}return response}return orig(u,o)};const b=document.querySelector('#chat-body');b.value='Erste Chatnachricht verzögert';b.dispatchEvent(new Event('input'));form.requestSubmit()})()");
+await wait("typeof window.releaseFirstChat==='function'");
+await ev("(()=>{const b=document.querySelector('#chat-body');b.value='Zweite Chatnachricht Antwort verloren';b.dispatchEvent(new Event('input'));document.querySelector('[data-chat-form]').requestSubmit()})()");
+await wait("typeof window.releaseSecondChat==='function'");
+await ev("window.releaseFirstChat()");
+await wait("document.querySelector('[data-chat-log]').innerText.includes('Erste Chatnachricht verzögert')");
+await ev("window.releaseSecondChat()");
+await wait("document.querySelector('[data-chat-status]').innerText.includes('Verbindung unterbrochen')");
+assert.equal(await ev("document.querySelector('[data-chat-request-id]').value"),await ev("window.parallelChatSent[1].id"));
+assert.equal(await ev("document.querySelector('#chat-body').value"),"Zweite Chatnachricht Antwort verloren");
+await ev("document.querySelector('[data-chat-form]').requestSubmit()");
+await wait("window.parallelChatSent.length===3");
+assert(await ev("window.parallelChatSent[2].id===window.parallelChatSent[1].id"));
+await wait("document.querySelector('#chat-body').value==='' && document.querySelector('[data-chat-log]').innerText.includes('Zweite Chatnachricht Antwort verloren')");
+assert.equal(await ev("Array.from(document.querySelectorAll('[data-chat-log] .chat-body')).filter(el=>el.textContent==='Zweite Chatnachricht Antwort verloren').length"),1);
+await ev("window.fetch=window.parallelChatOriginal");
+console.log("PASS browser overlapping chat acknowledgements preserve newer identity and exactly one message");
+
+/* A late successful acknowledgement of an older turn must not replace the
+ * UUID of a newer in-flight turn whose actual response is lost. */
+await ev("(()=>{const form=document.querySelector('[data-butler-form]');const orig=window.fetch;window.parallelSent=[];window.parallelOriginal=orig;window.fetch=async(u,o)=>{if(o?.method==='POST'&&String(u)===form.action){const id=o.body.get('request_id');const text=o.body.get('input_text');window.parallelSent.push({id,text});const response=await orig(u,o);if(window.parallelSent.length===1){await new Promise(resolve=>{window.releaseFirstButler=resolve});return response}if(window.parallelSent.length===2){await new Promise((_,reject)=>{window.releaseSecondButler=()=>reject(new TypeError('synthetic second response lost'))})}return response}return orig(u,o)};const b=document.querySelector('#butler-input');b.value='Erste Anfrage verzögert';b.dispatchEvent(new Event('input'));form.requestSubmit()})()");
+await wait("typeof window.releaseFirstButler==='function'");
+await ev("(()=>{const b=document.querySelector('#butler-input');b.value='Zweite Anfrage mit verlorener Antwort';b.dispatchEvent(new Event('input'));document.querySelector('[data-butler-form]').requestSubmit()})()");
+await wait("typeof window.releaseSecondButler==='function'");
+await ev("window.releaseFirstButler()");
+await wait("document.querySelector('[data-butler-turns]').innerText.includes('Erste Anfrage verzögert')");
+await ev("window.releaseSecondButler()");
+await wait("document.querySelector('[data-butler-status]').innerText.includes('Verbindung unterbrochen')");
+assert.equal(await ev("document.querySelector('[data-butler-request-id]').value"),await ev("window.parallelSent[1].id"));
+assert.equal(await ev("document.querySelector('#butler-input').value"),"Zweite Anfrage mit verlorener Antwort");
+await ev("document.querySelector('[data-butler-form]').requestSubmit()");
+await wait("window.parallelSent.length===3");
+assert(await ev("window.parallelSent[2].id===window.parallelSent[1].id"));
+await wait("document.querySelector('#butler-input').value===''");
+await ev("window.fetch=window.parallelOriginal");
+console.log("PASS browser overlapping Butler acknowledgements preserve newer request identity");
 await nav(home+"?section=settings");
 await wait("!!document.querySelector('form[data-offline-logout]')");
 await ev("document.querySelector('form[data-offline-logout]').requestSubmit()");

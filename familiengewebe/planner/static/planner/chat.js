@@ -483,10 +483,12 @@
     chatForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       if (chatReqInput && !chatReqInput.value) chatReqInput.value = makeUuid();
-      const submittedText = chatBody ? chatBody.value : "";
       const submittedSig = currentChatSig();
       chatAttemptSig = submittedSig;
       saveChatDraft();
+      const submittedId = chatReqInput ? chatReqInput.value : "";
+      const sameAttempt = () => currentChatSig() === submittedSig &&
+          (!chatReqInput || chatReqInput.value === submittedId);
       const fd = new FormData(chatForm);
       if (chatStatus) chatStatus.textContent = "Wird gesendet …";
       try {
@@ -501,9 +503,11 @@
           return;
         }
         if (parsed.status === 409) {
-          if (chatReqInput) chatReqInput.value = makeUuid();
-          chatAttemptSig = null;
-          saveChatDraft();
+          if (sameAttempt()) {
+            if (chatReqInput) chatReqInput.value = makeUuid();
+            chatAttemptSig = null;
+            saveChatDraft();
+          }
           await refreshMessages({ forceScroll: false });
           if (chatStatus) {
             chatStatus.textContent = "Eine frühere Nachricht mit dieser Kennung ist bereits angekommen – Verlauf aktualisiert, Entwurf bereit.";
@@ -515,17 +519,17 @@
           if (chatStatus) chatStatus.textContent = msg;
           return;
         }
-        chatAttemptSig = null;
-        if (photoInput) photoInput.value = "";
-        if (chatReqInput) chatReqInput.value = makeUuid();
-        if (chatBody && chatBody.value === submittedText) {
-          chatBody.value = "";
+        // Acknowledge only the draft actually sent by this request. A newer
+        // in-flight message keeps its own UUID even if its response is lost.
+        if (sameAttempt()) {
+          chatAttemptSig = null;
+          if (photoInput) photoInput.value = "";
+          if (chatReqInput) chatReqInput.value = makeUuid();
+          if (chatBody) chatBody.value = "";
           dropDraft(chatDraftKey);
-        } else {
-          saveChatDraft();
+          chatNetworkFault = false;
+          if (chatStatus) chatStatus.textContent = DEFAULT_CHAT_HINT;
         }
-        chatNetworkFault = false;
-        if (chatStatus) chatStatus.textContent = DEFAULT_CHAT_HINT;
         await refreshMessages({ forceScroll: true });
       } catch (_) {
         chatNetworkFault = true;
@@ -849,7 +853,6 @@
       return;
     }
     if (butlerReqInput && !butlerReqInput.value) butlerReqInput.value = makeUuid();
-    const submittedText = butlerInput ? butlerInput.value : "";
     const submittedSig = currentButlerSig(audioBlob);
     butlerAttemptSig = submittedSig;
     saveButlerDraft(audioBlob);
@@ -881,7 +884,9 @@
         if (sameAttempt()) {
           retainFailedRecording();
           if (butlerReqInput) butlerReqInput.value = makeUuid();
-          butlerAttemptSig = null;
+          // The explicit retry recording remains bound to its unchanged input
+          // even after a conflict requires a new request ID.
+          butlerAttemptSig = audioBlob ? submittedSig : null;
           saveButlerDraft();
         }
         if (butlerStatus) {
@@ -895,17 +900,17 @@
         if (butlerStatus) butlerStatus.textContent = msg;
         return;
       }
-      butlerAttemptSig = null;
-      setRetainedAudio(null);
-      if (butlerPublicOpt) butlerPublicOpt.checked = false;
-      clearContext();
-      clearReplyBinding();
-      if (butlerReqInput) butlerReqInput.value = makeUuid();
-      if (butlerInput && butlerInput.value === submittedText) {
-        butlerInput.value = "";
+      // An older successful response may still be displayed, but can never
+      // overwrite an already edited or concurrently submitted newer draft.
+      if (sameAttempt()) {
+        butlerAttemptSig = null;
+        setRetainedAudio(null);
+        if (butlerPublicOpt) butlerPublicOpt.checked = false;
+        clearContext();
+        clearReplyBinding();
+        if (butlerReqInput) butlerReqInput.value = makeUuid();
+        if (butlerInput) butlerInput.value = "";
         dropDraft(butlerDraftKey);
-      } else {
-        saveButlerDraft();
       }
       upsertTurn(parsed.data.turn);
       pollTurn(parsed.data.turn.id, 0);
