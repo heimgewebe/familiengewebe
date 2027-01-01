@@ -11,13 +11,23 @@ def _refuse_lossy_chat_downgrade(apps, schema_editor):
     ChatMessage = apps.get_model('planner', 'ChatMessage')
     ChangeNotice = apps.get_model('planner', 'ChangeNotice')
     Document = apps.get_model('planner', 'Document')
+    ButlerTurn = apps.get_model('planner', 'ButlerTurn')
+    ButlerDeviceGrant = apps.get_model('planner', 'ButlerDeviceGrant')
+    ChatReadState = apps.get_model('planner', 'ChatReadState')
+    WidgetChatSettings = apps.get_model('planner', 'WidgetChatSettings')
+    Membership = apps.get_model('planner', 'Membership')
     if (
         ChatMessage.objects.exists()
         or Document.objects.filter(chat_copy=True).exists()
         or ChangeNotice.objects.filter(category='chat').exists()
+        or ButlerTurn.objects.exists()
+        or ButlerDeviceGrant.objects.exists()
+        or ChatReadState.objects.exclude(last_read_at=None, last_read_message_id=None).exists()
+        or WidgetChatSettings.objects.exclude(preview_mode='off').exists()
+        or Membership.objects.filter(notify_chat=True).exists()
     ):
         raise IrreversibleError(
-            'Lossy downgrade refused: existing chat messages, chat notices, or isolated chat photos would be lost.'
+            'Lossy downgrade refused: chat or Butler data, access grants, or non-default preferences would be lost.'
         )
 
 
