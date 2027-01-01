@@ -397,6 +397,10 @@ assert(await ev("window.voiceSent[0].audio"));
 await ev("document.querySelector('[data-butler-retry-audio]').click()");
 await wait("window.voiceSent.length===2 && document.querySelector('[data-butler-retry-audio]').classList.contains('is-hidden')");
 assert(await ev("window.voiceSent[1].audio && window.voiceSent[1].id===window.voiceSent[0].id"));
+// Stop following the pending response before starting a new recording.
+await wait("document.querySelector('[data-voice-stop]').classList.contains('is-hidden')===false && document.querySelector('[data-butler-mic]').disabled");
+await ev("document.querySelector('[data-voice-stop]').click()");
+await wait("!document.querySelector('[data-butler-mic]').disabled");
 await ev("(()=>{window.voiceFail=true;const b=document.querySelector('#butler-input');b.value='Alte Anfrage';b.dispatchEvent(new Event('input'))})()");
 await recordSyntheticVoice();
 await wait("window.voiceSent.length===3 && !document.querySelector('[data-butler-retry-audio]').classList.contains('is-hidden')");
