@@ -502,8 +502,23 @@ def _list_read(request, member, projection):
         row = rows.select_related("owner").get(pk=parse_uuid(request.GET["item_id"]))
         return JsonResponse({"schema_version": 1, "kind": kind, "item": _list_definition(
             row, member, appearance=appearance)})
-    if set(request.GET) - {"kind", "q", "scope", "status", "responsibility"}:
+    if set(request.GET) - {"kind", "q", "scope", "status", "responsibility", "from", "days"}:
         raise InvalidOperation
+    if "from" in request.GET or "days" in request.GET:
+        if kind != "task" or not {"from", "days"} <= set(request.GET):
+            raise InvalidOperation
+        raw_day, raw_days = request.GET["from"], request.GET["days"]
+        if len(raw_day) != 10 or raw_days not in {str(n) for n in range(1, 32)}:
+            raise InvalidOperation
+        try:
+            start = date.fromisoformat(raw_day)
+            if start.isoformat() != raw_day:
+                raise InvalidOperation
+            end = start + timedelta(days=int(raw_days))
+        except (ValueError, OverflowError):
+            raise InvalidOperation from None
+        # Apply the due interval to the already authorized rows before the cap.
+        rows = rows.filter(due__gte=start, due__lt=end)
     if "responsibility" in request.GET:
         rows = by_responsibility(rows, member, request.GET["responsibility"])
     state = request.GET.get("status", "all")

@@ -552,6 +552,8 @@ class ButlerEngine:
             return detail, ""
         params = {"kind": intent.kind, "q": intent.query, "status": "open" if intent.action == "completion" else "all",
                   "scope": "shared" if intent.read_scope == "shared" else "visible"}
+        if intent.kind == "task" and intent.day:
+            params.update({"from": intent.day, "days": "1"})
         res = self.api.calendar_read(params)
         if res.get("truncated"):
             return None, "Zu viele Treffer – bitte den Eintrag genauer benennen."
@@ -588,6 +590,8 @@ class ButlerEngine:
                     params.update(days=str(intent.days), **({"from": intent.day} if intent.day else {}))
             else:
                 params.update(kind=intent.kind, status="open")
+                if intent.kind == "task" and intent.day:
+                    params.update({"from": intent.day, "days": str(intent.days)})
             res = self.api.calendar_read(params)
             return {"status": "completed", "reply_text": _format_read_result(intent, res), "route_kind": "local_intent"}
         if intent.action == "create":
@@ -621,6 +625,8 @@ class ButlerEngine:
         elif target.get("visibility") in ("private", "shared"):
             vis_word = "privat" if target["visibility"] == "private" else "gemeinsam"
             summary = f"{summary} ({vis_word})"
+            if intent.kind == "task" and target.get("due"):
+                summary += f" (fällig {target['due']})"
             confirm_prompt = f"Bitte bestätigen: {summary}?"
         if intent.needs_confirmation:
             return {

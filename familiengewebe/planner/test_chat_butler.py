@@ -167,6 +167,27 @@ class FamilyChatAndButlerTests(TestCase):
         bad = SimpleUploadedFile("note.txt", b"plain text", content_type="text/plain")
         self.assertEqual(self.c_alex.post(reverse("chat_send", args=[self.h1.id]), {"photo": bad}).status_code, 400)
 
+    def test_chat_photo_list_defers_binary_without_breaking_metadata_or_download(self):
+        from .chat import recent_messages, serialize_message
+        self.c_alex.post(reverse("chat_send", args=[self.h1.id]), {
+            "body": "Synthetisches Foto",
+            "photo": SimpleUploadedFile("test.png", PNG_1X1, content_type="image/png"),
+            "request_id": str(uuid4()),
+        }, HTTP_ACCEPT="application/json")
+        rows, _ = recent_messages(self.nicole)
+        self.assertEqual(len(rows), 1)
+        message = rows[0]
+        self.assertIn("data", message.photo.get_deferred_fields())
+        with self.assertNumQueries(0):
+            metadata = serialize_message(message, self.h1.id, member=self.nicole)
+        self.assertEqual(metadata["photo_id"], str(message.photo_id))
+        self.assertEqual(metadata["photo_name"], "foto.png")
+        result = self.c_nicole.get(reverse("chat_messages_json", args=[self.h1.id]))
+        self.assertEqual(result.status_code, 200)
+        # Loading the actual photo remains a separately authorized operation.
+        self.assertEqual(self.c_nicole.get(
+            reverse("document_file", args=[self.h1.id, message.photo_id])).status_code, 200)
+
     def test_b4_b9_private_document_isolation_and_photo_only_removal(self):
         # B4: Private document with identical bytes stays private and never leaks its private filename!
         priv_doc, created = docs.store(self.alex, PNG_1X1, "Befund-vertraulich.png")
@@ -714,6 +735,67 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
                               content_type="application/json", **auth)
         self.assertEqual(invalid.status_code, 400)
         self.assertEqual(ShoppingItem.objects.count(), 0)
+
+    def test_dated_task_list_filters_before_limit_and_preserves_visibility(self):
+        from datetime import date
+        day = date(2027, 1, 2)
+        Task.objects.bulk_create([Task(owner=self.alex, title=f"Earlier {i}", due=day - timedelta(days=1))
+                                  for i in range(55)])
+        Task.objects.create(owner=self.alex, title="Own due", due=day, visibility="private")
+        Task.objects.create(owner=self.nicole, title="Shared due", due=day)
+        Task.objects.create(owner=self.nicole, title="Foreign private", due=day, visibility="private")
+        Task.objects.create(owner=self.alex, title="Done", due=day, done=True)
+        Task.objects.create(owner=self.alex, title="Later", due=day + timedelta(days=1))
+        Task.objects.create(owner=self.alex, title="Undated")
+        client = _https_client()
+        auth = {"HTTP_AUTHORIZATION": _basic(self.login_a, self.secret_a)}
+        def read(**params):
+            return client.get(reverse("calendar_assistant"), {"kind": "task", "status": "open", **params}, **auth)
+        result = read(**{"from": day.isoformat(), "days": "1"})
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual({row["title"] for row in result.json()["items"]}, {"Own due", "Shared due"})
+        self.assertFalse(result.json()["truncated"])
+        result = read(**{"from": day.isoformat(), "days": "2", "scope": "shared"})
+        self.assertEqual({row["title"] for row in result.json()["items"]}, {"Shared due", "Later"})
+        self.assertTrue(read().json()["truncated"])
+        for invalid in ({"from": "2027-02-31", "days": "1"}, {"days": "1"},
+                        {"from": day.isoformat(), "days": "32"}, {"from": day.isoformat(), "days": "0"}):
+            self.assertEqual(read(**invalid).status_code, 400)
+
+    def test_dated_task_proposal_restricts_real_search_and_change(self):
+        from datetime import date
+        day = date(2027, 1, 2)
+        correct = Task.objects.create(owner=self.alex, title="Ziel morgen", due=day)
+        earlier = Task.objects.create(owner=self.alex, title="Heute", due=day - timedelta(days=1))
+        Task.objects.create(owner=self.alex, title="Undatiert")
+        Task.objects.create(owner=self.nicole, title="Fremdprivat", due=day, visibility="private")
+        class DatedLLM(_StubLLM):
+            proposal = {"intent": "search", "kind": "task", "day": day.isoformat(), "reply": ""}
+            def propose(self, prompt, *, system_prompt):
+                return self.proposal
+        llm = DatedLLM()
+        api = ButlerApiClient(self.live_server_url, self.login_a, self.secret_a, allow_loopback_http=True)
+        engine = ButlerEngine(api, llm=llm)
+        def run():
+            return engine.handle_turn({"id": str(uuid4()), "status": "pending", "input_text": "Aufgaben"}, today=day)
+        result = run()
+        self.assertEqual(result["status"], "completed")
+        self.assertIn(correct.title, result["reply_text"])
+        for title in (earlier.title, "Undatiert", "Fremdprivat"):
+            self.assertNotIn(title, result["reply_text"])
+        llm.proposal = {"intent": "search", "kind": "task", "reply": ""}
+        self.assertIn("Undatiert", run()["reply_text"])
+        llm.proposal = {"intent": "completion", "kind": "task", "title": earlier.title,
+                        "day": day.isoformat(), "reply": ""}
+        result = run()
+        self.assertEqual(result["status"], "needs_clarification")
+        self.assertNotIn("payload", result.get("pending_action", {}))
+        llm.proposal = {"intent": "completion", "kind": "task", "title": correct.title,
+                        "day": day.isoformat(), "reply": ""}
+        result = run()
+        self.assertEqual(result["status"], "needs_confirmation")
+        self.assertEqual(result["pending_action"]["payload"]["item_id"], str(correct.pk))
+        self.assertFalse(Task.objects.filter(done=True).exists())
 
     def test_shared_event_proposal_keeps_explicit_date_window(self):
         client = _https_client()

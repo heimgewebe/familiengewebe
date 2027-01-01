@@ -241,6 +241,7 @@ def recent_messages(member, *, limit=60):
     rows = list(
         ChatMessage.objects.filter(household_id=member.household_id)
         .select_related("author__user", "photo")
+        .defer("photo__data")
         .order_by("-created_at", "-id")[: limit + 1]
     )
     truncated = len(rows) > limit

@@ -190,9 +190,10 @@ def model_proposal_to_intent(raw, *, today: date) -> ParsedIntent:
     proposal["start_time"] = _proposal_time(proposal["start_time"])
     proposal["end_time"] = _proposal_time(proposal["end_time"])
     intent, kind = proposal["intent"], proposal["kind"]
-    # A specific date without an explicit range is a one-day event lookup.
-    # Preserve deliberately requested 1/7/31-day windows and undated searches.
-    if kind == "event" and intent in ("search", "remove") and proposal["day"] and "days" not in raw:
+    # Explicit dates without an explicit range denote a single day.
+    # Undated list searches must remain unbounded; event searches default to today.
+    if (kind in ("event", "task") and intent in ("search", "remove", "completion")
+            and proposal["day"] and "days" not in raw):
         proposal["days"] = 1
     if intent == "none":
         return ParsedIntent(mode="none", reply=proposal["reply"])
@@ -210,14 +211,19 @@ def model_proposal_to_intent(raw, *, today: date) -> ParsedIntent:
                             day=proposal["day"] or today.isoformat(), days=1, read_scope=scope)
     if kind == "event" and intent in ("search", "remove") and proposal["days"] not in (1, 7, 31):
         return ParsedIntent(mode="clarify", clarification="Für einen, sieben oder 31 Tage suchen?")
+    if kind == "shopping" and proposal["day"]:
+        return ParsedIntent(mode="clarify", clarification="Meinst du die Einkaufsliste oder eine datierte Aufgabe?")
+    if kind == "task" and intent in ("remove", "completion") and proposal["day"] and proposal["days"] != 1:
+        return ParsedIntent(mode="clarify", clarification="Welchen einzelnen Fälligkeitstag meinst du?")
+    lookup_day = proposal["day"] or (today.isoformat() if kind == "event" else "")
     if intent == "search":
         return ParsedIntent(mode="action", kind=kind, action=intent, query=proposal["title"],
-                            day=proposal["day"] or today.isoformat(), days=proposal["days"], read_scope=scope)
+                            day=lookup_day, days=proposal["days"], read_scope=scope)
     if not proposal["title"] or (intent == "completion" and kind == "event"):
         return ParsedIntent(mode="clarify", clarification="Welchen Eintrag genau meinst du?")
     verb = "endgültig löschen" if intent == "remove" else "als erledigt markieren"
     return ParsedIntent(mode="action", kind=kind, action=intent, query=proposal["title"],
-                        day=proposal["day"] or today.isoformat(), days=proposal["days"], read_scope=scope,
+                        day=lookup_day, days=proposal["days"], read_scope=scope,
                         needs_confirmation=True, summary=f"„{proposal['title']}“ {verb}")
 
 # The resident Qwen model follows purpose-specific tool schemas better than
@@ -244,7 +250,7 @@ MODEL_TOOLS = [
     _proposal_tool("propose_shopping", "Einen ausdrücklich gewünschten einzelnen Einkaufsartikel vorschlagen. Menge nur wenn ausdrücklich genannt.",
                    {"title": _TOOL_TEXT, "quantity": _TOOL_TEXT, "visibility": _TOOL_VIS},
                    ["title", "visibility"]),
-    _proposal_tool("propose_search", "Gezielt Termine, Aufgaben oder Einkaufseinträge der gewünschten Art suchen, auch für genau einen Tag. Keine Schreibaktion.",
+    _proposal_tool("propose_search", "Gezielt Termine, Aufgaben oder Einkaufseinträge suchen. day bei undatierten Listenfragen leer lassen; bei genau einem Tag days=1, Zeiträume ausdrücklich angeben. Keine Schreibaktion.",
                    {"kind": {"type": "string", "enum": ["event", "task", "shopping"]},
                     "day": _TOOL_TEXT, "days": {"type": "integer"}, "visibility": _TOOL_VIS, "title": _TOOL_TEXT},
                    ["kind", "day", "days", "visibility", "title"]),
