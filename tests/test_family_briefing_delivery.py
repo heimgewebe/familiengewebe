@@ -59,6 +59,23 @@ class BriefingDeliveryTests(unittest.TestCase):
             self.assertEqual(delivery.deliver_changes(config), (1, 0))
             publish.assert_called_once_with("a" * 32, message, destination=self.destination)
             self.assertEqual(command.call_args.args, ("1", "--ack", generation))
+        # Four concurrent change categories (events, tasks, shopping, chat) must deliver and ack all 4 (B8).
+        gens4 = [str(uuid4()) for _ in range(4)]
+        msg4 = {**message, "generations": gens4}
+        with patch.object(delivery, "change_command", side_effect=[msg4, {"acknowledged": True}]) as command4, \
+                patch.object(delivery, "publish", return_value=200) as publish4:
+            self.assertEqual(delivery.deliver_changes(config), (1, 0))
+            publish4.assert_called_once_with("a" * 32, msg4, destination=self.destination)
+            self.assertEqual(
+                command4.call_args.args,
+                ("1", "--ack", gens4[0], "--ack", gens4[1], "--ack", gens4[2], "--ack", gens4[3]),
+            )
+        # Five generations remain rejected.
+        msg5 = {**message, "generations": [str(uuid4()) for _ in range(5)]}
+        with patch.object(delivery, "change_command", return_value=msg5), \
+                patch.object(delivery, "publish", return_value=200) as publish5:
+            self.assertEqual(delivery.deliver_changes(config), (0, 1))
+            publish5.assert_not_called()
         with patch.object(delivery, "change_command", return_value=message) as command, \
                 patch.object(delivery, "publish", side_effect=TimeoutError):
             self.assertEqual(delivery.deliver_changes(config), (0, 1))

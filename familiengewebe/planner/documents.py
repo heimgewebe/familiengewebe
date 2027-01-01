@@ -15,7 +15,7 @@ from django.conf import settings
 from django.db import IntegrityError, transaction
 from django.db.models import Q
 
-from .models import Document, DocumentLink, Event, Task
+from .models import ChatMessage, Document, DocumentLink, Event, Task
 
 MAX_DOCUMENT = 10 * 1024 * 1024
 MAX_UPLOAD_REQUEST = 26 * 1024 * 1024
@@ -253,23 +253,41 @@ def visible_documents(member):
 
 
 def store(member, data, filename, *, source=None, key=""):
-    """Create or reuse the owner's document for exactly these bytes."""
+    """Create or reuse the owner's non-chat document for exactly these bytes."""
     if not data or len(data) > MAX_DOCUMENT:
         raise ValueError("Datei leer oder größer als 10 MB.")
     kind, _ = sniff(data, filename)
     digest = hashlib.sha256(data).hexdigest()
-    existing = Document.objects.filter(owner=member, sha256=digest).first()
+    existing = Document.objects.filter(owner=member, sha256=digest, chat_copy=False).first()
     if existing is not None:
         return existing, False
     try:
         with transaction.atomic():
             row = Document.objects.create(owner=member, kind=kind, filename=_plain(filename)[:200] or "datei",
                                           sha256=digest, size=len(data), data=data, source=source,
-                                          message_key=key)
+                                          message_key=key, chat_copy=False)
     except IntegrityError:
         # A concurrent identical upload won; reuse it instead of failing.
-        return Document.objects.get(owner=member, sha256=digest), False
+        return Document.objects.get(owner=member, sha256=digest, chat_copy=False), False
     return row, True
+
+
+def store_chat_photo(member, data, subtype):
+    """Store an isolated shared image copy with a neutral filename; never touches private documents."""
+    if not data or len(data) > MAX_DOCUMENT:
+        raise ValueError("Foto leer oder größer als 10 MB.")
+    ext = "jpg" if subtype == "jpeg" else subtype
+    digest = hashlib.sha256(data).hexdigest()
+    return Document.objects.create(
+        owner=member,
+        visibility=Document.Visibility.SHARED,
+        kind="image",
+        filename=f"foto.{ext}",
+        sha256=digest,
+        size=len(data),
+        data=data,
+        chat_copy=True,
+    )
 
 
 def link(document, *, event=None, task=None):
@@ -334,13 +352,27 @@ def can_view_event(member, event):
         event.visibility == "shared" and event.owner.household_id == member.household_id and event.owner.active)
 
 
+def _detach_chat_messages(document_ids):
+    """Atomically replace empty photo-only chat messages with a placeholder before unlinking/deleting."""
+    ChatMessage.objects.filter(photo_id__in=document_ids, body="").update(photo=None, body="[Foto entfernt]")
+    ChatMessage.objects.filter(photo_id__in=document_ids).update(photo=None)
+
+
+@transaction.atomic
 def set_visibility(member, document_id, visibility):
     if visibility not in ("shared", "private"):
         raise ValueError("Invalid visibility")
-    own = Document.objects.filter(pk=document_id, owner=member)
+    own = Document.objects.select_for_update().filter(pk=document_id, owner=member)
     if visibility == "shared":
         own = own.exclude(kind="eml")
-    return own.update(visibility=visibility) == 1
+    doc = own.first()
+    if doc is None:
+        return False
+    if visibility == "private":
+        _detach_chat_messages([doc.pk])
+    doc.visibility = visibility
+    doc.save(update_fields=["visibility"])
+    return True
 
 
 @transaction.atomic
@@ -355,11 +387,17 @@ def delete_document(member, document_id):
         return False
     events = set(document.links.exclude(event=None).values_list("event_id", flat=True))
     tasks = set(document.links.exclude(task=None).values_list("task_id", flat=True))
+    deleting_ids = [document.pk]
+    parts_to_delete = []
     for part in document.parts.all():
         elsewhere = part.links.exclude(event_id__in=events, task=None).exclude(
             task_id__in=tasks, event=None).exists()
         if not elsewhere:
-            part.delete()
+            deleting_ids.append(part.pk)
+            parts_to_delete.append(part)
+    _detach_chat_messages(deleting_ids)
+    for part in parts_to_delete:
+        part.delete()
     document.delete()
     return True
 

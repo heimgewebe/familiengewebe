@@ -57,6 +57,7 @@ python -m tests.planner_http_probe
 | Lesender CalDAV-Zugang | [docs/caldav.md](docs/caldav.md) |
 | Google-Kalender-Spiegel (optional) | [docs/google-calendar.md](docs/google-calendar.md) |
 | Native Widgets (iOS, Android, Scriptable) | [docs/native-widgets.md](docs/native-widgets.md) |
+| Familienchat, Gesprächs-Widget und Butler | [docs/familienchat-butler.md](docs/familienchat-butler.md) |
 | Briefings und Änderungshinweise | [docs/briefings.md](docs/briefings.md) |
 | Assistenten-API | [docs/api.md](docs/api.md) |
 | ChatGPT-MCP-Adapter | [docs/mcp.md](docs/mcp.md) |

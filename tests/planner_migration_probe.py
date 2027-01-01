@@ -106,6 +106,60 @@ def main():
         again = MigrationExecutor(connection)
         again.migrate(again.loader.graph.leaf_nodes())
         assert not WidgetPrivateEvents.objects.exists()
+        from familiengewebe.planner.models import ChatMessage
+        chat_msg = ChatMessage.objects.create(household_id=home.pk, author_id=member.pk, body="Migration probe chat")
+        try:
+            MigrationExecutor(connection).migrate([("planner", "0025_event_info_organizer")])
+        except IrreversibleError:
+            pass
+        else:
+            raise AssertionError("Lossy downgrade of family chat messages accepted")
+        assert ChatMessage.objects.filter(pk=chat_msg.pk).exists()
+        chat_msg.delete()
+        # Each new private state alone must keep the schema intact. In
+        # contrast, default/off settings may be dropped on a safe downgrade.
+        from django.utils import timezone
+        from familiengewebe.planner.models import (
+            ButlerDeviceGrant, ButlerTurn, ChatReadState, Membership, WidgetChatSettings,
+        )
+        rollback_target = [("planner", "0025_event_info_organizer")]
+
+        def refuse_lossy_state(query):
+            assert query.exists()
+            try:
+                MigrationExecutor(connection).migrate(rollback_target)
+            except IrreversibleError:
+                pass
+            else:
+                raise AssertionError("Lossy downgrade of private Butler or chat settings accepted")
+            assert query.exists()
+
+        turn = ButlerTurn.objects.create(household_id=home.pk, member_id=member.pk,
+                                         status="completed", input_text="Private synthetic question",
+                                         reply_text="Private synthetic answer")
+        refuse_lossy_state(ButlerTurn.objects.filter(pk=turn.pk))
+        turn.delete()
+        full_device = CalendarDevice.objects.create(member_id=member.pk, scope="personal_full",
+                                                    label="migration-butler", secret_digest="synthetic-full")
+        butler_grant = ButlerDeviceGrant.objects.create(device=full_device)
+        refuse_lossy_state(ButlerDeviceGrant.objects.filter(pk=butler_grant.pk))
+        butler_grant.delete()
+        read = ChatReadState.objects.create(member_id=member.pk, last_read_at=timezone.now())
+        refuse_lossy_state(ChatReadState.objects.filter(pk=read.pk))
+        read.last_read_at = None
+        read.save(update_fields=["last_read_at"])
+        widget = WidgetChatSettings.objects.create(device_id=device.pk, preview_mode="count_only")
+        refuse_lossy_state(WidgetChatSettings.objects.filter(pk=widget.pk))
+        widget.preview_mode = "off"
+        widget.save(update_fields=["preview_mode"])
+        Membership.objects.filter(pk=member.pk).update(notify_chat=True)
+        refuse_lossy_state(Membership.objects.filter(pk=member.pk, notify_chat=True))
+        Membership.objects.filter(pk=member.pk).update(notify_chat=False)
+        # Default/off state should not unnecessarily block a reversible migration.
+        MigrationExecutor(connection).migrate(rollback_target)
+        print("PASS private Butler history, grants, read state, widget and notification choices protect rollback")
+        reapply = MigrationExecutor(connection)
+        reapply.migrate(reapply.loader.graph.leaf_nodes())
         row.frequency = "weekly"
         row.save(update_fields=["frequency"])
         try:

@@ -91,9 +91,49 @@ class RefreshWorker(context: Context, params: WorkerParameters) : CoroutineWorke
                     }
                 } catch (_: Exception) { /* Never log the endpoint, credential or response. */ }
                 WidgetStore.finish(applicationContext, attempt, raw, status)
+                var chatRaw: String? = null
+                var chatStatus = "Verbindung nicht verfügbar"
+                try {
+                    val conn = chatEndpoint(config.url).toURL().openConnection() as HttpsURLConnection
+                    try {
+                        conn.instanceFollowRedirects = false
+                        conn.connectTimeout = 8_000
+                        conn.readTimeout = 8_000
+                        conn.useCaches = false
+                        conn.requestMethod = "GET"
+                        conn.setRequestProperty("Accept", "application/json")
+                        val basic = Base64.getEncoder().encodeToString(
+                            (config.login + ":" + config.secret).toByteArray(Charsets.US_ASCII))
+                        conn.setRequestProperty("Authorization", "Basic " + basic)
+                        when (conn.responseCode) {
+                            200 -> {
+                                val data = conn.inputStream.use { input ->
+                                    val out = ByteArrayOutputStream()
+                                    val buffer = ByteArray(8192)
+                                    while (true) {
+                                        val n = input.read(buffer)
+                                        if (n < 0) break
+                                        require(out.size() + n <= MAX_BYTES)
+                                        out.write(buffer, 0, n)
+                                    }
+                                    out.toString("UTF-8")
+                                }
+                                ChatSnapshot.parse(data)
+                                chatRaw = data
+                                chatStatus = "Aktualisiert"
+                            }
+                            401 -> chatStatus = "Gerätezugang ungültig oder widerrufen"
+                            403 -> chatStatus = "Gesprächs-Widget unter Gerätezugänge freischalten"
+                            404 -> chatStatus = "Server unterstützt das Familiengespräch noch nicht"
+                            else -> chatStatus = "Serverantwort nicht nutzbar"
+                        }
+                    } finally { conn.disconnect() }
+                } catch (_: Exception) { /* Never log endpoint, credential or response. */ }
+                WidgetStore.finishChat(applicationContext, attempt, chatRaw, chatStatus)
             }
         }
         refreshWidgets(applicationContext)
+        refreshChatWidgets(applicationContext)
         return Result.success()
     }
 }

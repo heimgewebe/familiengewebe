@@ -16,6 +16,7 @@
 <label><input type="checkbox" name="notify_events" value="yes" {% if notification_member.notify_events %}checked{% endif %}> Termine</label>
 <label><input type="checkbox" name="notify_tasks" value="yes" {% if notification_member.notify_tasks %}checked{% endif %}> Aufgaben</label>
 <label><input type="checkbox" name="notify_shopping" value="yes" {% if notification_member.notify_shopping %}checked{% endif %}> Einkauf</label>
+<label><input type="checkbox" name="notify_chat" value="yes" {% if notification_member.notify_chat %}checked{% endif %}> Familiengespräch (dezent, ohne Nachrichtentext)</label>
 <label><input type="checkbox" name="notify_entry_titles" value="yes" {% if notification_member.notify_entry_titles %}checked{% endif %}> Eintragstitel in Änderungs-Pushs anzeigen</label>
 <p>Nur weiterhin gemeinsame Einträge. Titel können auf dem Sperrbildschirm und im privaten ntfy-Verlauf sichtbar sein. Gelöschte oder nicht mehr geteilte Einträge werden ohne Titel gemeldet.</p>
 <button type="submit">Speichern</button></form>

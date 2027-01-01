@@ -232,7 +232,6 @@ struct FamilyWidgetView: View {
     }
 }
 
-@main
 struct FamilienWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "Familiengewebe.SharedOverview", provider: FamilyProvider()) { entry in
@@ -241,5 +240,13 @@ struct FamilienWidget: Widget {
         .configurationDisplayName("Familiengewebe")
         .description("Kalender für die nächsten sieben Tage (groß und extragroß); gemeinsame Übersicht (klein und mittel).")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .systemExtraLarge])
+    }
+}
+
+@main
+struct FamilienWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        FamilienWidget()
+        FamilienChatWidget()
     }
 }

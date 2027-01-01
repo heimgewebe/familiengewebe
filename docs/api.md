@@ -160,6 +160,11 @@ Datenautorität und keine garantierte minutengenaue Zustellung.
   `status=all|open|done` liefert bis zu 50 Einträge mit `truncated`;
   GET mit `kind`, `item_id`, optional `scope` liefert die Definition.
   Private Inhalte anderer Mitglieder und anderer Haushalte sind nicht sichtbar.
+  Für Aufgaben kann zusätzlich ein Datum mit `from=YYYY-MM-DD` und `days=1` bis
+  `31` angegeben werden; beide Parameter gehören zusammen. Dann werden nur
+  Aufgaben mit Fälligkeit im angegebenen Zeitraum berücksichtigt, vor der
+  Begrenzung auf 50 Treffer. Ohne Datum bleibt die Aufgabenliste unverändert;
+  für Einkaufsartikel ist dieser Datumsfilter nicht verfügbar.
 - POST wie beim Kalender: `kind`, `action`, `operation_id`. Anlage
   mit `fields` und expliziter `visibility`. Teiländerung (`update`)
   mit `item_id`, `fields`, optional `revision`; Felder sind Titel,

@@ -7,6 +7,7 @@ from django.shortcuts import render
 from django.urls import resolve, Resolver404
 from django.views.decorators.http import require_http_methods
 
+from .chat import MAX_AUDIO_BYTES
 from .documents import MAX_UPLOAD_REQUEST, store
 from .ical_import import CONFLICT, DUPLICATE, KNOWN, NEW, UNSUPPORTED, import_events, plan_import
 from .ical_source import MAX_FILE, parse_calendar
@@ -32,7 +33,9 @@ def bound_import_body(get_response):
                 match = None
             limit = {"calendar_import": MAX_REQUEST, "invitation_import": MAX_UPLOAD_REQUEST,
                      "event_documents_upload": MAX_UPLOAD_REQUEST,
-                     "invitation_assistant": MAX_UPLOAD_REQUEST}.get(match.url_name if match else "")
+                     "invitation_assistant": MAX_UPLOAD_REQUEST,
+                     "chat_send": MAX_UPLOAD_REQUEST,
+                     "butler_ask": MAX_AUDIO_BYTES + 256 * 1024}.get(match.url_name if match else "")
             if limit is not None:
                 try:
                     size = int(request.META.get("CONTENT_LENGTH", ""))

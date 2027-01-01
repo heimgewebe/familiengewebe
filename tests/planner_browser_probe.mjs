@@ -336,12 +336,139 @@ if(offlineMode==="--with-offline"){
   await wait("document.querySelector('#offline-status').innerText.includes('24 Stunden gespeichert')");
   console.log("PASS actual service worker offline navigation, shared-only cache, expiry, explicit deletion, revoked membership and late response exclusion");
 }
+// Real browser verification of Familienchat & Butler drafts: session expiry (B5), lost-response edit & 409 recovery (B6), in-flight typing preservation (M9), and offline fault visibility (M11).
+await nav(home+"?section=chat&butler=1");
+await wait("!!document.querySelector('[data-chat-form]') && !!document.querySelector('[data-butler-form]')");
+await wait("!document.querySelector('[data-assistant-choice]').hidden");
+assert(await ev("document.querySelector('[data-assistant-link]').hidden && !document.querySelector('[data-assistant-link]').hasAttribute('href')"));
+await ev("(()=>{document.querySelector('[data-assistant-input]').value='https://chatgpt.com.invalid/dots?id=synthetic';document.querySelector('[data-assistant-save]').click()})()");
+assert(await ev("document.querySelector('[data-assistant-link]').hidden"));
+await ev("(()=>{document.querySelector('[data-assistant-input]').value='https://chatgpt.com/dots?id=synthetic-dot-owner&message_id=synthetic-anchor';document.querySelector('[data-assistant-save]').click()})()");
+assert.equal(await ev("document.querySelector('[data-assistant-link]').getAttribute('href')"),"https://chatgpt.com/dots?id=synthetic-dot-owner");
+assert(await ev("!document.querySelector('[data-assistant-link]').hidden && document.querySelector('[data-assistant-link]').rel.includes('noreferrer')"));
+await nav(home+"?section=chat&butler=1");
+await wait("document.querySelector('[data-assistant-link]')?.getAttribute('href')==='https://chatgpt.com/dots?id=synthetic-dot-owner'");
+assert(await ev("!!document.querySelector('[data-butler-form]')"));
+console.log("PASS preferred personal assistant URL validation, local-only stored choice and local fallback");
+
+await cdp("Network.deleteCookies",{name:"sessionid",url:base});
+await ev("(()=>{const b=document.querySelector('#chat-body');b.value='Entwurf bei Sitzungsablauf';b.dispatchEvent(new Event('input'));document.querySelector('[data-chat-form]').requestSubmit()})()");
+await wait("document.querySelector('[data-chat-status]').innerText.includes('Sitzung abgelaufen')");
+assert.equal(await ev("document.querySelector('#chat-body').value"),"Entwurf bei Sitzungsablauf");
+await ev("(()=>{const b=document.querySelector('#butler-input');b.value='Butler-Entwurf bei Sitzungsablauf';b.dispatchEvent(new Event('input'));document.querySelector('[data-butler-form]').requestSubmit()})()");
+await wait("document.querySelector('[data-butler-status]').innerText.includes('Sitzung abgelaufen')");
+assert.equal(await ev("document.querySelector('#butler-input').value"),"Butler-Entwurf bei Sitzungsablauf");
+await login("browser-a");
+await nav(home+"?section=chat&butler=1");
+await wait("document.querySelector('#chat-body')?.value==='Entwurf bei Sitzungsablauf'");
+assert.equal(await ev("document.querySelector('#butler-input').value"),"Butler-Entwurf bei Sitzungsablauf");
+// B6: Server commits first message, response is lost, user edits text -> request_id rotates and send succeeds without 409 lockup.
+const lostReqId=await ev("(()=>{const orig=window.fetch;let dropped=false;window.fetch=async(u,o)=>{if(!dropped&&String(u).includes('/chat/send/')){dropped=true;await orig(u,o);window.fetch=orig;throw new TypeError('simulated lost response')}return orig(u,o)};const req=document.querySelector('[data-chat-request-id]').value;document.querySelector('[data-chat-form]').requestSubmit();return req})()");
+await wait("document.querySelector('[data-chat-status]').innerText.includes('Verbindung unterbrochen')");
+await ev("(()=>{const b=document.querySelector('#chat-body');b.value='Geänderte zweite Fassung';b.dispatchEvent(new Event('input'))})()");
+const rotatedReqId=await ev("document.querySelector('[data-chat-request-id]').value");
+assert.notEqual(rotatedReqId,lostReqId);
+await ev("document.querySelector('[data-chat-form]').requestSubmit()");
+await wait("document.querySelector('[data-chat-log]').innerText.includes('Entwurf bei Sitzungsablauf') && document.querySelector('[data-chat-log]').innerText.includes('Geänderte zweite Fassung')");
+// Explicit 409 conflict rotates request_id and preserves unsent text so immediate retry succeeds:
+await ev("((oldId)=>{const b=document.querySelector('#chat-body');b.value='Nach 409 erholt';b.dispatchEvent(new Event('input'));document.querySelector('[data-chat-request-id]').value=oldId;document.querySelector('[data-chat-form]').requestSubmit()})( "+JSON.stringify(lostReqId)+" )");
+await wait("document.querySelector('[data-chat-status]').innerText.includes('bereits angekommen')");
+assert.equal(await ev("document.querySelector('#chat-body').value"),"Nach 409 erholt");
+await ev("document.querySelector('[data-chat-form]').requestSubmit()");
+await wait("document.querySelector('[data-chat-log]').innerText.includes('Nach 409 erholt') && document.querySelector('#chat-body').value===''");
+// M9: Typing new text while send is in flight must NOT be wiped when response arrives:
+await ev("(()=>{const orig=window.fetch;window.fetch=async(u,o)=>{if(String(u).includes('/chat/send/')){const r=await orig(u,o);await new Promise(res=>{window.releaseChatSend=res});window.fetch=orig;return r}return orig(u,o)};const b=document.querySelector('#chat-body');b.value='Gesendet vor Tippen';b.dispatchEvent(new Event('input'));document.querySelector('[data-chat-form]').requestSubmit()})()");
+await wait("typeof window.releaseChatSend==='function'");
+await ev("(()=>{const b=document.querySelector('#chat-body');b.value='Während Sendung getippt';b.dispatchEvent(new Event('input'));window.releaseChatSend()})()");
+await wait("document.querySelector('[data-chat-log]').innerText.includes('Gesendet vor Tippen')");
+assert.equal(await ev("document.querySelector('#chat-body').value"),"Während Sendung getippt");
+console.log("PASS browser chat session-expiry draft survival, lost-response edit rotation, 409 recovery and in-flight typing preservation");
+/* Synthetic MediaRecorder: no microphone, client only. Failed transmission must
+ * never splice an abandoned recording into a fresh typed question. */
+await ev("(()=>{const form=document.querySelector('[data-butler-form]');window.voiceSent=[];window.voiceFail=true;window.voiceHold=false;const original=window.fetch;window.voiceOriginalFetch=original;window.fetch=async(u,o)=>{if(o?.method==='POST'&&String(u)===form.action){window.voiceSent.push({audio:o.body.has('audio'),id:o.body.get('request_id'),text:o.body.get('input_text')});if(window.voiceHold){window.voiceHold=false;await new Promise((_,reject)=>{window.releaseVoiceFailure=()=>reject(new TypeError('synthetic late voice failure'))})}if(window.voiceFail){window.voiceFail=false;throw new TypeError('synthetic voice failure')}}return original(u,o)};Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>({getTracks:()=>[{stop(){}}]})});window.MediaRecorder=class extends EventTarget{constructor(){super();this.mimeType='audio/webm';this.state='inactive'}start(){this.state='recording'}stop(){this.state='inactive';const event=new Event('dataavailable');event.data=new Blob(['synthetic recording'],{type:'audio/webm'});this.dispatchEvent(event);this.dispatchEvent(new Event('stop'))}};const b=document.querySelector('#butler-input');b.value='Erste gesprochene Anfrage';b.dispatchEvent(new Event('input'))})()");
+const recordSyntheticVoice=async()=>{
+  await ev("document.querySelector('[data-butler-mic]').click()");
+  await wait("document.querySelector('[data-butler-mic]').getAttribute('aria-pressed')==='true'");
+  await ev("document.querySelector('[data-butler-mic]').click()");
+};
+await recordSyntheticVoice();
+await wait("window.voiceSent.length===1 && !document.querySelector('[data-butler-retry-audio]').classList.contains('is-hidden')");
+assert(await ev("window.voiceSent[0].audio"));
+await ev("document.querySelector('[data-butler-retry-audio]').click()");
+await wait("window.voiceSent.length===2 && document.querySelector('[data-butler-retry-audio]').classList.contains('is-hidden')");
+assert(await ev("window.voiceSent[1].audio && window.voiceSent[1].id===window.voiceSent[0].id"));
+await ev("(()=>{window.voiceFail=true;const b=document.querySelector('#butler-input');b.value='Alte Anfrage';b.dispatchEvent(new Event('input'))})()");
+await recordSyntheticVoice();
+await wait("window.voiceSent.length===3 && !document.querySelector('[data-butler-retry-audio]').classList.contains('is-hidden')");
+await ev("(()=>{const b=document.querySelector('#butler-input');b.value='Nur neue getippte Frage';b.dispatchEvent(new Event('input'));document.querySelector('[data-butler-form]').requestSubmit()})()");
+await wait("window.voiceSent.length===4");
+assert(await ev("!window.voiceSent[3].audio && window.voiceSent[3].id!==window.voiceSent[2].id && window.voiceSent[3].text==='Nur neue getippte Frage'"));
+await wait("document.querySelector('#butler-input').value==='' && document.querySelector('[data-butler-retry-audio]').classList.contains('is-hidden')");
+await ev("(()=>{window.voiceHold=true;const b=document.querySelector('#butler-input');b.value='Später abgebrochene Aufnahme';b.dispatchEvent(new Event('input'))})()");
+await recordSyntheticVoice();
+await wait("typeof window.releaseVoiceFailure==='function' && window.voiceSent.length===5");
+await ev("(()=>{const b=document.querySelector('#butler-input');b.value='Neue Frage während Versand';b.dispatchEvent(new Event('input'));window.releaseVoiceFailure()})()");
+await wait("document.querySelector('[data-butler-status]').innerText.includes('Verbindung unterbrochen')");
+assert(await ev("document.querySelector('[data-butler-retry-audio]').classList.contains('is-hidden')"));
+await ev("document.querySelector('[data-butler-form]').requestSubmit()");
+await wait("window.voiceSent.length===6");
+assert(await ev("!window.voiceSent[5].audio && window.voiceSent[5].id!==window.voiceSent[4].id && window.voiceSent[5].text==='Neue Frage während Versand'"));
+await wait("document.querySelector('#butler-input').value===''");
+await ev("window.fetch=window.voiceOriginalFetch");
+console.log("PASS browser explicit voice retry keeps identity; edited text and late failures never retain abandoned recording");
+/* Same request identity invariant for human chat: an older actual successful
+ * response cannot touch the newer message draft after its lost response. */
+await ev("(()=>{const form=document.querySelector('[data-chat-form]');const orig=window.fetch;window.parallelChatSent=[];window.parallelChatOriginal=orig;window.fetch=async(u,o)=>{if(o?.method==='POST'&&String(u)===form.action){window.parallelChatSent.push({id:o.body.get('request_id'),text:o.body.get('body')});const response=await orig(u,o);if(window.parallelChatSent.length===1){await new Promise(resolve=>{window.releaseFirstChat=resolve});return response}if(window.parallelChatSent.length===2){await new Promise((_,reject)=>{window.releaseSecondChat=()=>reject(new TypeError('synthetic chat response lost'))})}return response}return orig(u,o)};const b=document.querySelector('#chat-body');b.value='Erste Chatnachricht verzögert';b.dispatchEvent(new Event('input'));form.requestSubmit()})()");
+await wait("typeof window.releaseFirstChat==='function'");
+await ev("(()=>{const b=document.querySelector('#chat-body');b.value='Zweite Chatnachricht Antwort verloren';b.dispatchEvent(new Event('input'));document.querySelector('[data-chat-form]').requestSubmit()})()");
+await wait("typeof window.releaseSecondChat==='function'");
+await ev("window.releaseFirstChat()");
+await wait("document.querySelector('[data-chat-log]').innerText.includes('Erste Chatnachricht verzögert')");
+await ev("window.releaseSecondChat()");
+await wait("document.querySelector('[data-chat-status]').innerText.includes('Verbindung unterbrochen')");
+assert.equal(await ev("document.querySelector('[data-chat-request-id]').value"),await ev("window.parallelChatSent[1].id"));
+assert.equal(await ev("document.querySelector('#chat-body').value"),"Zweite Chatnachricht Antwort verloren");
+await ev("document.querySelector('[data-chat-form]').requestSubmit()");
+await wait("window.parallelChatSent.length===3");
+assert(await ev("window.parallelChatSent[2].id===window.parallelChatSent[1].id"));
+await wait("document.querySelector('#chat-body').value==='' && document.querySelector('[data-chat-log]').innerText.includes('Zweite Chatnachricht Antwort verloren')");
+assert.equal(await ev("Array.from(document.querySelectorAll('[data-chat-log] .chat-body')).filter(el=>el.textContent==='Zweite Chatnachricht Antwort verloren').length"),1);
+await ev("window.fetch=window.parallelChatOriginal");
+console.log("PASS browser overlapping chat acknowledgements preserve newer identity and exactly one message");
+
+/* A late successful acknowledgement of an older turn must not replace the
+ * UUID of a newer in-flight turn whose actual response is lost. */
+await ev("(()=>{const form=document.querySelector('[data-butler-form]');const orig=window.fetch;window.parallelSent=[];window.parallelOriginal=orig;window.fetch=async(u,o)=>{if(o?.method==='POST'&&String(u)===form.action){const id=o.body.get('request_id');const text=o.body.get('input_text');window.parallelSent.push({id,text});const response=await orig(u,o);if(window.parallelSent.length===1){await new Promise(resolve=>{window.releaseFirstButler=resolve});return response}if(window.parallelSent.length===2){await new Promise((_,reject)=>{window.releaseSecondButler=()=>reject(new TypeError('synthetic second response lost'))})}return response}return orig(u,o)};const b=document.querySelector('#butler-input');b.value='Erste Anfrage verzögert';b.dispatchEvent(new Event('input'));form.requestSubmit()})()");
+await wait("typeof window.releaseFirstButler==='function'");
+await ev("(()=>{const b=document.querySelector('#butler-input');b.value='Zweite Anfrage mit verlorener Antwort';b.dispatchEvent(new Event('input'));document.querySelector('[data-butler-form]').requestSubmit()})()");
+await wait("typeof window.releaseSecondButler==='function'");
+await ev("window.releaseFirstButler()");
+await wait("document.querySelector('[data-butler-turns]').innerText.includes('Erste Anfrage verzögert')");
+await ev("window.releaseSecondButler()");
+await wait("document.querySelector('[data-butler-status]').innerText.includes('Verbindung unterbrochen')");
+assert.equal(await ev("document.querySelector('[data-butler-request-id]').value"),await ev("window.parallelSent[1].id"));
+assert.equal(await ev("document.querySelector('#butler-input').value"),"Zweite Anfrage mit verlorener Antwort");
+await ev("document.querySelector('[data-butler-form]').requestSubmit()");
+await wait("window.parallelSent.length===3");
+assert(await ev("window.parallelSent[2].id===window.parallelSent[1].id"));
+await wait("document.querySelector('#butler-input').value===''");
+await ev("window.fetch=window.parallelOriginal");
+console.log("PASS browser overlapping Butler acknowledgements preserve newer request identity");
 await nav(home+"?section=settings");
 await wait("!!document.querySelector('form[data-offline-logout]')");
 await ev("document.querySelector('form[data-offline-logout]').requestSubmit()");
 await wait("location.pathname==='/login/'");
 if(offlineMode==="--with-offline") assert(await ev("localStorage.getItem('familiengewebe.offline.v1.snapshot')===null"));
 await login("browser-b");
+await nav(home+"?section=chat");
+await wait("!!document.querySelector('[data-chat-log]')");
+await wait("!document.querySelector('[data-assistant-choice]').hidden");
+assert(await ev("document.querySelector('[data-assistant-link]').hidden && !document.querySelector('[data-assistant-link]').hasAttribute('href')"));
+assert.equal(await ev("document.querySelector('[data-assistant-input]').value"),"");
+console.log("PASS second member cannot inherit first member's personal assistant link");
+
+assert.equal(await ev("document.querySelector('#chat-body').value"),"");
+assert(await ev("document.querySelector('[data-chat-log]').innerText.includes('Nach 409 erholt')"));
 await nav(home+"?from=2027-01-02");
 assert(!(await ev("document.body.innerText.includes('Browser synthetic event')")));
 assert(!(await ev("document.body.innerText.includes('Browser synthetic import')")));

@@ -25,6 +25,8 @@ from .document_views import event_context
 from .stale import stale_page
 from .housing import IS_LEAD, leads, search_context
 from .documents import can_view_event
+from .chat import unread_count as chat_unread_count
+from .chat_views import chat_section_context
 
 
 # Fixed texts only: redirects carry a key, never entry data.
@@ -79,7 +81,7 @@ def _window(request, *, snapshot=False):
 
 def _section(request):
     section = request.GET.get("section", "")
-    if section not in ("", "today", "calendar", "tasks", "shopping", "settings", "wohnungssuche"):
+    if section not in ("", "today", "calendar", "tasks", "shopping", "chat", "settings", "wohnungssuche"):
         raise ValueError("Invalid section")
     return section
 
@@ -177,6 +179,7 @@ def _context(member, start, end, forms=None, mode="week", section="", create="",
     calendar_focus = today if section == "calendar" and start <= today < end else start
     return {"household": member.household, "member_id": member.pk, "start": start, "end": end,
             "notification_member": member, "push_host": settings.ALLOWED_HOSTS[0],
+            "chat_unread": chat_unread_count(member),
             "previous": previous, "next": end, "last": end - timedelta(days=1), "days": days,
             "mode": mode, "heading": {"day":"Unser Tag","week":"Unsere Woche","month":"Unser Monat"}[mode],
             "nav_query": _navigation(start, mode, section, query), "list_query": search,
@@ -206,9 +209,13 @@ def home(request):
     memberships = Membership.objects.filter(user=request.user, active=True).select_related("household")
     raw = request.GET.get("briefing_date")
     section = request.GET.get("section", "today")
-    if section not in ("today", "calendar", "tasks", "shopping"):
+    if section not in ("today", "calendar", "tasks", "shopping", "chat"):
         return HttpResponse("Ungültige Ansicht", status=400)
-    query = urlencode({"section": section})
+    params = {"section": section}
+    butler = request.GET.get("butler")
+    if section == "chat" and butler in ("1", "voice"):
+        params["butler"] = butler
+    query = urlencode(params)
     if raw is not None:
         try:
             day = date.fromisoformat(raw)
@@ -238,6 +245,8 @@ def dashboard(request, household_id):
         return HttpResponse("Ungültiger Zeitraum", status=400)
     if section == "wohnungssuche":
         context.update(search_context(member, context["list_query"], request.GET.get("page")))
+    elif section == "chat":
+        context.update(chat_section_context(member, request))
     elif section in ("today", "tasks"):
         context["has_housing"] = leads(member).exists()
     context["notice"] = NOTICES.get(request.GET.get("notice"))
@@ -361,7 +370,7 @@ def notification_preferences(request, household_id):
     member = membership(request.user, household_id)
     row = get_object_or_404(Membership.objects.select_for_update(no_key=True),
                            pk=member.pk, active=True, user=request.user)
-    categories = ("notify_events", "notify_tasks", "notify_shopping")
+    categories = ("notify_events", "notify_tasks", "notify_shopping", "notify_chat")
     fields = (*categories, "notify_entry_titles")
     for field in fields:
         setattr(row, field, request.POST.get(field) == "yes")

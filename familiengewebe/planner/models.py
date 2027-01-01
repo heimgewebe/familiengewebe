@@ -28,6 +28,7 @@ class Membership(models.Model):
     notify_events = models.BooleanField(default=True, db_default=True)
     notify_tasks = models.BooleanField(default=True, db_default=True)
     notify_shopping = models.BooleanField(default=True, db_default=True)
+    notify_chat = models.BooleanField(default=False, db_default=False)
     notify_entry_titles = models.BooleanField(default=False, db_default=False)
 
     class Meta:
@@ -252,7 +253,7 @@ class ChangeNotice(models.Model):
     """Bounded coalesced marker; references and actions only, never titles or secrets."""
     member = models.ForeignKey(Membership, on_delete=models.CASCADE)
     category = models.CharField(max_length=8, choices=[
-        ("events", "Termine"), ("tasks", "Aufgaben"), ("shopping", "Einkauf")])
+        ("events", "Termine"), ("tasks", "Aufgaben"), ("shopping", "Einkauf"), ("chat", "Gespräch")])
     generation = models.UUIDField(default=uuid.uuid4, editable=False)
     queued_at = models.DateTimeField(auto_now=True)
     details = models.JSONField(default=list, blank=True,
@@ -262,7 +263,7 @@ class ChangeNotice(models.Model):
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=["member", "category"], name="one_pending_change_category"),
-            models.CheckConstraint(condition=Q(category__in=["events", "tasks", "shopping"]),
+            models.CheckConstraint(condition=Q(category__in=["events", "tasks", "shopping", "chat"]),
                                    name="valid_change_category"),
         ]
 
@@ -313,6 +314,35 @@ class WidgetPrivateEvents(models.Model):
     """Explicit opt-in for one personal widget credential. Absent by default."""
     device = models.OneToOneField(CalendarDevice, on_delete=models.CASCADE, primary_key=True,
                                   related_name="private_events_grant")
+
+
+class WidgetChatSettings(models.Model):
+    """Per-device explicit opt-in and visibility for the standalone chat widget."""
+    class PreviewMode(models.TextChoices):
+        OFF = "off", "Aus (nicht freigeschaltet)"
+        COUNT_ONLY = "count_only", "Nur Anzahl und Zeitpunkt"
+        SENDER = "sender", "Anzahl, Zeitpunkt und Absender"
+        PREVIEW = "preview", "Nachrichtenvorschau"
+
+    device = models.OneToOneField(CalendarDevice, on_delete=models.CASCADE, primary_key=True,
+                                  related_name="chat_widget_settings")
+    preview_mode = models.CharField(max_length=12, choices=PreviewMode.choices,
+                                    default=PreviewMode.OFF)
+
+    class Meta:
+        constraints = [models.CheckConstraint(
+            condition=Q(preview_mode__in=["off", "count_only", "sender", "preview"]),
+            name="widget_chat_valid_preview_mode")]
+
+
+class ButlerDeviceGrant(models.Model):
+    """Explicit opt-in granting one personal_full device access to private Butler turns.
+
+    Absent by default so existing personal_full credentials never gain Butler rights
+    automatically.
+    """
+    device = models.OneToOneField(CalendarDevice, on_delete=models.CASCADE, primary_key=True,
+                                  related_name="butler_grant")
 
 
 class LoginAttempt(models.Model):
@@ -380,13 +410,16 @@ class Document(models.Model):
     data = models.BinaryField()
     # Keyed digest of the RFC 5322 Message-ID per owner; never the header itself.
     message_key = models.CharField(max_length=64, blank=True, default="")
+    chat_copy = models.BooleanField(default=False, db_default=False)
     source = models.ForeignKey("self", null=True, blank=True, on_delete=models.SET_NULL,
                                related_name="parts")
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         constraints = [
-            models.UniqueConstraint(fields=["owner", "sha256"], name="one_document_per_owner_content"),
+            models.UniqueConstraint(fields=["owner", "sha256"],
+                                    condition=Q(chat_copy=False),
+                                    name="one_document_per_owner_content"),
             models.CheckConstraint(condition=Q(visibility__in=["shared", "private"]), name="document_visibility"),
             models.CheckConstraint(condition=Q(kind__in=["eml", "image", "pdf", "ics", "text", "other"]),
                                    name="document_valid_kind"),
@@ -407,3 +440,90 @@ class DocumentLink(models.Model):
             models.UniqueConstraint(fields=["document", "event"], name="one_document_event_link"),
             models.UniqueConstraint(fields=["document", "task"], name="one_document_task_link"),
         ]
+
+
+class ChatMessage(models.Model):
+    """Private household-shared conversation entry; works independently of AI."""
+    class SenderKind(models.TextChoices):
+        MEMBER = "member", "Mitglied"
+        BUTLER = "butler", "Butler"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    household = models.ForeignKey(Household, on_delete=models.PROTECT, related_name="chat_messages")
+    author = models.ForeignKey(Membership, on_delete=models.PROTECT, related_name="chat_messages")
+    sender_kind = models.CharField(max_length=8, choices=SenderKind.choices, default=SenderKind.MEMBER)
+    body = models.TextField(max_length=4000, blank=True, default="")
+    photo = models.ForeignKey(Document, null=True, blank=True, on_delete=models.SET_NULL,
+                              related_name="chat_messages")
+    request_id = models.UUIDField(null=True, blank=True, editable=False)
+    created_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(sender_kind__in=["member", "butler"]),
+                                   name="chat_valid_sender_kind"),
+            models.CheckConstraint(condition=~Q(body="") | Q(photo__isnull=False),
+                                   name="chat_message_nonempty"),
+            models.UniqueConstraint(fields=["author", "request_id"],
+                                    condition=Q(request_id__isnull=False),
+                                    name="one_chat_request_per_author"),
+        ]
+        indexes = [models.Index(fields=["household", "created_at", "id"], name="chat_household_created")]
+        ordering = ["created_at", "id"]
+
+
+class ChatReadState(models.Model):
+    """Monotonic last read marker per membership for unread chat counts."""
+    member = models.OneToOneField(Membership, on_delete=models.CASCADE, primary_key=True,
+                                  related_name="chat_read_state")
+    last_read_at = models.DateTimeField(null=True, blank=True)
+    last_read_message_id = models.UUIDField(null=True, blank=True)
+
+
+class ButlerTurn(models.Model):
+    """Member-private Butler interaction; never exposed in shared widgets."""
+    class Status(models.TextChoices):
+        PENDING = "pending", "Offen"
+        NEEDS_CLARIFICATION = "needs_clarification", "Rückfrage"
+        NEEDS_CONFIRMATION = "needs_confirmation", "Bestätigung nötig"
+        CONFIRMED = "confirmed", "Bestätigt"
+        EXECUTING = "executing", "Wird ausgeführt"
+        COMPLETED = "completed", "Erledigt"
+        CANCELLED = "cancelled", "Abgebrochen"
+        FAILED = "failed", "Fehlgeschlagen"
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    household = models.ForeignKey(Household, on_delete=models.PROTECT, related_name="butler_turns")
+    member = models.ForeignKey(Membership, on_delete=models.PROTECT, related_name="butler_turns")
+    context_message = models.ForeignKey(ChatMessage, null=True, blank=True, on_delete=models.SET_NULL,
+                                        related_name="butler_context_turns")
+    request_id = models.UUIDField(null=True, blank=True, editable=False)
+    payload_sha256 = models.CharField(max_length=64, blank=True, default="")
+    allow_external_public = models.BooleanField(default=False, db_default=False)
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
+    input_text = models.TextField(max_length=4000, blank=True, default="")
+    audio_data = models.BinaryField(null=True, blank=True)
+    audio_mime = models.CharField(max_length=64, blank=True, default="")
+    transcript = models.TextField(max_length=4000, blank=True, default="")
+    reply_text = models.TextField(max_length=8000, blank=True, default="")
+    route_kind = models.CharField(max_length=32, blank=True, default="")
+    pending_action = models.JSONField(null=True, blank=True)
+    executed_operation_id = models.UUIDField(null=True, blank=True)
+    executed_summary = models.CharField(max_length=400, blank=True, default="")
+    shared_message = models.ForeignKey(ChatMessage, null=True, blank=True, on_delete=models.SET_NULL,
+                                       related_name="shared_from_turns")
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(status__in=["pending", "needs_clarification", "needs_confirmation",
+                                        "confirmed", "executing", "completed", "cancelled", "failed"]),
+                name="butler_turn_valid_status"),
+            models.UniqueConstraint(fields=["member", "request_id"],
+                                    condition=Q(request_id__isnull=False),
+                                    name="one_butler_request_per_member"),
+        ]
+        indexes = [models.Index(fields=["member", "status", "created_at"], name="butler_member_status")]
+        ordering = ["-created_at", "-id"]

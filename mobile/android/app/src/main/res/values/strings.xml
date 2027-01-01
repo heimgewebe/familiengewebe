@@ -1,1 +1,6 @@
-<resources><string name="app_name">Familiengewebe</string><string name="widget_description">Gemeinsame Termine, Aufgaben und Einkäufe</string></resources>
+<resources>
+    <string name="app_name">Familiengewebe</string>
+    <string name="widget_description">Gemeinsame Termine, Aufgaben und Einkäufe</string>
+    <string name="chat_widget_label">Familiengewebe Gespräch</string>
+    <string name="chat_widget_description">Familiengespräch und direkter Butler-Einstieg</string>
+</resources>

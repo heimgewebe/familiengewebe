@@ -67,7 +67,7 @@ def main():
             with (root/"chrome.log").open("w+") as log:
                 chrome=subprocess.Popen([shutil.which("google-chrome") or shutil.which("chromium"),"--headless","--no-first-run","--no-default-browser-check","--disable-background-networking","--remote-debugging-address=127.0.0.1","--remote-debugging-port=0",f"--user-data-dir={profile}","about:blank"],stdout=log,stderr=log)
                 marker=profile/"DevToolsActivePort"
-                for _ in range(150):
+                for _ in range(300):
                     if marker.exists(): break
                     if chrome.poll() is not None: raise RuntimeError("Chrome exited")
                     time.sleep(.1)

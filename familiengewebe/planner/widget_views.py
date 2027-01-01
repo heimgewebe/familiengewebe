@@ -6,6 +6,7 @@ come from ``operations``; domain rules stay in ``services``.
 """
 import base64
 import binascii
+from dataclasses import asdict
 from datetime import date, timedelta
 
 from django.http import Http404, JsonResponse
@@ -16,6 +17,7 @@ from django.views.decorators.http import require_GET, require_http_methods
 from .appearance import appearance_requested, definition_appearance
 from .calendar_core import occurrence_value
 from .calendar_devices import _id, authenticate_device
+from .chat import chat_widget_payload
 from .document_views import EventInfoForm
 from .forms import EventForm, PreparationForm, ShoppingForm, TaskForm
 from .models import CalendarDevice, CreationReceipt, Event, EventInfo, Owned, ShoppingItem, Task, WidgetPrivateEvents
@@ -111,6 +113,24 @@ def widget_snapshot(request):
     return shared_snapshot(request, member, own_private_tasks=personal,
                            own_private_events=own_private_events, include_assignment=request.GET.get("assignment") == "1",
                            omit_housing=True)
+
+
+@require_GET
+def widget_chat(request):
+    """Read-only shared chat preview for an explicitly enabled conversation widget."""
+    credentials = _credentials(request)
+    if credentials is None:
+        return unauthorized()
+    login, secret = credentials
+    member = authenticate_device(login, secret, scope=(Scope.WIDGET, Scope.PERSONAL_WIDGET))
+    if member is None:
+        return unauthorized()
+    if request.GET or not _single_values(request):
+        return _invalid_query()
+    payload = chat_widget_payload(member, _id(login))
+    if payload is None:
+        return JsonResponse({"error": "chat_not_enabled"}, status=403)
+    return JsonResponse(payload)
 
 
 # --- Assistant (shared create/complete, optionally own private events) -----
@@ -291,22 +311,52 @@ def _read_event(request, member, projection):
 @json_api_errors
 @transaction.atomic
 def _calendar_write(request, credentials):
+    from .butler_api import lock_butler_turn_for_write, mark_butler_turn_executing
     member = authenticate_device(*credentials, scope=CALENDAR_SCOPES, lock=True)
     if member is None:
         return unauthorized()
     full = "lists" in member.capabilities
     raw = parse_json(request)
+    if raw.get("action") == "proposal":
+        return _calendar_proposal(request, member, raw)
     operation = parse_uuid(raw.get("operation_id"))
+    butler_turn = lock_butler_turn_for_write(request, credentials[0], member, operation, raw)
     supplied = raw.get("fields")
     styled = isinstance(supplied, dict) and bool(set(supplied) & PRESENTATION_FIELDS)
     with_appearance = "appearance_write" in member.capabilities and (appearance_requested(request) or styled)
     if full and raw.get("kind") in LIST_MODELS:
-        return _list_write(member, raw, operation, appearance=with_appearance)
-    if raw.get("kind") != "event":
+        response = _list_write(member, raw, operation, appearance=with_appearance)
+    elif raw.get("kind") != "event":
         raise InvalidOperation
-    if raw.get("action") == "create":
-        return _event_create(member, raw, operation, with_appearance)
-    return _event_change(member, raw, operation, with_appearance)
+    elif raw.get("action") == "create":
+        response = _event_create(member, raw, operation, with_appearance)
+    else:
+        response = _event_change(member, raw, operation, with_appearance)
+    if butler_turn is not None:
+        mark_butler_turn_executing(butler_turn, operation)
+    return response
+
+
+def _calendar_proposal(request, member, raw):
+    """One read-only typed proposal contract shared with external assistants.
+
+    This branch cannot create a receipt, bind an execution turn or alter any
+    family row. Exact confirmation and authorization remain at the real write.
+    """
+    from ..butler_intents import model_proposal_to_intent
+
+    if (set(raw) != {"action", "schema_version", "reference_day", "proposal"}
+            or type(raw["schema_version"]) is not int or raw["schema_version"] != 1
+            or request.headers.get("X-Familiengewebe-Butler-Turn")):
+        raise InvalidOperation
+    day = bounded_text(raw["reference_day"], 10)
+    reference = date.fromisoformat(day)
+    if reference.isoformat() != day:
+        raise InvalidOperation
+    intent = model_proposal_to_intent(raw["proposal"], today=reference)
+    if intent.mode == "action" and intent.kind in LIST_MODELS and "lists" not in member.capabilities:
+        raise InvalidOperation
+    return JsonResponse({"schema_version": 1, "proposal": asdict(intent), "write_authorized": False})
 
 
 def _split_details(member, raw):
@@ -452,8 +502,23 @@ def _list_read(request, member, projection):
         row = rows.select_related("owner").get(pk=parse_uuid(request.GET["item_id"]))
         return JsonResponse({"schema_version": 1, "kind": kind, "item": _list_definition(
             row, member, appearance=appearance)})
-    if set(request.GET) - {"kind", "q", "scope", "status", "responsibility"}:
+    if set(request.GET) - {"kind", "q", "scope", "status", "responsibility", "from", "days"}:
         raise InvalidOperation
+    if "from" in request.GET or "days" in request.GET:
+        if kind != "task" or not {"from", "days"} <= set(request.GET):
+            raise InvalidOperation
+        raw_day, raw_days = request.GET["from"], request.GET["days"]
+        if len(raw_day) != 10 or raw_days not in {str(n) for n in range(1, 32)}:
+            raise InvalidOperation
+        try:
+            start = date.fromisoformat(raw_day)
+            if start.isoformat() != raw_day:
+                raise InvalidOperation
+            end = start + timedelta(days=int(raw_days))
+        except (ValueError, OverflowError):
+            raise InvalidOperation from None
+        # Apply the due interval to the already authorized rows before the cap.
+        rows = rows.filter(due__gte=start, due__lt=end)
     if "responsibility" in request.GET:
         rows = by_responsibility(rows, member, request.GET["responsibility"])
     state = request.GET.get("status", "all")

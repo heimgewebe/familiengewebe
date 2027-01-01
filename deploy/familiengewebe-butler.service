@@ -1,0 +1,27 @@
+[Unit]
+Description=Familiengewebe Butler (lokale ASR, Ollama und Familienweber)
+After=network-online.target heimgewebe-assist-ollama.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+Environment=FAMILIENGEWEBE_BUTLER_CONFIG=%h/.config/familiengewebe/butler.json
+Environment=FAMILIENGEWEBE_OLLAMA_URL=http://127.0.0.1:11434
+ExecStart=%h/.nix-profile/bin/family-butler
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+KillMode=mixed
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/state/heimgewebe/asr %h/.local/cache/heimgewebe/asr
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=default.target

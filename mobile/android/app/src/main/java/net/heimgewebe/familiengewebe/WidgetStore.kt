@@ -12,6 +12,8 @@ internal object WidgetStore {
     data class Attempt(val config: Config, val ticket: String)
     data class Display(val snapshot: Snapshot?, val fetchedAt: Long, val status: String,
                        val sectionUrls: Map<WidgetSection, String>)
+    data class ChatDisplay(val snapshot: ChatSnapshot?, val fetchedAt: Long, val status: String,
+                           val chatUrl: String?, val butlerUrl: String?, val hidePreview: Boolean)
     private fun file(context: Context) = AtomicFile(File(context.noBackupFilesDir, "widget-state.json"))
     private fun read(context: Context): JSONObject = try {
         JSONObject(file(context).readFully().toString(Charsets.UTF_8))
@@ -36,12 +38,22 @@ internal object WidgetStore {
     @Synchronized fun configure(context: Context, url: String, login: String, secret: String) {
         val canonical = endpoint(url).toASCIIString()
         require(validLogin(login) && validSecret(secret))
+        val prevHide = read(context).optBoolean("chatHidePreview", false)
         write(context, JSONObject().put("config", JSONObject()
             .put("url", canonical).put("login", login).put("secret", secret)
-            .put("generation", UUID.randomUUID().toString())).put("status", "Noch nicht aktualisiert"))
+            .put("generation", UUID.randomUUID().toString()))
+            .put("status", "Noch nicht aktualisiert")
+            .put("chatStatus", "Noch nicht aktualisiert")
+            .put("chatHidePreview", prevHide))
     }
     @Synchronized fun disconnect(context: Context) {
-        write(context, JSONObject().put("status", "Nicht verbunden"))
+        write(context, JSONObject().put("status", "Nicht verbunden").put("chatStatus", "Nicht verbunden"))
+    }
+    @Synchronized fun chatHidePreview(context: Context): Boolean = read(context).optBoolean("chatHidePreview", false)
+    @Synchronized fun setChatHidePreview(context: Context, hide: Boolean) {
+        val state = read(context)
+        state.put("chatHidePreview", hide)
+        write(context, state)
     }
     @Synchronized fun begin(context: Context): Attempt? {
         val state = read(context)
@@ -63,6 +75,34 @@ internal object WidgetStore {
         }
         state.put("status", status)
         write(context, state)
+    }
+    @Synchronized fun finishChat(context: Context, attempt: Attempt, raw: String?, status: String) {
+        val state = read(context)
+        if (config(state)?.generation != attempt.config.generation ||
+            state.optString("ticket") != attempt.ticket) return
+        state.remove("chatSnapshot")
+        state.remove("chatFetchedAt")
+        if (raw != null) {
+            state.put("chatSnapshot", raw)
+            state.put("chatFetchedAt", System.currentTimeMillis())
+        }
+        state.put("chatStatus", status)
+        write(context, state)
+    }
+    @Synchronized fun chatDisplay(context: Context): ChatDisplay {
+        val state = read(context)
+        val fetchedAt = state.optLong("chatFetchedAt")
+        val age = System.currentTimeMillis() - fetchedAt
+        val snapshot = if (age in 0..3_600_000L && state.has("chatSnapshot"))
+            try { ChatSnapshot.parse(state.getString("chatSnapshot")) } catch (_: Exception) { null }
+        else null
+        val configured = config(state)
+        val status = if (snapshot == null && fetchedAt > 0) "Daten veraltet – bitte aktualisieren"
+            else state.optString("chatStatus",
+                if (configured != null) "Noch nicht aktualisiert" else "Nicht verbunden")
+        val chatUrl = configured?.let { runCatching { chatPage(it.url, butler = false).toASCIIString() }.getOrNull() }
+        val butlerUrl = configured?.let { runCatching { chatPage(it.url, butler = true).toASCIIString() }.getOrNull() }
+        return ChatDisplay(snapshot, fetchedAt, status, chatUrl, butlerUrl, state.optBoolean("chatHidePreview", false))
     }
     @Synchronized fun display(context: Context): Display {
         val state = read(context)

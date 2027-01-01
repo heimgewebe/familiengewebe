@@ -189,7 +189,7 @@ def deliver_changes(config, *, dry_run=False):
                         and message.get("generations") == [])
             if (set(message) != {"generations", "sequence_id", "title", "body", "click"}
                     or not isinstance(message["generations"], list)
-                    or (not reminder and not 1 <= len(message["generations"]) <= 3)
+                    or (not reminder and not 1 <= len(message["generations"]) <= 4)
                     or any(str(UUID(g)) != g for g in message["generations"])
                     or len(set(message["generations"])) != len(message["generations"])
                     or message["title"] != "Familiengewebe"

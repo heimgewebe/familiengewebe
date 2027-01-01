@@ -113,4 +113,42 @@ final class SnapshotTests: XCTestCase {
         }
     }
 
+    func testChatWidgetContractAndDeepLinks() throws {
+        let endpoint = try widgetEndpoint("https://family.invalid:8443/api/v1/widget/snapshot/")
+        XCTAssertEqual(try chatEndpoint(endpoint).absoluteString, "https://family.invalid:8443/api/v1/widget/chat/")
+        XCTAssertEqual(try familyChatURL(endpoint, butler: false).absoluteString, "https://family.invalid:8443/?section=chat")
+        XCTAssertEqual(try familyChatURL(endpoint, butler: true).absoluteString, "https://family.invalid:8443/?section=chat&butler=1")
+        let countOnly = try ChatSnapshot.parse(Data("""
+            {"schema_version":1,"display_zone":"Europe/Berlin","preview_mode":"count_only",
+             "unread_count":2,"latest_sender":"Nicole","latest_at":"2026-12-31T16:30:00+00:00",
+             "messages":[{"id":"1","sender":"Nicole","body":"Geheim","created_at":"2026-12-31T16:30:00+00:00"}],
+             "truncated":false}
+            """.utf8))
+        XCTAssertEqual(countOnly.unreadCount, 2)
+        XCTAssertEqual(countOnly.latestSender, "")
+        XCTAssertTrue(countOnly.messages.isEmpty)
+        let senderOnly = try ChatSnapshot.parse(Data("""
+            {"schema_version":1,"display_zone":"Europe/Berlin","preview_mode":"sender",
+             "unread_count":2,"latest_sender":"Nicole","latest_at":"2026-12-31T16:30:00+00:00",
+             "messages":[{"id":"1","sender":"Nicole","body":"Geheim","created_at":"2026-12-31T16:30:00+00:00"}],
+             "truncated":false}
+            """.utf8))
+        XCTAssertEqual(senderOnly.latestSender, "Nicole")
+        XCTAssertTrue(senderOnly.messages.isEmpty)
+        XCTAssertThrowsError(try ChatSnapshot.parse(Data("""
+            {"schema_version":1,"display_zone":"Europe/Berlin","preview_mode":"off","unread_count":0}
+            """.utf8)))
+        XCTAssertThrowsError(try ChatSnapshot.parse(Data("""
+            {"schema_version":1,"display_zone":"Europe/Berlin","preview_mode":"count_only"}
+            """.utf8)))
+        let preview = try ChatSnapshot.parse(Data("""
+            {"schema_version":1,"display_zone":"Europe/Berlin","preview_mode":"preview",
+             "unread_count":1,"latest_sender":"Alex","latest_at":"2026-12-31T16:45:00+00:00",
+             "messages":[{"id":"1","sender":"Alex","sender_kind":"member","body":"Bringe Brot mit","has_photo":false,"created_at":"2026-12-31T16:45:00+00:00"}],
+             "truncated":false}
+            """.utf8))
+        XCTAssertEqual(preview.messages.count, 1)
+        XCTAssertEqual(preview.effectiveMode(localHidePreview: true), "count_only")
+    }
+
 }
