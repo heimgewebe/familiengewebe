@@ -455,6 +455,46 @@ class ButlerIntentAndRoutingTests(unittest.TestCase):
         plan = model_proposal_to_intent(model_proposal(intent="day_plan", kind="event"), today=self.TODAY)
         self.assertEqual(plan.days, 1)
 
+    def test_dated_change_does_not_fall_back_to_week_window(self):
+        message = {"tool_calls": [{"function": {"name": "propose_change", "arguments": {
+            "kind": "event", "intent": "remove", "title": "Arzt", "day": "2027-01-03",
+            "visibility": "shared"}}}]}
+        candidate = model_tool_response_to_proposal(message)
+        intent = model_proposal_to_intent(candidate, today=self.TODAY)
+        self.assertEqual((intent.day, intent.days), ("2027-01-03", 1))
+        self.assertTrue(intent.needs_confirmation)
+        for action in ("search", "remove"):
+            raw = {"intent": action, "kind": "event", "title": "Arzt",
+                   "day": "2027-01-03", "reply": ""}
+            for days in (1, 7, 31):
+                self.assertEqual(model_proposal_to_intent(raw | {"days": days}, today=self.TODAY).days, days)
+            self.assertEqual(model_proposal_to_intent(raw, today=self.TODAY).days, 1)
+            self.assertEqual(model_proposal_to_intent(raw | {"day": ""}, today=self.TODAY).days, 7)
+
+        class DatedChangeLLM(FakeLLM):
+            def propose(self, prompt, *, system_prompt):
+                return candidate
+
+        class WindowApi(FakeApi):
+            def calendar_read(self, params):
+                if "from" in params:
+                    self.reads.append(params)
+                    if params["days"] == "1":
+                        return {"schema_version": 1, "events": {"items": [], "truncated": False}}
+                return super().calendar_read(params)
+
+        api = WindowApi()
+        event_id = str(uuid4())
+        api.events = [{"id": event_id, "event_id": event_id, "title": "Arzt", "revision": 1,
+                       "owned": True, "frequency": "none", "start": "2027-01-04", "visibility": "shared"}]
+        result = ButlerEngine(api, llm=DatedChangeLLM()).handle_turn(
+            {"id": str(uuid4()), "status": "pending", "input_text": "Lösche den Arzt am 03.01."},
+            today=self.TODAY)
+        self.assertEqual(result["status"], "needs_clarification")
+        self.assertNotIn("payload", result.get("pending_action", {}))
+        self.assertEqual(api.reads[0]["days"], "1")
+        self.assertEqual(api.writes, [])
+
     def test_private_empty_truncated_read_is_not_reported_as_empty_calendar(self):
         intent = model_proposal_to_intent(model_proposal(intent="search", kind="event", visibility="private"),
                                          today=self.TODAY)

@@ -190,6 +190,10 @@ def model_proposal_to_intent(raw, *, today: date) -> ParsedIntent:
     proposal["start_time"] = _proposal_time(proposal["start_time"])
     proposal["end_time"] = _proposal_time(proposal["end_time"])
     intent, kind = proposal["intent"], proposal["kind"]
+    # A specific date without an explicit range is a one-day event lookup.
+    # Preserve deliberately requested 1/7/31-day windows and undated searches.
+    if kind == "event" and intent in ("search", "remove") and proposal["day"] and "days" not in raw:
+        proposal["days"] = 1
     if intent == "none":
         return ParsedIntent(mode="none", reply=proposal["reply"])
     if intent == "clarify":

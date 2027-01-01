@@ -651,6 +651,25 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
         self.assertEqual(invalid.status_code, 400)
         self.assertEqual(ShoppingItem.objects.count(), 0)
 
+    def test_shared_event_proposal_keeps_explicit_date_window(self):
+        client = _https_client()
+        auth = {"HTTP_AUTHORIZATION": _basic(self.login_a, self.secret_a)}
+        for action in ("search", "remove"):
+            for extra, expected in (({}, 1), ({"days": 7}, 7), ({"days": 31}, 31)):
+                candidate = {"intent": action, "kind": "event", "title": "Arzt",
+                             "day": "2027-01-03", "reply": "", **extra}
+                raw = {"action": "proposal", "schema_version": 1, "reference_day": "2027-01-01",
+                       "proposal": candidate}
+                response = client.post(reverse("calendar_assistant"), data=json.dumps(raw),
+                                       content_type="application/json", **auth)
+                self.assertEqual(response.status_code, 200)
+                response = response.json()
+                self.assertFalse(response["write_authorized"])
+                self.assertEqual((response["proposal"]["day"], response["proposal"]["days"]),
+                                 ("2027-01-03", expected))
+                self.assertEqual(response["proposal"]["needs_confirmation"], action == "remove")
+        self.assertEqual(Event.objects.count(), 0)
+
     def test_pending_context_excludes_foreign_old_and_public_turns(self):
         def completed(member, question, route="local", public=False):
             return ButlerTurn.objects.create(
