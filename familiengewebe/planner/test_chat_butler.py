@@ -831,6 +831,20 @@ class FamilyChatAndButlerTests(TestCase):
         chat_html = self.c_alex.get(reverse("dashboard", args=[self.h1.id]) + "?section=chat").content.decode("utf-8")
         self.assertNotIn("data-play-reply-audio", chat_html)
 
+        # Sharing text must not make expired audio playable again, even while the worker is down.
+        done_turn.refresh_from_db()
+        published_at = done_turn.updated_at
+        shared = self.c_alex.post(reverse("butler_turn_action", args=[self.h1.id, done_turn.pk]),
+                                  {"action": "share"}, HTTP_ACCEPT="application/json")
+        self.assertEqual(shared.status_code, 200)
+        self.assertEqual(self.c_alex.get(audio_url).status_code, 404)
+        done_turn.refresh_from_db()
+        self.assertIsNotNone(done_turn.shared_message_id)
+        self.assertEqual(done_turn.updated_at, published_at)
+        status = self.c_alex.get(reverse("butler_turn_status", args=[self.h1.id, done_turn.pk])).json()["turn"]
+        self.assertFalse(status["has_reply_audio"])
+        self.assertEqual(status["reply_audio_url"], "")
+
         # 3. Poll and list queries defer BLOB columns (audio_data & reply_audio_data).
         with_audio, _ = create_butler_turn(
             self.alex,

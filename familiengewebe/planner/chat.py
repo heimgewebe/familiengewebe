@@ -696,7 +696,8 @@ def share_butler_turn(member, turn_id):
         raise ValueError("Nur fertige Butler-Antworten können geteilt werden.")
     shared, _ = post_message(member, turn.reply_text, sender_kind=ChatMessage.SenderKind.BUTLER)
     turn.shared_message = shared
-    turn.save(update_fields=["shared_message", "updated_at"])
+    # For published replies updated_at anchors the private audio TTL. Sharing only links text.
+    turn.save(update_fields=["shared_message"])
     return turn, shared
 
 
