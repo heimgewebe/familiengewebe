@@ -776,6 +776,38 @@ class FamilyChatAndButlerTests(TestCase):
         with self.assertRaises(ButlerUnavailableError):
             create_butler_turn(self.alex, input_text="Nach Widerruf")
 
+    def test_clarification_cleanup_and_followup_never_renew_reply_audio(self):
+        login, secret = issue_device(self.alex_u, self.alex.pk, "Butler Alex",
+                                     scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        dev = CalendarDevice.objects.get(member=self.alex, scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        ButlerDeviceGrant.objects.create(device=dev, last_polled_at=timezone.now())
+        for minutes in (17, 7, 2):
+            with self.subTest(minutes=minutes):
+                turn = ButlerTurn.objects.create(
+                    household=self.h1, member=self.alex, status=ButlerTurn.Status.NEEDS_CLARIFICATION,
+                    input_text="Termin", reply_text="Wann?", want_voice_reply=True,
+                    pending_action={"mode": "clarify", "draft": {"kind": "event", "missing": "day"}},
+                    reply_audio_data=_sample_wav(), reply_audio_mime="audio/wav",
+                )
+                published = timezone.now() - timedelta(minutes=minutes)
+                ButlerTurn.objects.filter(pk=turn.pk).update(updated_at=published)
+                url = reverse("butler_turn_reply_audio", args=[self.h1.pk, turn.pk])
+                expected = 404 if minutes == 17 else 200
+                self.assertEqual(self.c_alex.get(url).status_code, expected)
+                if minutes == 2:
+                    child, _ = create_butler_turn(self.alex, input_text="Morgen", reply_to_turn_id=str(turn.pk))
+                    self.assertEqual(child.pending_action["parent_turn_id"], str(turn.pk))
+                else:
+                    response = _https_client().get(reverse("butler_pending"), HTTP_AUTHORIZATION=_basic(login, secret))
+                    self.assertEqual(response.status_code, 200)
+                turn.refresh_from_db()
+                self.assertIsNone(turn.pending_action)
+                self.assertEqual(self.c_alex.get(url).status_code, expected)
+                self.assertEqual(turn.updated_at, published)
+                if minutes == 17:
+                    self.assertIsNone(turn.reply_audio_data)
+                    self.assertEqual(turn.reply_audio_mime, "")
+
     def test_upgrade_digest_compat_reply_audio_ttl_without_poll_and_deferred_blobs(self):
         import hashlib
         from .chat import member_butler_turns

@@ -514,10 +514,11 @@ def expire_stale_butler_turns(member, *, now=None):
     for status, (field, message) in BUTLER_EXPIRY_RULES.items():
         rows.filter(status=status, **{field + "__lte": exec_cutoff}).update(
             **_expired_butler_values(message), updated_at=current)
+    # Removing a draft must leave the reply publication time intact for audio expiry.
     rows.filter(status=ButlerTurn.Status.NEEDS_CLARIFICATION,
                 updated_at__lt=current - BUTLER_CLARIFICATION_TTL,
                 pending_action__isnull=False).update(
-        pending_action=None, audio_data=None, updated_at=current)
+        pending_action=None, audio_data=None)
     rows.filter(created_at__lte=exec_cutoff, audio_data__isnull=False).exclude(
         status=ButlerTurn.Status.EXECUTING).update(audio_data=None)
     rows.filter(updated_at__lte=current - BUTLER_REPLY_AUDIO_TTL,
@@ -592,7 +593,7 @@ def create_butler_turn(member, *, input_text="", audio_upload=None, context_mess
                     # Transfer the draft under the existing parent row lock for
                     # text AND audio. A second request cannot copy that draft.
                     parent.pending_action = None
-                    parent.save(update_fields=["pending_action", "updated_at"])
+                    parent.save(update_fields=["pending_action"])
             turn = ButlerTurn.objects.create(
                 household_id=member.household_id,
                 member=member,
