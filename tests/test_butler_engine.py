@@ -973,11 +973,14 @@ class ButlerIntentAndRoutingTests(unittest.TestCase):
 
         # Bounded max_duration stops heartbeat automatically even while context stays open.
         api_cap = FakeApi()
-        with _ProcessingHeartbeat((api_cap,), interval=0.03, max_duration=0.10):
+        with _ProcessingHeartbeat((api_cap,), interval=0.03, max_duration=0.10) as heartbeat:
             time.sleep(0.20)
             capped = api_cap.heartbeats
             time.sleep(0.10)
             self.assertEqual(api_cap.heartbeats, capped)
+            heartbeat.begin_turn()
+            time.sleep(0.15)
+            self.assertGreater(api_cap.heartbeats, capped)
         self.assertGreaterEqual(capped, 1)
         self.assertLessEqual(capped, 5)
 

@@ -439,10 +439,10 @@
     stopAudioPlayback();
     const recSession = activeRecording;
     activeRecording = null;
+    if (butlerStatus && butlerStatus.textContent === recordingStatus) {
+      butlerStatus.textContent = reasonText || "";
+    }
     if (recSession) {
-      if (butlerStatus && butlerStatus.textContent === recordingStatus) {
-        butlerStatus.textContent = reasonText || "";
-      }
       recSession.discarded = true;
       if (recSession.timer !== null) {
         window.clearTimeout(recSession.timer);

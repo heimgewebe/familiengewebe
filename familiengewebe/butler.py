@@ -887,7 +887,8 @@ class _ProcessingHeartbeat:
     def _run(self) -> None:
         while not self._stop.wait(self.interval):
             if self._expired():
-                break
+                # Stay silent until a later turn demonstrates progress.
+                continue
             for client in self.clients:
                 if self._stop.is_set() or self._expired():
                     break
