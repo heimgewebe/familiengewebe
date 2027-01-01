@@ -444,6 +444,26 @@ class ButlerIntentAndRoutingTests(unittest.TestCase):
         self.assertEqual(api.reads[-1]["scope"], "shared")
         self.assertEqual(api.writes, [])
 
+    def test_read_proposal_cannot_exceed_existing_calendar_window_contract(self):
+        for proposal in (
+            model_proposal(intent="search", kind="event", days=3),
+            model_proposal(intent="remove", kind="event", title="Arzt", days=2),
+            model_proposal(intent="day_plan", kind="task"),
+        ):
+            with self.subTest(proposal=proposal):
+                self.assertEqual(model_proposal_to_intent(proposal, today=self.TODAY).mode, "clarify")
+        plan = model_proposal_to_intent(model_proposal(intent="day_plan", kind="event"), today=self.TODAY)
+        self.assertEqual(plan.days, 1)
+
+    def test_private_empty_truncated_read_is_not_reported_as_empty_calendar(self):
+        intent = model_proposal_to_intent(model_proposal(intent="search", kind="event", visibility="private"),
+                                         today=self.TODAY)
+        data = {"events": {"items": [{"title": "Gemeinsam", "visibility": "shared"}], "truncated": True}}
+        reply = butler_mod._format_read_result(intent, data)
+        self.assertIn("Ausschnitt", reply)
+        self.assertNotIn("Gemeinsam", reply)
+        self.assertNotIn("Keine Einträge gefunden.", reply)
+
     def test_butler_config_reuses_private_credential_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             cred_path = Path(tmp) / "butler-personal.json"

@@ -199,7 +199,14 @@ def model_proposal_to_intent(raw, *, today: date) -> ParsedIntent:
     if kind not in ("event", "task", "shopping"):
         raise ValueError("Unbekannter Eintragstyp.")
     scope = proposal["visibility"] if proposal["visibility"] != "unspecified" else "visible"
-    if intent in ("search", "day_plan"):
+    if intent == "day_plan":
+        if kind != "event" or proposal["title"]:
+            return ParsedIntent(mode="clarify", clarification="Meinst du die gesamte Tagesübersicht oder eine gezielte Suche?")
+        return ParsedIntent(mode="action", kind="event", action="day_plan",
+                            day=proposal["day"] or today.isoformat(), days=1, read_scope=scope)
+    if kind == "event" and intent in ("search", "remove") and proposal["days"] not in (1, 7, 31):
+        return ParsedIntent(mode="clarify", clarification="Für einen, sieben oder 31 Tage suchen?")
+    if intent == "search":
         return ParsedIntent(mode="action", kind=kind, action=intent, query=proposal["title"],
                             day=proposal["day"] or today.isoformat(), days=proposal["days"], read_scope=scope)
     if not proposal["title"] or (intent == "completion" and kind == "event"):

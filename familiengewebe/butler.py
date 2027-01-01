@@ -390,18 +390,20 @@ def _format_read_result(intent: ParsedIntent, result: dict) -> str:
             rows = group.get("items", [])
             if intent.read_scope == "private":
                 rows = [r for r in rows if r.get("visibility") == "private"]
-            if key == "reply_deadlines" and not rows:
+            if key == "reply_deadlines" and not rows and not group.get("truncated"):
                 continue
             names = [str(r.get("title", "")) for r in rows[:8]]
             suffix = " (Ausschnitt)" if group.get("truncated") or len(rows) > 8 else ""
-            parts.append(f"{label}: " + (", ".join(names) if names else "keine Einträge") + suffix)
+            empty = "im Ausschnitt keine passenden Einträge; weitere möglich" if group.get("truncated") else "keine Einträge"
+            parts.append(f"{label}: " + (", ".join(names) if names else empty) + (suffix if names else ""))
         return "\n".join(parts) if parts else "Keine Einträge gefunden."
     rows = result["events"]["items"] if intent.kind == "event" else result.get("items", [])
     truncated = result["events"].get("truncated") if intent.kind == "event" else result.get("truncated")
     if intent.read_scope == "private":
         rows = [r for r in rows if r.get("visibility") == "private"]
     if not rows:
-        return "Keine Einträge gefunden."
+        return ("Im Ausschnitt keine passenden Einträge; weitere Einträge sind möglich."
+                if truncated else "Keine Einträge gefunden.")
     lines = []
     for row in rows[:10]:
         line = f"• {row['title']}"
