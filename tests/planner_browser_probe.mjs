@@ -482,7 +482,7 @@ await ev(`(() => {
   window.voiceReplyCount = 0;
   Object.defineProperty(proto, "state", {configurable:true, get(){return window.audioInterrupted ? "interrupted" : "running";}});
   proto.resume = () => new Promise(()=>{});
-  proto.decodeAudioData = async () => ({duration: 0.1, reply:true});
+  proto.decodeAudioData = async () => ({duration: window.playedSources.length ? 0.1 : 60, reply:true});
   proto.createBufferSource = () => ({
     connect(){}, disconnect(){},
     start(){if(this.buffer.reply) window.playedSources.push(this);},
@@ -502,8 +502,10 @@ await ev(`(() => {
 })()`);
 await recordSyntheticVoice();
 await wait("window.playedSources.length===1");
+assert.equal(await ev("document.querySelector('[data-butler-status]').textContent"), "");
 await ev(stopClick);
-await wait(idleMic+" && window.playedSources[0].stopped");
+// This must be the explicit stop, not the missing-onended fallback.
+assert(await ev(idleMic+" && window.playedSources[0].stopped && document.querySelector('[data-voice-state]').textContent==='Sprachgespräch beendet.'"));
 await recordSyntheticVoice();
 await wait("window.playedSources.length===2");
 await ev("window.playedSources[1].onended()");
@@ -521,6 +523,31 @@ await wait(idleMic+" && window.voiceReplyCount===4 && document.querySelector('[d
 assert(await ev("window.probeTracks.every(t=>t.stopped) && window.playedSources.length===3"));
 await ev("window.fetch=window.voiceOriginalFetch;document.querySelector('[data-clear-reply]').click()");
 console.log("PASS reply stop, explicit clarification tap, lost onended and interrupted audio fallback");
+// A retry after a lost response may immediately return the finished turn.
+await ev(`(() => {
+  const form=document.querySelector('[data-butler-form]');
+  const original=window.fetch;
+  window.retryIds=[];
+  window.fetch=async (u,o)=>{
+    if(o?.method==="POST" && String(u)===form.action){
+      window.retryIds.push(o.body.get("request_id"));
+      if(window.retryIds.length===1) throw new TypeError("lost response");
+      window.fetch=original;
+      return Response.json({replayed:true, turn:{id:crypto.randomUUID(),status:"completed",reply_text:"Schon beantwortet"}});
+    }
+    return original(u,o);
+  };
+  const b=document.querySelector('#butler-input');
+  b.value="Wiederholte Anfrage";
+  b.dispatchEvent(new Event('input'));
+  form.requestSubmit();
+})()`);
+await wait("document.querySelector('[data-butler-status]').textContent.includes('Verbindung unterbrochen')");
+await ev("document.querySelector('[data-butler-form]').requestSubmit()");
+await wait("document.querySelector('[data-butler-turns]').innerText.includes('Schon beantwortet')");
+assert(await ev("window.retryIds.length===2 && window.retryIds[0] && window.retryIds[0]===window.retryIds[1]"));
+assert.equal(await ev("document.querySelector('[data-butler-status]').textContent"), "");
+console.log("PASS terminal replay clears sending status");
 /* Same request identity invariant for human chat: an older actual successful
  * response cannot touch the newer message draft after its lost response. */
 await ev("(()=>{const form=document.querySelector('[data-chat-form]');const orig=window.fetch;window.parallelChatSent=[];window.parallelChatOriginal=orig;window.fetch=async(u,o)=>{if(o?.method==='POST'&&String(u)===form.action){window.parallelChatSent.push({id:o.body.get('request_id'),text:o.body.get('body')});const response=await orig(u,o);if(window.parallelChatSent.length===1){await new Promise(resolve=>{window.releaseFirstChat=resolve});return response}if(window.parallelChatSent.length===2){await new Promise((_,reject)=>{window.releaseSecondChat=()=>reject(new TypeError('synthetic chat response lost'))})}return response}return orig(u,o)};const b=document.querySelector('#chat-body');b.value='Erste Chatnachricht verzögert';b.dispatchEvent(new Event('input'));form.requestSubmit()})()");

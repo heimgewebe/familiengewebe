@@ -53,6 +53,7 @@
 
   let chatAttemptSig = null;
   let butlerAttemptSig = null;
+  let latestButlerSubmission = 0;
   let retainedAudioBlob = null;
   let retainedAudioVoiceReply = false;
   let chatNetworkFault = false;
@@ -1279,6 +1280,7 @@
       return;
     }
     if (butlerReqInput && !butlerReqInput.value) butlerReqInput.value = makeUuid();
+    const submission = ++latestButlerSubmission;
     const submittedSig = currentButlerSig(audioBlob, wantVoiceReply);
     butlerAttemptSig = submittedSig;
     saveButlerDraft(audioBlob, wantVoiceReply);
@@ -1371,8 +1373,12 @@
       }
       if (turn.status === "pending" || turn.status === "confirmed" || turn.status === "executing") {
         pollTurn(turn.id, 0);
-      } else if (isLiveVoice) {
-        handleVoiceTurnFinished(turn, voiceToken);
+      } else {
+        // A replay can already be terminal, so no poll will clear the sending status.
+        if (butlerStatus && submission === latestButlerSubmission && (voiceState === "idle" || isLiveVoice)) {
+          butlerStatus.textContent = "";
+        }
+        if (isLiveVoice) handleVoiceTurnFinished(turn, voiceToken);
       }
     } catch (_) {
       retainFailedRecording();
