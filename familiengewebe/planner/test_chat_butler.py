@@ -681,6 +681,20 @@ class FamilyChatAndButlerTests(TestCase):
         grant.refresh_from_db()
         self.assertEqual(grant.last_polled_at, stale_ts)
 
+        def seed_expired_audio():
+            old = timezone.now() - timedelta(days=1)
+            ButlerTurn.objects.filter(pk=t_nonpoll.pk).update(
+                created_at=old, updated_at=old, audio_data=b"expired",
+                reply_audio_data=_sample_wav(), reply_audio_mime="audio/wav",
+            )
+
+        def check_expired_audio():
+            t_nonpoll.refresh_from_db()
+            self.assertIsNone(t_nonpoll.audio_data)
+            self.assertIsNone(t_nonpoll.reply_audio_data)
+            self.assertEqual(t_nonpoll.reply_audio_mime, "")
+
+        seed_expired_audio()
         # New ask returns 503 immediately and creates zero new turns.
         before_count = ButlerTurn.objects.count()
         self.assertEqual(self.c_alex.post(reverse("butler_ask", args=[self.h1.id]), {
@@ -688,6 +702,7 @@ class FamilyChatAndButlerTests(TestCase):
         }, HTTP_ACCEPT="application/json").status_code, 503)
         self.assertEqual(ButlerTurn.objects.count(), before_count)
 
+        check_expired_audio()
         # Read-only turn status reports outage quickly without mutating DB.
         st = self.c_alex.get(reverse("butler_turn_status", args=[self.h1.id, t_pending.pk])).json()
         self.assertFalse(st["butler_availability"]["available"])
@@ -696,9 +711,11 @@ class FamilyChatAndButlerTests(TestCase):
         self.assertEqual(t_pending.status, ButlerTurn.Status.PENDING)
 
         # Confirming while Butler is offline returns 503 and does NOT queue CONFIRMED; Cancel still works!
+        seed_expired_audio()
         offline_confirm = self.c_alex.post(reverse("butler_turn_action", args=[self.h1.id, t_confirm.pk]),
                                            {"action": "confirm"}, HTTP_ACCEPT="application/json")
         self.assertEqual(offline_confirm.status_code, 503)
+        check_expired_audio()
         t_confirm.refresh_from_db()
         self.assertEqual(t_confirm.status, ButlerTurn.Status.NEEDS_CONFIRMATION)
         offline_cancel = self.c_alex.post(reverse("butler_turn_action", args=[self.h1.id, t_confirm.pk]),

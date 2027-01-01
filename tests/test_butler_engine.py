@@ -884,6 +884,23 @@ class ButlerIntentAndRoutingTests(unittest.TestCase):
             self.assertEqual(asr_wav.transcribe(wav_buf.getvalue(), mime="audio/wav"), "Guten Morgen")
             thread2.join(3)
 
+    def test_progress_renews_heartbeat_until_last_submit(self):
+        api, peer = FakeApi(), FakeApi()
+        api.pending = [{"id": str(uuid4())} for _ in range(5)]
+        engine = ButlerEngine(api, llm=FakeLLM(reply="OK"), heartbeat_apis=(api, peer),
+                              heartbeat_interval=0.01, heartbeat_max_duration=0.3)
+        engine.handle_turn = lambda turn: {"status": "completed"}
+        engine._synthesize_reply_audio = lambda *args: None
+
+        def submit(*args):
+            before = peer.heartbeats
+            time.sleep(0.12)
+            self.assertGreater(peer.heartbeats, before)
+            return True
+
+        engine._submit_turn_outcome = submit
+        self.assertEqual(engine.poll_once(), 5)
+
     def test_batch_uses_one_bounded_heartbeat_through_submit(self):
         from unittest.mock import patch
 

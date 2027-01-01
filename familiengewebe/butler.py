@@ -872,14 +872,24 @@ class _ProcessingHeartbeat:
         self.max_duration = max(0.01, float(max_duration))
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._deadline = 0.0
+
+    def begin_turn(self) -> None:
+        # Only progress in the worker can renew the bound, never a heartbeat.
+        with self._lock:
+            self._deadline = time.monotonic() + self.max_duration
+
+    def _expired(self) -> bool:
+        with self._lock:
+            return time.monotonic() >= self._deadline
 
     def _run(self) -> None:
-        deadline = time.monotonic() + self.max_duration
         while not self._stop.wait(self.interval):
-            if time.monotonic() >= deadline:
+            if self._expired():
                 break
             for client in self.clients:
-                if self._stop.is_set() or time.monotonic() >= deadline:
+                if self._stop.is_set() or self._expired():
                     break
                 try:
                     client.send_heartbeat()
@@ -888,6 +898,7 @@ class _ProcessingHeartbeat:
 
     def __enter__(self):
         if self.clients:
+            self.begin_turn()
             self._thread = threading.Thread(target=self._run, name="butler-heartbeat", daemon=True)
             self._thread.start()
         return self
@@ -1332,8 +1343,9 @@ class ButlerEngine:
             self.heartbeat_apis,
             interval=self.heartbeat_interval,
             max_duration=self.heartbeat_max_duration,
-        ):
+        ) as heartbeat:
             for turn in turns:
+                heartbeat.begin_turn()
                 result = self.handle_turn(turn)
                 if result is None:
                     continue

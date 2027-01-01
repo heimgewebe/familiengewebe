@@ -563,9 +563,10 @@ def create_butler_turn(member, *, input_text="", audio_upload=None, context_mess
     digest = _butler_payload_digest(
         text, ctx_pk, external_public, audio_mime, audio_bytes, reply_uuid, want_voice_reply=voice_reply
     )
+    # A rejected request must not roll back expiry of older recordings.
+    expire_stale_butler_turns(member)
     try:
         with transaction.atomic():
-            expire_stale_butler_turns(member)
             if req_uuid is not None:
                 existing = ButlerTurn.objects.filter(member=member, request_id=req_uuid).defer(
                     "audio_data", "reply_audio_data"
@@ -630,9 +631,13 @@ def member_butler_turns(member, *, limit=12):
     )
 
 
-@transaction.atomic
 def confirm_butler_turn(member, turn_id):
     expire_stale_butler_turns(member)
+    return _confirm_butler_turn(member, turn_id)
+
+
+@transaction.atomic
+def _confirm_butler_turn(member, turn_id):
     turn = ButlerTurn.objects.select_for_update().filter(
         pk=turn_id, member=member, household_id=member.household_id
     ).defer("audio_data", "reply_audio_data").first()

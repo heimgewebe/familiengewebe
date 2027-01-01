@@ -35,6 +35,7 @@
   const butlerReqInput = butlerForm ? butlerForm.querySelector("[data-butler-request-id]") : null;
   const butlerPublicOpt = butlerForm ? butlerForm.querySelector("[data-butler-public-opt]") : null;
   const butlerStatus = root.querySelector("[data-butler-status]");
+  const recordingStatus = "Aufnahme läuft …";
   const butlerTurns = root.querySelector("[data-butler-turns]");
   const butlerMic = root.querySelector("[data-voice-toggle]") || root.querySelector("[data-butler-mic]");
   const voiceStopBtn = root.querySelector("[data-voice-stop]");
@@ -439,6 +440,9 @@
     const recSession = activeRecording;
     activeRecording = null;
     if (recSession) {
+      if (butlerStatus && butlerStatus.textContent === recordingStatus) {
+        butlerStatus.textContent = reasonText || "";
+      }
       recSession.discarded = true;
       if (recSession.timer !== null) {
         window.clearTimeout(recSession.timer);
@@ -1542,7 +1546,7 @@
     }
     voiceState = "recording";
     renderVoiceControls("Aufnahme läuft … tippe auf „Antwort anfordern“ oder auf „Stopp“.");
-    if (butlerStatus) butlerStatus.textContent = "Aufnahme läuft …";
+    if (butlerStatus) butlerStatus.textContent = recordingStatus;
     recSession.timer = window.setTimeout(() => {
       recSession.timer = null;
       if (
