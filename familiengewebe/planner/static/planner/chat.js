@@ -36,7 +36,10 @@
   const butlerPublicOpt = butlerForm ? butlerForm.querySelector("[data-butler-public-opt]") : null;
   const butlerStatus = root.querySelector("[data-butler-status]");
   const butlerTurns = root.querySelector("[data-butler-turns]");
-  const butlerMic = root.querySelector("[data-butler-mic]");
+  const butlerMic = root.querySelector("[data-voice-toggle]") || root.querySelector("[data-butler-mic]");
+  const voiceStopBtn = root.querySelector("[data-voice-stop]");
+  const voiceStateEl = root.querySelector("[data-voice-state]");
+  const voiceBadgeEl = root.querySelector("[data-butler-availability-badge]");
   const butlerRetryAudio = root.querySelector("[data-butler-retry-audio]");
   const ctxBanner = root.querySelector("[data-butler-context]");
   const ctxLabel = root.querySelector("[data-context-label]");
@@ -50,8 +53,27 @@
   let chatAttemptSig = null;
   let butlerAttemptSig = null;
   let retainedAudioBlob = null;
+  let retainedAudioVoiceReply = false;
   let chatNetworkFault = false;
+  let butlerAvailable = root.dataset.butlerAvailable !== "false";
+  let butlerAvailabilityState = root.dataset.butlerAvailabilityState || (butlerAvailable ? "online" : "offline");
+  let butlerAvailabilityMessage = root.dataset.butlerAvailabilityMessage || "";
   const activePollers = new Set();
+
+  // Voice conversation state machine (single token guards every async race).
+  const AudioCtx = window.AudioContext || window.webkitAudioContext || null;
+  let audioCtx = null;
+  let voiceState = "idle";
+  let voiceSessionToken = 0;
+  let voiceActiveTurnId = null;
+  let voiceActiveTurnToken = null;
+  let activeRecording = null; // { recorder, stream, chunks, timer, discarded, token }
+  let followupTimer = null;
+  let activeAudioAbort = null;
+  let activeAudioSource = null;
+
+  const isPageVisible = () => document.visibilityState === "visible" && !document.hidden;
+  const isButlerPanelVisible = () => !butlerPanel || !butlerPanel.classList.contains("is-hidden");
 
   const makeUuid = () => {
     if (window.crypto && typeof window.crypto.randomUUID === "function") {
@@ -105,13 +127,13 @@
     return `${body}\0${fileSig}`;
   };
 
-  const currentButlerSig = (audioBlob = null) => {
+  const currentButlerSig = (audioBlob = null, wantVoiceReply = false) => {
     const text = butlerInput ? butlerInput.value : "";
     const ctx = ctxInput ? ctxInput.value : "";
     const rep = replyInput ? replyInput.value : "";
     const pub = Boolean(butlerPublicOpt && butlerPublicOpt.checked && !ctx && !audioBlob);
     const aud = audioBlob ? `${audioBlob.size}:${audioBlob.type}` : "";
-    return `${text}\0${ctx}\0${rep}\0${pub}\0${aud}`;
+    return `${text}\0${ctx}\0${rep}\0${pub}\0${aud}\0${Boolean(wantVoiceReply)}`;
   };
 
   const saveChatDraft = () => {
@@ -133,15 +155,16 @@
     });
   };
 
-  const saveButlerDraft = (audioBlob = retainedAudioBlob) => {
+  const saveButlerDraft = (audioBlob = retainedAudioBlob, wantVoiceReply = retainedAudioVoiceReply) => {
     if (!butlerInput || !butlerReqInput) return;
     if (retainedAudioBlob && audioBlob === retainedAudioBlob && butlerAttemptSig !== null &&
-        currentButlerSig(audioBlob) !== butlerAttemptSig) {
+        currentButlerSig(audioBlob, wantVoiceReply) !== butlerAttemptSig) {
       // A changed text, reply, or context is a new intent, not an audio retry.
-      setRetainedAudio(null);
+      setRetainedAudio(null, false);
       audioBlob = null;
+      wantVoiceReply = false;
     }
-    const sig = currentButlerSig(audioBlob);
+    const sig = currentButlerSig(audioBlob, wantVoiceReply);
     if (butlerAttemptSig !== null && sig !== butlerAttemptSig) {
       butlerReqInput.value = makeUuid();
       butlerAttemptSig = null;
@@ -176,8 +199,9 @@
     }
   };
 
-  const setRetainedAudio = (blob) => {
+  const setRetainedAudio = (blob, wantVoiceReply = false) => {
     retainedAudioBlob = blob;
+    retainedAudioVoiceReply = Boolean(blob && wantVoiceReply);
     if (butlerRetryAudio) {
       butlerRetryAudio.classList.toggle("is-hidden", !blob);
     }
@@ -211,7 +235,8 @@
 
   if (chatBody) chatBody.addEventListener("input", saveChatDraft);
   if (butlerInput) butlerInput.addEventListener("input", () => {
-    setRetainedAudio(null);
+    if (voiceState === "followup") stopVoiceConversation("");
+    setRetainedAudio(null, false);
     saveButlerDraft();
   });
   if (butlerPublicOpt) butlerPublicOpt.addEventListener("change", () => saveButlerDraft());
@@ -285,8 +310,173 @@
     } catch (_) { /* retry on next visible update */ }
   };
 
+  const renderVoiceControls = (messageOverride = null) => {
+    if (butlerMic) {
+      const busy = voiceState === "checking" || voiceState === "starting" ||
+        voiceState === "sending" || voiceState === "processing" ||
+        voiceState === "playing" || voiceState === "followup";
+      butlerMic.disabled = busy;
+      butlerMic.setAttribute("aria-pressed", voiceState === "recording" ? "true" : "false");
+      if (voiceState === "recording") {
+        butlerMic.textContent = "Antwort anfordern";
+      } else if (voiceState === "checking") {
+        butlerMic.textContent = "Prüfe Butler …";
+      } else if (voiceState === "starting") {
+        butlerMic.textContent = "Mikrofon startet …";
+      } else if (voiceState === "sending" || voiceState === "processing") {
+        butlerMic.textContent = "Butler arbeitet …";
+      } else if (voiceState === "playing") {
+        butlerMic.textContent = "Butler spricht …";
+      } else if (voiceState === "followup") {
+        butlerMic.textContent = "Nächste Runde …";
+      } else {
+        butlerMic.textContent = "Mit Butler sprechen";
+      }
+    }
+    if (voiceStopBtn) {
+      voiceStopBtn.classList.toggle("is-hidden", voiceState === "idle");
+    }
+    if (voiceStateEl && messageOverride !== null) {
+      voiceStateEl.textContent = messageOverride;
+    }
+  };
+
+  const applyButlerAvailability = (avail) => {
+    if (!avail || typeof avail !== "object") return;
+    const prevAvailable = butlerAvailable;
+    const prevState = butlerAvailabilityState;
+    const prevMessage = butlerAvailabilityMessage;
+    butlerAvailable = Boolean(avail.available);
+    butlerAvailabilityState = String(avail.state || (butlerAvailable ? "online" : "offline"));
+    butlerAvailabilityMessage = String(avail.message || "");
+    root.dataset.butlerAvailable = butlerAvailable ? "true" : "false";
+    root.dataset.butlerAvailabilityState = butlerAvailabilityState;
+    root.dataset.butlerAvailabilityMessage = butlerAvailabilityMessage;
+    if (voiceBadgeEl) {
+      voiceBadgeEl.textContent = String(avail.label || (butlerAvailable ? "Lokaler Butler bereit" : "Lokaler Butler nicht erreichbar"));
+      voiceBadgeEl.className = `butler-availability-badge butler-availability-${butlerAvailabilityState}`;
+    }
+    if (voiceState === "idle" && voiceStateEl &&
+        (prevAvailable !== butlerAvailable || prevState !== butlerAvailabilityState || !butlerAvailable)) {
+      voiceStateEl.textContent = butlerAvailable
+        ? "Bereit für ein privates Sprachgespräch. Aufnahme startet erst nach deinem Tippen."
+        : (butlerAvailabilityMessage || "Der lokale Butler ist gerade nicht erreichbar.");
+    }
+    if (!butlerAvailable && butlerStatus && !butlerStatus.textContent) {
+      butlerStatus.textContent = butlerAvailabilityMessage;
+    } else if (butlerAvailable && butlerStatus && butlerStatus.textContent === prevMessage) {
+      butlerStatus.textContent = "";
+    }
+  };
+
+  const refreshButlerAvailability = async () => {
+    const url = root.dataset.butlerAvailabilityUrl;
+    if (!url) return butlerAvailable;
+    try {
+      const resp = await fetch(url, {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      const parsed = await parseJsonResponse(resp);
+      if (parsed.sessionExpired) {
+        if (butlerStatus) butlerStatus.textContent = "Sitzung abgelaufen – bitte neu anmelden.";
+        return false;
+      }
+      if (parsed.ok && parsed.data && parsed.data.butler_availability) {
+        applyButlerAvailability(parsed.data.butler_availability);
+        return Boolean(parsed.data.butler_availability.available);
+      }
+    } catch (_) { /* keep last known state */ }
+    return butlerAvailable;
+  };
+
+  const stopStreamTracks = (stream) => {
+    if (!stream) return;
+    stream.getTracks().forEach((t) => {
+      try { t.stop(); } catch (_) { /* ignore */ }
+    });
+  };
+
+  const cleanupRecording = (recSession) => {
+    if (!recSession) return;
+    if (recSession.timer !== null) {
+      window.clearTimeout(recSession.timer);
+      recSession.timer = null;
+    }
+    stopStreamTracks(recSession.stream);
+    recSession.stream = null;
+    if (activeRecording === recSession) {
+      activeRecording = null;
+    }
+  };
+
+  const stopAudioPlayback = () => {
+    if (activeAudioAbort) {
+      try { activeAudioAbort.abort(); } catch (_) { /* ignore */ }
+      activeAudioAbort = null;
+    }
+    if (activeAudioSource) {
+      activeAudioSource.onended = null;
+      try { activeAudioSource.stop(); } catch (_) { /* already stopped */ }
+      try { activeAudioSource.disconnect(); } catch (_) { /* ignore */ }
+      activeAudioSource = null;
+    }
+  };
+
+  const stopVoiceConversation = (reasonText = "") => {
+    const wasActive = voiceState !== "idle" || Boolean(activeRecording) ||
+      Boolean(activeAudioSource) || Boolean(activeAudioAbort) || Boolean(followupTimer) ||
+      Boolean(voiceActiveTurnId);
+    voiceSessionToken += 1;
+    voiceActiveTurnId = null;
+    voiceActiveTurnToken = null;
+    if (followupTimer) {
+      window.clearTimeout(followupTimer);
+      followupTimer = null;
+    }
+    stopAudioPlayback();
+    const recSession = activeRecording;
+    activeRecording = null;
+    if (recSession) {
+      recSession.discarded = true;
+      if (recSession.timer !== null) {
+        window.clearTimeout(recSession.timer);
+        recSession.timer = null;
+      }
+      if (recSession.recorder && recSession.recorder.state === "recording") {
+        try { recSession.recorder.stop(); } catch (_) { /* ignore */ }
+      }
+      stopStreamTracks(recSession.stream);
+      recSession.stream = null;
+      recSession.chunks.length = 0;
+    }
+    voiceState = "idle";
+    if (wasActive && reasonText) {
+      renderVoiceControls(reasonText);
+    } else if (wasActive) {
+      renderVoiceControls(
+        butlerAvailable
+          ? "Bereit für ein privates Sprachgespräch. Aufnahme startet erst nach deinem Tippen."
+          : (butlerAvailabilityMessage || "Der lokale Butler ist gerade nicht erreichbar.")
+      );
+    } else {
+      renderVoiceControls(null);
+    }
+  };
+
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") acknowledgeVisibleRead();
+    if (!isPageVisible()) {
+      stopVoiceConversation("Sprachgespräch beendet (Seitenwechsel).");
+    } else {
+      acknowledgeVisibleRead();
+    }
+  });
+  window.addEventListener("pagehide", () => {
+    stopVoiceConversation("Sprachgespräch beendet (Seitenwechsel).");
+  });
+  window.addEventListener("beforeunload", () => {
+    stopVoiceConversation("");
   });
   if (log) {
     log.addEventListener("scroll", () => {
@@ -294,20 +484,25 @@
     }, { passive: true });
   }
 
-  const setButlerOpen = (open) => {
+  const setButlerOpen = (open, { focusInput = true } = {}) => {
     if (!butlerPanel) return;
     butlerPanel.classList.toggle("is-hidden", !open);
     if (butlerToggle) butlerToggle.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open && butlerInput) butlerInput.focus();
+    if (open && focusInput && butlerInput) butlerInput.focus();
   };
 
   if (butlerToggle) {
     butlerToggle.addEventListener("click", () => {
-      setButlerOpen(butlerPanel.classList.contains("is-hidden"));
+      const opening = butlerPanel.classList.contains("is-hidden");
+      if (!opening) stopVoiceConversation("Sprachgespräch beendet.");
+      setButlerOpen(opening);
     });
   }
   if (butlerClose) {
-    butlerClose.addEventListener("click", () => setButlerOpen(false));
+    butlerClose.addEventListener("click", () => {
+      stopVoiceConversation("Sprachgespräch beendet.");
+      setButlerOpen(false);
+    });
   }
 
   // A preferred personal Dot is a client-side navigation target only.
@@ -464,6 +659,25 @@
       selectReplyBinding(replyBtn.dataset.replyClarify || "", replyBtn.dataset.replyPrompt || "");
       return;
     }
+    const playBtn = event.target.closest("[data-play-reply-audio]");
+    if (playBtn) {
+      const url = playBtn.dataset.playReplyAudio || "";
+      if (url) {
+        stopVoiceConversation("");
+        unlockAudioContext();
+        const token = voiceSessionToken;
+        playReplyAudio(url, token).then((outcome) => {
+          if (token !== voiceSessionToken) return;
+          voiceState = "idle";
+          if (!outcome.played && !outcome.stopped) {
+            renderVoiceControls("Sprachausgabe nicht verfügbar – Antwort steht als Text bereit.");
+          } else {
+            renderVoiceControls("Wiedergabe beendet.");
+          }
+        });
+      }
+      return;
+    }
     const rmBtn = event.target.closest("[data-remove-photo]");
     if (rmBtn) {
       event.preventDefault();
@@ -592,6 +806,19 @@
       article.appendChild(meta);
     }
 
+    if (turn.has_reply_audio && turn.reply_audio_url) {
+      const audioWrap = document.createElement("div");
+      audioWrap.className = "butler-turn-actions";
+      const playBtn = document.createElement("button");
+      playBtn.type = "button";
+      playBtn.className = "quiet";
+      playBtn.dataset.playReplyAudio = turn.reply_audio_url;
+      playBtn.dataset.playTurnId = turn.id;
+      playBtn.textContent = "Antwort anhören";
+      audioWrap.appendChild(playBtn);
+      article.appendChild(audioWrap);
+    }
+
     const addActionButton = (wrap, action, label, cls) => {
       const btn = document.createElement("button");
       btn.type = "button";
@@ -658,27 +885,52 @@
   const pollTurn = async (turnId, attempts = 0) => {
     if (attempts === 0 && activePollers.has(turnId)) return;
     activePollers.add(turnId);
+    const isCurrentVoiceTurn = () => (
+      voiceActiveTurnId === turnId && voiceActiveTurnToken === voiceSessionToken
+    );
     try {
-      const resp = await fetch(statusUrl(turnId), { headers: { Accept: "application/json" } });
+      const resp = await fetch(statusUrl(turnId), {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+        credentials: "same-origin",
+      });
       const parsed = await parseJsonResponse(resp);
       if (parsed.sessionExpired) {
         activePollers.delete(turnId);
+        if (isCurrentVoiceTurn()) stopVoiceConversation("Sitzung abgelaufen – bitte neu anmelden.");
         if (butlerStatus) butlerStatus.textContent = "Sitzung abgelaufen – bitte neu anmelden.";
         return;
       }
       if (!parsed.ok || !parsed.data || !parsed.data.turn) {
         activePollers.delete(turnId);
+        if (isCurrentVoiceTurn()) stopVoiceConversation("Antwortstatus konnte nicht geladen werden.");
         return;
+      }
+      if (parsed.data.butler_availability) {
+        applyButlerAvailability(parsed.data.butler_availability);
       }
       const turn = parsed.data.turn;
       upsertTurn(turn);
       if (turn.status === "pending" || turn.status === "confirmed" || turn.status === "executing") {
-        if (attempts >= 15 && butlerStatus) {
-          butlerStatus.textContent = turn.status_note || "Butler arbeitet noch (lokales Modell / Spracherkennung) – Antwort erscheint automatisch.";
+        if ((turn.status === "pending" || turn.status === "confirmed") && !butlerAvailable) {
+          const msg = turn.status_note || butlerAvailabilityMessage || "Der lokale Butler ist gerade nicht erreichbar.";
+          if (butlerStatus && (voiceState === "idle" || isCurrentVoiceTurn())) butlerStatus.textContent = msg;
+          if (isCurrentVoiceTurn()) {
+            stopVoiceConversation(msg);
+          }
+          if (attempts >= 12) {
+            activePollers.delete(turnId);
+            return;
+          }
+        } else if (attempts >= 15 && butlerStatus && (voiceState === "idle" || isCurrentVoiceTurn())) {
+          butlerStatus.textContent = turn.status_note || "Butler arbeitet noch – Antwort erscheint automatisch.";
         }
         if (attempts >= 80) {
           activePollers.delete(turnId);
-          if (butlerStatus) {
+          if (isCurrentVoiceTurn()) {
+            stopVoiceConversation("Der Butler antwortet ungewöhnlich langsam.");
+          }
+          if (butlerStatus && (voiceState === "idle" || isCurrentVoiceTurn())) {
             butlerStatus.textContent = "Der Butler antwortet ungewöhnlich langsam. Das Familiengespräch bleibt normal nutzbar.";
           }
           return;
@@ -686,15 +938,24 @@
         window.setTimeout(() => pollTurn(turnId, attempts + 1), nextPollDelay(attempts));
       } else {
         activePollers.delete(turnId);
-        if (butlerStatus) butlerStatus.textContent = "";
+        if (butlerStatus && (voiceState === "idle" || isCurrentVoiceTurn())) butlerStatus.textContent = "";
+        if (isCurrentVoiceTurn()) {
+          handleVoiceTurnFinished(turn, voiceActiveTurnToken);
+        }
       }
     } catch (_) {
       activePollers.delete(turnId);
-      if (butlerStatus) butlerStatus.textContent = "Verbindung zum Server unterbrochen – Status wird automatisch erneut geprüft.";
+      if (isCurrentVoiceTurn()) {
+        stopVoiceConversation("Verbindung zum Server unterbrochen.");
+      }
+      if (butlerStatus && (voiceState === "idle" || isCurrentVoiceTurn())) {
+        butlerStatus.textContent = "Verbindung zum Server unterbrochen – Status wird automatisch erneut geprüft.";
+      }
     }
   };
 
   const runTurnAction = async (turnId, action) => {
+    stopVoiceConversation("");
     const fd = new FormData();
     fd.append("csrfmiddlewaretoken", csrfToken());
     fd.append("action", action);
@@ -708,6 +969,9 @@
       if (parsed.sessionExpired) {
         if (butlerStatus) butlerStatus.textContent = "Sitzung abgelaufen – Aktion wurde nicht ausgeführt. Bitte neu anmelden.";
         return;
+      }
+      if (parsed.data && parsed.data.butler_availability) {
+        applyButlerAvailability(parsed.data.butler_availability);
       }
       if (!parsed.ok || !parsed.data || !parsed.data.turn) {
         const detail = (parsed.data && parsed.data.error) || "Butler-Aktion konnte nicht ausgeführt werden.";
@@ -760,6 +1024,9 @@
         if (chatStatus) chatStatus.textContent = file ? `Foto gewählt: ${file.name}` : DEFAULT_CHAT_HINT;
       }
       const data = parsed.data;
+      if (data.butler_availability) {
+        applyButlerAvailability(data.butler_availability);
+      }
       log.replaceChildren();
       if (data.messages.length === 0) {
         const p = document.createElement("p");
@@ -846,28 +1113,223 @@
     }
   };
 
-  const submitButler = async (audioBlob = null) => {
+  const extensionForMime = (mime) => {
+    const base = String(mime || "").split(";")[0].trim().toLowerCase();
+    if (base === "audio/mp4" || base === "audio/x-m4a") return "m4a";
+    if (base === "audio/aac") return "aac";
+    if (base === "audio/ogg") return "ogg";
+    if (base === "audio/wav" || base === "audio/x-wav") return "wav";
+    return "webm";
+  };
+
+  const pickRecordingMime = () => {
+    if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+      return "";
+    }
+    const candidates = [
+      "audio/webm;codecs=opus",
+      "audio/webm",
+      "audio/mp4",
+      "audio/ogg;codecs=opus",
+      "audio/ogg",
+    ];
+    for (const type of candidates) {
+      try {
+        if (MediaRecorder.isTypeSupported(type)) return type;
+      } catch (_) { /* ignore */ }
+    }
+    return "";
+  };
+
+  const unlockAudioContext = () => {
+    if (!AudioCtx) return null;
+    try {
+      if (!audioCtx || audioCtx.state === "closed") {
+        audioCtx = new AudioCtx();
+      }
+      if (audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      const silent = audioCtx.createBuffer(1, 1, 22050);
+      const src = audioCtx.createBufferSource();
+      src.buffer = silent;
+      src.connect(audioCtx.destination);
+      src.start(0);
+    } catch (_) { /* text fallback remains available */ }
+    return audioCtx;
+  };
+
+  const decodeWavBuffer = (ctx, arrayBuffer) => new Promise((resolve, reject) => {
+    try {
+      const maybePromise = ctx.decodeAudioData(arrayBuffer.slice(0), resolve, reject);
+      if (maybePromise && typeof maybePromise.then === "function") {
+        maybePromise.then(resolve, reject);
+      }
+    } catch (err) {
+      reject(err);
+    }
+  });
+
+  const playReplyAudio = async (url, token) => {
+    if (!url || !AudioCtx || token !== voiceSessionToken || !isPageVisible()) {
+      return { played: false, stopped: token !== voiceSessionToken };
+    }
+    voiceState = "playing";
+    renderVoiceControls("Butler spricht … tippe auf „Stopp“ zum Beenden.");
+    const controller = new AbortController();
+    activeAudioAbort = controller;
+    try {
+      const resp = await fetch(url, {
+        headers: { Accept: "audio/wav" },
+        cache: "no-store",
+        credentials: "same-origin",
+        signal: controller.signal,
+      });
+      if (activeAudioAbort === controller) activeAudioAbort = null;
+      if (token !== voiceSessionToken || !isPageVisible()) {
+        return { played: false, stopped: true };
+      }
+      if (!resp.ok) {
+        return { played: false, stopped: false };
+      }
+      const rawBuf = await resp.arrayBuffer();
+      if (token !== voiceSessionToken || !isPageVisible()) {
+        return { played: false, stopped: true };
+      }
+      if (!audioCtx || audioCtx.state === "closed") {
+        audioCtx = new AudioCtx();
+      }
+      if (audioCtx.state === "suspended") {
+        await audioCtx.resume();
+      }
+      const decoded = await decodeWavBuffer(audioCtx, rawBuf);
+      if (token !== voiceSessionToken || !isPageVisible()) {
+        return { played: false, stopped: true };
+      }
+      return await new Promise((resolve) => {
+        const source = audioCtx.createBufferSource();
+        source.buffer = decoded;
+        source.connect(audioCtx.destination);
+        activeAudioSource = source;
+        source.onended = () => {
+          if (activeAudioSource === source) activeAudioSource = null;
+          try { source.disconnect(); } catch (_) { /* ignore */ }
+          resolve({ played: true, stopped: token !== voiceSessionToken });
+        };
+        try {
+          source.start(0);
+        } catch (_) {
+          if (activeAudioSource === source) activeAudioSource = null;
+          resolve({ played: false, stopped: false });
+        }
+      });
+    } catch (_) {
+      if (activeAudioAbort === controller) activeAudioAbort = null;
+      return { played: false, stopped: token !== voiceSessionToken };
+    }
+  };
+
+  const handleVoiceTurnFinished = async (turn, token) => {
+    if (token !== voiceSessionToken || !isPageVisible()) {
+      return;
+    }
+    voiceActiveTurnId = null;
+    voiceActiveTurnToken = null;
+    let fallbackNote = "";
+    let audioPlayed = false;
+    if (turn.has_reply_audio && turn.reply_audio_url) {
+      const outcome = await playReplyAudio(turn.reply_audio_url, token);
+      if (token !== voiceSessionToken || outcome.stopped || !isPageVisible()) {
+        return;
+      }
+      audioPlayed = Boolean(outcome.played);
+      if (!outcome.played) {
+        fallbackNote = "Sprachausgabe nicht verfügbar – Antwort steht als Text bereit.";
+      }
+    } else if (turn.want_voice_reply && turn.status !== "failed" && turn.status !== "cancelled") {
+      fallbackNote = "Sprachausgabe derzeit nicht verfügbar – Antwort steht als Text bereit.";
+    }
+    if (token !== voiceSessionToken || !isPageVisible()) {
+      return;
+    }
+    if (turn.status === "needs_clarification" && turn.can_reply_clarify) {
+      selectReplyBinding(turn.id, (turn.reply_text || "").slice(0, 100));
+      if (!audioPlayed || !isButlerPanelVisible()) {
+        voiceState = "idle";
+        renderVoiceControls(
+          (fallbackNote ? `${fallbackNote} ` : "") +
+          "Rückfrage steht unten als Text bereit – tippe auf „Mit Butler sprechen“ oder antworte unten."
+        );
+        return;
+      }
+      voiceState = "followup";
+      renderVoiceControls(
+        "Rückfrage: nächste Aufnahme startet gleich – tippe auf „Stopp“ zum Beenden."
+      );
+      followupTimer = window.setTimeout(() => {
+        followupTimer = null;
+        if (token !== voiceSessionToken || !isPageVisible() || !isButlerPanelVisible()) {
+          stopVoiceConversation("");
+          return;
+        }
+        startVoiceRecording({ fromFollowup: true, expectedToken: token });
+      }, 1400);
+      return;
+    }
+    voiceState = "idle";
+    if (turn.status === "needs_confirmation") {
+      renderVoiceControls(
+        (fallbackNote ? `${fallbackNote} ` : "") +
+        "Bitte Vorschlag unten ausdrücklich bestätigen oder abbrechen."
+      );
+      return;
+    }
+    if (turn.status === "cancelled") {
+      renderVoiceControls("Anfrage abgebrochen.");
+      return;
+    }
+    if (turn.status === "failed") {
+      renderVoiceControls(turn.reply_text || "Anfrage konnte nicht verarbeitet werden.");
+      return;
+    }
+    renderVoiceControls(
+      fallbackNote || "Antwort fertig. Tippe auf „Mit Butler sprechen“ für eine weitere Frage."
+    );
+  };
+
+  const submitButler = async (audioBlob = null, { wantVoiceReply = false, voiceToken = null } = {}) => {
     if (!butlerForm) return;
     if (audioBlob && audioBlob.size > MAX_AUDIO_BYTES) {
+      if (voiceToken !== null && voiceToken === voiceSessionToken) {
+        stopVoiceConversation("Sprachaufnahme ist größer als 2 MB – bitte kürzer sprechen.");
+      }
       if (butlerStatus) butlerStatus.textContent = "Sprachaufnahme ist größer als 2 MB – bitte kürzer sprechen.";
       return;
     }
     if (butlerReqInput && !butlerReqInput.value) butlerReqInput.value = makeUuid();
-    const submittedSig = currentButlerSig(audioBlob);
+    const submittedSig = currentButlerSig(audioBlob, wantVoiceReply);
     butlerAttemptSig = submittedSig;
-    saveButlerDraft(audioBlob);
+    saveButlerDraft(audioBlob, wantVoiceReply);
     const submittedId = butlerReqInput ? butlerReqInput.value : "";
-    const sameAttempt = () => currentButlerSig(audioBlob) === submittedSig &&
+    const sameAttempt = () => currentButlerSig(audioBlob, wantVoiceReply) === submittedSig &&
         (!butlerReqInput || butlerReqInput.value === submittedId);
     const retainFailedRecording = () => {
-      if (audioBlob && sameAttempt()) setRetainedAudio(audioBlob);
+      if (audioBlob && sameAttempt()) setRetainedAudio(audioBlob, wantVoiceReply);
     };
     const fd = new FormData(butlerForm);
     if (audioBlob) {
       fd.delete("allow_external_public");
-      fd.append("audio", audioBlob, "aufnahme.webm");
+      const ext = extensionForMime(audioBlob.type);
+      fd.append("audio", audioBlob, `aufnahme.${ext}`);
+    }
+    if (wantVoiceReply) {
+      fd.append("want_voice_reply", "yes");
     }
     if (butlerStatus) butlerStatus.textContent = "Anfrage wird gesendet …";
+    if (voiceToken !== null && voiceToken === voiceSessionToken) {
+      voiceState = "sending";
+      renderVoiceControls("Sprachaufnahme wird übertragen …");
+    }
     try {
       const resp = await fetch(butlerForm.action, {
         method: "POST",
@@ -877,8 +1339,14 @@
       const parsed = await parseJsonResponse(resp);
       if (parsed.sessionExpired) {
         retainFailedRecording();
+        if (voiceToken !== null && voiceToken === voiceSessionToken) {
+          stopVoiceConversation("Sitzung abgelaufen – Entwurf erhalten. Bitte neu anmelden.");
+        }
         if (butlerStatus) butlerStatus.textContent = "Sitzung abgelaufen – Entwurf erhalten. Bitte neu anmelden.";
         return;
+      }
+      if (parsed.data && parsed.data.butler_availability) {
+        applyButlerAvailability(parsed.data.butler_availability);
       }
       if (parsed.status === 409) {
         if (sameAttempt()) {
@@ -889,7 +1357,10 @@
           butlerAttemptSig = audioBlob ? submittedSig : null;
           saveButlerDraft();
         }
-        if (butlerStatus) {
+        if (voiceToken !== null && voiceToken === voiceSessionToken) {
+          stopVoiceConversation("Frühere Anfrage bereits registriert – bitte bei Bedarf erneut senden.");
+        }
+        if (butlerStatus && (voiceState === "idle" || voiceToken === null || voiceToken === voiceSessionToken)) {
           butlerStatus.textContent = "Eine frühere Anfrage mit dieser Kennung wurde bereits registriert – neue Kennung vergeben, bitte bei Bedarf erneut senden.";
         }
         return;
@@ -897,14 +1368,19 @@
       if (!parsed.ok || !parsed.data || !parsed.data.turn || typeof parsed.data.turn.id !== "string") {
         retainFailedRecording();
         const msg = (parsed.data && parsed.data.error) || "Anfrage konnte nicht bestätigt werden – Entwurf erhalten.";
-        if (butlerStatus) butlerStatus.textContent = msg;
+        if (voiceToken !== null && voiceToken === voiceSessionToken) {
+          stopVoiceConversation(msg);
+        }
+        if (butlerStatus && (voiceState === "idle" || voiceToken === null || voiceToken === voiceSessionToken)) {
+          butlerStatus.textContent = msg;
+        }
         return;
       }
       // An older successful response may still be displayed, but can never
       // overwrite an already edited or concurrently submitted newer draft.
       if (sameAttempt()) {
         butlerAttemptSig = null;
-        setRetainedAudio(null);
+        setRetainedAudio(null, false);
         if (butlerPublicOpt) butlerPublicOpt.checked = false;
         clearContext();
         clearReplyBinding();
@@ -912,20 +1388,38 @@
         if (butlerInput) butlerInput.value = "";
         dropDraft(butlerDraftKey);
       }
-      upsertTurn(parsed.data.turn);
-      pollTurn(parsed.data.turn.id, 0);
+      const turn = parsed.data.turn;
+      upsertTurn(turn);
+      const isLiveVoice = voiceToken !== null && voiceToken === voiceSessionToken && isPageVisible();
+      if (isLiveVoice) {
+        voiceActiveTurnId = turn.id;
+        voiceActiveTurnToken = voiceToken;
+        voiceState = "processing";
+        renderVoiceControls("Butler verarbeitet deine Sprachnachricht …");
+      }
+      if (turn.status === "pending" || turn.status === "confirmed" || turn.status === "executing") {
+        pollTurn(turn.id, 0);
+      } else if (isLiveVoice) {
+        handleVoiceTurnFinished(turn, voiceToken);
+      }
     } catch (_) {
       retainFailedRecording();
-      if (butlerStatus) butlerStatus.textContent = "Verbindung unterbrochen – Entwurf erhalten, erneut senden möglich.";
+      if (voiceToken !== null && voiceToken === voiceSessionToken) {
+        stopVoiceConversation("Verbindung unterbrochen – Aufnahme erhalten, erneut senden möglich.");
+      }
+      if (butlerStatus && (voiceState === "idle" || voiceToken === voiceSessionToken)) {
+        butlerStatus.textContent = "Verbindung unterbrochen – Entwurf erhalten, erneut senden möglich.";
+      }
     }
   };
 
   if (butlerForm) {
     butlerForm.addEventListener("submit", (event) => {
       event.preventDefault();
+      stopVoiceConversation("");
       // "Fragen" submits only the current typed draft. The explicit retry
       // button is the only way to resend an unchanged failed recording.
-      setRetainedAudio(null);
+      setRetainedAudio(null, false);
       saveButlerDraft();
       submitButler();
     });
@@ -933,70 +1427,170 @@
 
   if (butlerRetryAudio) {
     butlerRetryAudio.addEventListener("click", () => {
-      if (retainedAudioBlob) submitButler(retainedAudioBlob);
+      if (retainedAudioBlob) {
+        let token = null;
+        if (retainedAudioVoiceReply) {
+          stopVoiceConversation("");
+          unlockAudioContext();
+          token = voiceSessionToken;
+        }
+        submitButler(retainedAudioBlob, { wantVoiceReply: retainedAudioVoiceReply, voiceToken: token });
+      }
     });
   }
 
-  // Push-to-talk local voice recording: never leaves the microphone open.
-  if (butlerMic) {
-    let recorder = null;
+  const startVoiceRecording = async ({ fromFollowup = false, expectedToken = null } = {}) => {
+    if (!isPageVisible() || !isButlerPanelVisible()) {
+      stopVoiceConversation(isPageVisible() ? "" : "Sprachgespräch beendet (Seitenwechsel).");
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
+      stopVoiceConversation("Sprachaufnahme wird in diesem Browser nicht unterstützt. Du kannst unten eintippen.");
+      if (butlerStatus) butlerStatus.textContent = "Sprachaufnahme wird in diesem Browser nicht unterstützt.";
+      return;
+    }
+    const token = expectedToken !== null ? expectedToken : voiceSessionToken;
+    if (token !== voiceSessionToken) return;
+    let checkedOffline = false;
+    if (!butlerAvailable) {
+      checkedOffline = true;
+      voiceState = "checking";
+      renderVoiceControls("Prüfe Erreichbarkeit des lokalen Butlers …");
+      const online = await refreshButlerAvailability();
+      if (token !== voiceSessionToken || !isPageVisible() || !isButlerPanelVisible()) return;
+      if (!online) {
+        stopVoiceConversation(butlerAvailabilityMessage || "Der lokale Butler ist gerade nicht erreichbar.");
+        return;
+      }
+    }
+    voiceState = "starting";
+    renderVoiceControls("Mikrofon wird geöffnet …");
     let stream = null;
-    let chunks = [];
-    let stopTimer = null;
-
-    const releaseMic = () => {
-      if (stopTimer) {
-        window.clearTimeout(stopTimer);
-        stopTimer = null;
-      }
-      if (stream) {
-        stream.getTracks().forEach((t) => t.stop());
-        stream = null;
-      }
-      butlerMic.setAttribute("aria-pressed", "false");
-      butlerMic.textContent = "Sprechen";
-    };
-
-    butlerMic.addEventListener("click", async () => {
-      if (recorder && recorder.state === "recording") {
-        recorder.stop();
-        return;
-      }
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === "undefined") {
-        if (butlerStatus) butlerStatus.textContent = "Sprachaufnahme wird in diesem Browser nicht unterstützt.";
-        return;
-      }
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (_) {
+      if (token !== voiceSessionToken) return;
+      const msg = checkedOffline
+        ? "Lokaler Butler ist wieder bereit – bitte erneut auf „Mit Butler sprechen“ tippen."
+        : fromFollowup
+          ? "Tippe auf „Mit Butler sprechen“, um auf die Rückfrage zu antworten."
+          : "Mikrofon nicht freigegeben – du kannst die Anfrage unten eintippen.";
+      stopVoiceConversation(msg);
+      if (butlerStatus) butlerStatus.textContent = msg;
+      return;
+    }
+    if (token !== voiceSessionToken || !isPageVisible() || !isButlerPanelVisible()) {
+      stopStreamTracks(stream);
+      return;
+    }
+    let recInstance = null;
+    try {
+      const preferredMime = pickRecordingMime();
+      recInstance = preferredMime ? new MediaRecorder(stream, { mimeType: preferredMime }) : new MediaRecorder(stream);
+    } catch (_) {
       try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        chunks = [];
-        recorder = new MediaRecorder(stream);
-        recorder.addEventListener("dataavailable", (e) => {
-          if (e.data && e.data.size > 0) chunks.push(e.data);
-        });
-        recorder.addEventListener("stop", () => {
-          const mime = (recorder && recorder.mimeType) || "audio/webm";
-          const blob = new Blob(chunks, { type: mime });
-          recorder = null;
-          releaseMic();
-          if (blob.size > 0) {
-            setRetainedAudio(null);
-            if (butlerReqInput) butlerReqInput.value = makeUuid();
-            butlerAttemptSig = null;
-            submitButler(blob);
-          }
-        });
-        recorder.start();
-        butlerMic.setAttribute("aria-pressed", "true");
-        butlerMic.textContent = "Stopp";
-        if (butlerStatus) butlerStatus.textContent = "Aufnahme läuft … erneut tippen zum Senden.";
-        stopTimer = window.setTimeout(() => {
-          if (recorder && recorder.state === "recording") recorder.stop();
-        }, 45000);
-      } catch (_) {
-        releaseMic();
-        if (butlerStatus) butlerStatus.textContent = "Mikrofon nicht freigegeben.";
+        recInstance = new MediaRecorder(stream);
+      } catch (__) {
+        stopStreamTracks(stream);
+        stopVoiceConversation("Sprachaufnahme konnte nicht gestartet werden.");
+        return;
+      }
+    }
+    // Per-recorder isolated state prevents a late dataavailable/stop event from
+    // mixing chunks or terminating a newly started stream or timer.
+    const recSession = {
+      recorder: recInstance,
+      stream,
+      chunks: [],
+      timer: null,
+      discarded: false,
+      token,
+    };
+    activeRecording = recSession;
+    recInstance.addEventListener("dataavailable", (e) => {
+      if (recSession.discarded || recSession.token !== voiceSessionToken || activeRecording !== recSession) {
+        return;
+      }
+      if (e.data && e.data.size > 0) recSession.chunks.push(e.data);
+    });
+    recInstance.addEventListener("stop", () => {
+      const isCurrent = !recSession.discarded && recSession.token === voiceSessionToken && activeRecording === recSession;
+      const mime = (recInstance && recInstance.mimeType) || "audio/webm";
+      const chunksCopy = isCurrent ? recSession.chunks.slice() : [];
+      recSession.chunks.length = 0;
+      cleanupRecording(recSession);
+      if (!isCurrent || !isPageVisible()) {
+        return;
+      }
+      const blob = new Blob(chunksCopy, { type: mime });
+      if (blob.size > 0) {
+        setRetainedAudio(null, false);
+        if (butlerReqInput) butlerReqInput.value = makeUuid();
+        butlerAttemptSig = null;
+        submitButler(blob, { wantVoiceReply: true, voiceToken: recSession.token });
+      } else {
+        stopVoiceConversation("Aufnahme war leer – bitte erneut tippen und sprechen.");
       }
     });
+    try {
+      recInstance.start();
+    } catch (_) {
+      recSession.discarded = true;
+      cleanupRecording(recSession);
+      stopVoiceConversation("Sprachaufnahme konnte nicht gestartet werden.");
+      return;
+    }
+    voiceState = "recording";
+    renderVoiceControls("Aufnahme läuft … tippe auf „Antwort anfordern“ oder auf „Stopp“.");
+    if (butlerStatus) butlerStatus.textContent = "Aufnahme läuft …";
+    recSession.timer = window.setTimeout(() => {
+      recSession.timer = null;
+      if (
+        !recSession.discarded &&
+        activeRecording === recSession &&
+        recSession.token === voiceSessionToken &&
+        recInstance.state === "recording"
+      ) {
+        recInstance.stop();
+      }
+    }, 45000);
+  };
+
+  if (voiceStopBtn) {
+    voiceStopBtn.addEventListener("click", () => {
+      stopVoiceConversation("Sprachgespräch beendet.");
+      if (butlerStatus) butlerStatus.textContent = "";
+    });
+  }
+
+  // Unified explicit voice conversation button: never starts recording silently.
+  if (butlerMic) {
+    butlerMic.addEventListener("click", () => {
+      if (
+        voiceState === "recording" &&
+        activeRecording &&
+        activeRecording.recorder &&
+        activeRecording.recorder.state === "recording"
+      ) {
+        activeRecording.recorder.stop();
+        return;
+      }
+      if (voiceState !== "idle") {
+        return;
+      }
+      setButlerOpen(true, { focusInput: false });
+      stopVoiceConversation("");
+      unlockAudioContext();
+      startVoiceRecording({ fromFollowup: false, expectedToken: voiceSessionToken });
+    });
+  }
+
+  if (root.dataset.butlerVoice === "1" && butlerMic) {
+    setButlerOpen(true, { focusInput: false });
+    if (butlerAvailable && voiceStateEl) {
+      voiceStateEl.textContent = "Tippe auf „Mit Butler sprechen“, um die Aufnahme zu starten.";
+    }
+    butlerMic.focus();
   }
 
   const resumeOpenTurns = () => {

@@ -2,6 +2,7 @@
 import base64
 from datetime import timedelta
 import importlib.util
+import io
 from io import StringIO
 import json
 from pathlib import Path
@@ -10,6 +11,7 @@ from time import sleep
 from unittest import skipUnless
 from unittest.mock import patch
 from uuid import uuid4
+import wave
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -24,7 +26,8 @@ from . import documents as docs
 from .calendar_devices import issue_device, revoke_device
 from .changes import render_changes
 from .chat import (
-    OperationConflict, cancel_butler_turn, confirm_butler_turn, create_butler_turn, mark_read_through,
+    BUTLER_HEARTBEAT_TTL, ButlerUnavailableError, OperationConflict, butler_availability,
+    cancel_butler_turn, confirm_butler_turn, create_butler_turn, mark_read_through,
     post_message, unread_count,
 )
 from .models import (
@@ -42,6 +45,16 @@ PNG_1X1 = (
 
 def _basic(login, secret):
     return "Basic " + base64.b64encode(f"{login}:{secret}".encode()).decode()
+
+
+def _sample_wav(frames=220, rate=22050):
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(rate)
+        wf.writeframes(b"\x01\x00" * frames)
+    return buf.getvalue()
 
 
 class _HttpsClient(Client):
@@ -87,6 +100,17 @@ class FamilyChatAndButlerTests(TestCase):
         assert self.c_alex.login(username="alex_syn", password="Password123!")
         assert self.c_nicole.login(username="nicole_syn", password="Password123!")
         assert self.c_other.login(username="fremd_syn", password="Password123!")
+
+    def test_0026_turn_insert_after_voice_migration(self):
+        from django.db import connection
+        from django.db.migrations.executor import MigrationExecutor
+
+        old = MigrationExecutor(connection).loader.project_state([("planner", "0026_family_chat_and_butler")])
+        old_turn = old.apps.get_model("planner", "ButlerTurn")
+        row = old_turn.objects.create(household_id=self.h1.pk, member_id=self.alex.pk, input_text="Hallo")
+        current = ButlerTurn.objects.get(pk=row.pk)
+        self.assertEqual(current.reply_audio_mime, "")
+        self.assertFalse(current.want_voice_reply)
 
     def test_human_chat_notifications_off_by_default_request_id_and_monotonic_read(self):
         self.assertFalse(self.nicole.notify_chat)
@@ -364,9 +388,55 @@ class FamilyChatAndButlerTests(TestCase):
             "audio": too_big,
         }, HTTP_ACCEPT="application/json").status_code, 400)
 
-        # M4 / Dot #6: Audio SHA-256 is part of request_id identity (even after audio_data is scrubbed)!
+        # Without an authorized, freshly polling Butler worker, no silent PENDING turn is created.
         req_id = str(uuid4())
         clip_bytes = b"OggS-1500kb-" + (b"a" * (1500 * 1024))
+        offline_ask = self.c_alex.post(reverse("butler_ask", args=[self.h1.id]), {
+            "input_text": "Mach daraus eine Aufgabe", "context_message_id": str(m_shared.id),
+            "audio": SimpleUploadedFile("clip.webm", clip_bytes, content_type="audio/webm"),
+            "request_id": req_id,
+        }, HTTP_ACCEPT="application/json")
+        self.assertEqual(offline_ask.status_code, 503)
+        self.assertFalse(offline_ask.json()["butler_availability"]["available"])
+        self.assertEqual(ButlerTurn.objects.count(), 0)
+
+        alex_login, alex_secret = issue_device(self.alex_u, self.alex.pk, "Alter Familienweber",
+                                               scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        nic_login, nic_secret = issue_device(self.nicole_u, self.nicole.pk, "Nicoles Butler",
+                                             scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        api = _https_client()
+        self.assertEqual(api.get(reverse("butler_pending"),
+                                 HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).status_code, 403)
+        self.assertEqual(api.get(reverse("calendar_assistant"),
+                                 HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).status_code, 200)
+        # Regular calendar_assistant access never counts as a Butler heartbeat.
+        self.assertFalse(butler_availability(self.alex)["available"])
+
+        alex_dev = CalendarDevice.objects.get(member=self.alex, scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        nic_dev = CalendarDevice.objects.get(member=self.nicole, scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        self.c_alex.post(reverse("calendar_devices", args=[self.h1.id]), {
+            "action": "butler_grant", "device_id": str(alex_dev.pk), "enabled": "1",
+        })
+        ButlerDeviceGrant.objects.create(device=nic_dev)
+        # A newly granted device without a real worker poll is still not reachable.
+        self.assertFalse(butler_availability(self.alex)["available"])
+        self.assertEqual(self.c_alex.post(reverse("butler_ask", args=[self.h1.id]), {
+            "input_text": "Noch ohne Poll",
+        }, HTTP_ACCEPT="application/json").status_code, 503)
+        self.assertEqual(ButlerTurn.objects.count(), 0)
+
+        # Nicole's worker poll only activates Nicole, never Alex.
+        self.assertEqual(api.get(reverse("butler_pending"),
+                                 HTTP_AUTHORIZATION=_basic(nic_login, nic_secret)).json()["turns"], [])
+        self.assertTrue(butler_availability(self.nicole)["available"])
+        self.assertFalse(butler_availability(self.alex)["available"])
+
+        # Alex's worker poll activates Alex's Butler grant.
+        self.assertEqual(api.get(reverse("butler_pending"),
+                                 HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).json()["turns"], [])
+        self.assertTrue(butler_availability(self.alex)["available"])
+
+        # M4 / Dot #6: Audio SHA-256 is part of request_id identity (even after audio_data is scrubbed)!
         audio1 = SimpleUploadedFile("clip.webm", clip_bytes, content_type="audio/webm")
         ask = self.c_alex.post(reverse("butler_ask", args=[self.h1.id]), {
             "input_text": "Mach daraus eine Aufgabe", "context_message_id": str(m_shared.id),
@@ -403,23 +473,6 @@ class FamilyChatAndButlerTests(TestCase):
         self.assertEqual(self.c_nicole.get(reverse("butler_turn_status", args=[self.h1.id, turn_id])).status_code, 404)
         self.assertEqual(self.c_nicole.post(reverse("butler_turn_action", args=[self.h1.id, turn_id]),
                                             {"action": "share"}).status_code, 404)
-
-        alex_login, alex_secret = issue_device(self.alex_u, self.alex.pk, "Alter Familienweber",
-                                               scope=CalendarDevice.Scope.FULL_ASSISTANT)
-        nic_login, nic_secret = issue_device(self.nicole_u, self.nicole.pk, "Nicoles Butler",
-                                             scope=CalendarDevice.Scope.FULL_ASSISTANT)
-        api = _https_client()
-        self.assertEqual(api.get(reverse("butler_pending"),
-                                 HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).status_code, 403)
-        self.assertEqual(api.get(reverse("calendar_assistant"),
-                                 HTTP_AUTHORIZATION=_basic(alex_login, alex_secret)).status_code, 200)
-
-        alex_dev = CalendarDevice.objects.get(member=self.alex, scope=CalendarDevice.Scope.FULL_ASSISTANT)
-        nic_dev = CalendarDevice.objects.get(member=self.nicole, scope=CalendarDevice.Scope.FULL_ASSISTANT)
-        self.c_alex.post(reverse("calendar_devices", args=[self.h1.id]), {
-            "action": "butler_grant", "device_id": str(alex_dev.pk), "enabled": "1",
-        })
-        ButlerDeviceGrant.objects.create(device=nic_dev)
 
         self.assertEqual(api.get(reverse("butler_pending"),
                                  HTTP_AUTHORIZATION=_basic(nic_login, nic_secret)).json()["turns"], [])
@@ -522,6 +575,7 @@ class FamilyChatAndButlerTests(TestCase):
             self.assertIsNone(turn.audio_data)
             self.assertIsNone(turn.pending_action)
         self.assertFalse(ButlerDeviceGrant.objects.exists())
+        self.assertFalse(butler_availability(self.alex)["available"])
         # Restore also ends existing browser sessions: the old session is sent to login.
         stale = self.c_alex.post(reverse("butler_turn_action", args=[self.h1.id, t_confirm.id]),
                                  {"action": "confirm"}, HTTP_ACCEPT="application/json")
@@ -531,6 +585,265 @@ class FamilyChatAndButlerTests(TestCase):
         after_conf = self.c_alex.post(reverse("butler_turn_action", args=[self.h1.id, t_confirm.id]),
                                       {"action": "confirm"}, HTTP_ACCEPT="application/json")
         self.assertEqual(after_conf.json()["turn"]["status"], "cancelled")
+
+    def test_butler_liveness_outage_revocation_offline_confirm_and_reconnect_discard(self):
+        # Chat UI renders the unified mobile voice button, keeps personal Dot choice intact,
+        # and uses plain German labels without a technical model litany.
+        page = self.c_alex.get(reverse("dashboard", args=[self.h1.id]) + "?section=chat")
+        self.assertEqual(page.status_code, 200)
+        html = page.content.decode("utf-8")
+        self.assertIn("data-voice-toggle", html)
+        self.assertIn("data-voice-stop", html)
+        self.assertIn("data-butler-availability-badge", html)
+        self.assertIn("data-assistant-choice", html)
+        self.assertIn("data-assistant-link", html)
+        for model_name in ("Parakeet", "Qwen", "Piper"):
+            self.assertNotIn(model_name, html)
+
+        # Human chat works completely even when Butler is not configured/offline.
+        human_msg = self.c_alex.post(reverse("chat_send", args=[self.h1.id]), {
+            "body": "Menschlicher Chat ohne Butler", "request_id": str(uuid4()),
+        }, HTTP_ACCEPT="application/json")
+        self.assertEqual(human_msg.status_code, 201)
+        avail_resp = self.c_alex.get(reverse("butler_availability_status", args=[self.h1.id]))
+        self.assertEqual(avail_resp.status_code, 200)
+        self.assertFalse(avail_resp.json()["butler_availability"]["available"])
+        self.assertEqual(avail_resp.json()["butler_availability"]["state"], "not_configured")
+
+        login, secret = issue_device(self.alex_u, self.alex.pk, "Heim-PC Butler",
+                                     scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        dev = CalendarDevice.objects.get(member=self.alex, scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        grant = ButlerDeviceGrant.objects.create(device=dev)
+        api = _https_client()
+        auth = {"HTTP_AUTHORIZATION": _basic(login, secret)}
+        self.assertEqual(api.get(reverse("butler_pending"), **auth).status_code, 200)
+        self.assertTrue(butler_availability(self.alex)["available"])
+
+        # Active confirmation turn + queued pending/confirmed/executing turns before simulated outage.
+        t_pending, _ = create_butler_turn(self.alex, input_text="Wartende Anfrage", request_id=uuid4())
+        op_id = uuid4()
+        t_confirm = ButlerTurn.objects.create(
+            household=self.h1, member=self.alex, status=ButlerTurn.Status.NEEDS_CONFIRMATION,
+            input_text="Milch", reply_text="Bestätigen?",
+            pending_action={"mode": "confirm", "summary": "Milch", "payload": {"operation_id": str(op_id)}},
+        )
+        t_confirmed = ButlerTurn.objects.create(
+            household=self.h1, member=self.alex, status=ButlerTurn.Status.CONFIRMED,
+            input_text="Brot", reply_text="Bestätigt",
+            pending_action={"mode": "confirm", "summary": "Brot", "payload": {"operation_id": str(uuid4())}},
+        )
+        exec_op = uuid4()
+        t_executing = ButlerTurn.objects.create(
+            household=self.h1, member=self.alex, status=ButlerTurn.Status.EXECUTING,
+            input_text="Butter", executed_operation_id=exec_op,
+            pending_action={"mode": "confirm", "summary": "Butter",
+                            "payload": {"kind": "shopping", "action": "create", "operation_id": str(exec_op),
+                                        "visibility": "shared", "fields": {"title": "Butter"}}},
+        )
+
+        # Simulate stale poll (worker down beyond heartbeat TTL).
+        stale_ts = timezone.now() - BUTLER_HEARTBEAT_TTL - timedelta(seconds=5)
+        ButlerDeviceGrant.objects.filter(pk=grant.pk).update(last_polled_at=stale_ts)
+        self.assertFalse(butler_availability(self.alex)["available"])
+        self.assertEqual(butler_availability(self.alex)["state"], "offline")
+
+        # Non-poll Butler endpoints (detail, bind, audio, reply-audio, result) MUST NEVER
+        # refresh last_polled_at or bypass the outage reconnect check!
+        self.assertEqual(api.get(reverse("butler_turn_detail", args=[t_pending.pk]), **auth).status_code, 200)
+        self.assertEqual(api.get(reverse("butler_turn_audio", args=[t_pending.pk]), **auth).status_code, 404)
+        self.assertEqual(api.post(
+            reverse("butler_turn_bind", args=[t_pending.pk]),
+            data=json.dumps({"pending_action": {
+                "mode": "execute", "summary": "Test", "payload": {"operation_id": str(uuid4())},
+            }}),
+            content_type="application/json", **auth,
+        ).status_code, 200)
+        self.assertEqual(api.post(
+            reverse("butler_turn_reply_audio_upload", args=[t_pending.pk]),
+            data=_sample_wav(), content_type="audio/wav", **auth,
+        ).status_code, 409)
+        t_nonpoll = ButlerTurn.objects.create(
+            household=self.h1, member=self.alex, status=ButlerTurn.Status.PENDING,
+            input_text="Nicht-Poll-Result-Test",
+        )
+        self.assertEqual(api.post(
+            reverse("butler_turn_result", args=[t_nonpoll.pk]),
+            data=json.dumps({"status": "completed", "reply_text": "Antwort ohne Poll"}),
+            content_type="application/json", **auth,
+        ).status_code, 200)
+        grant.refresh_from_db()
+        self.assertEqual(grant.last_polled_at, stale_ts)
+        self.assertFalse(butler_availability(self.alex)["available"])
+
+        # Invalid query parameters on /pending/ are rejected (400) without updating last_polled_at.
+        self.assertEqual(api.get(reverse("butler_pending") + "?heartbeat=0", **auth).status_code, 400)
+        self.assertEqual(api.get(reverse("butler_pending") + "?extra=1", **auth).status_code, 400)
+        grant.refresh_from_db()
+        self.assertEqual(grant.last_polled_at, stale_ts)
+
+        # New ask returns 503 immediately and creates zero new turns.
+        before_count = ButlerTurn.objects.count()
+        self.assertEqual(self.c_alex.post(reverse("butler_ask", args=[self.h1.id]), {
+            "input_text": "Darf nicht still warten",
+        }, HTTP_ACCEPT="application/json").status_code, 503)
+        self.assertEqual(ButlerTurn.objects.count(), before_count)
+
+        # Read-only turn status reports outage quickly without mutating DB.
+        st = self.c_alex.get(reverse("butler_turn_status", args=[self.h1.id, t_pending.pk])).json()
+        self.assertFalse(st["butler_availability"]["available"])
+        self.assertTrue(st["turn"]["status_note"])
+        t_pending.refresh_from_db()
+        self.assertEqual(t_pending.status, ButlerTurn.Status.PENDING)
+
+        # Confirming while Butler is offline returns 503 and does NOT queue CONFIRMED; Cancel still works!
+        offline_confirm = self.c_alex.post(reverse("butler_turn_action", args=[self.h1.id, t_confirm.pk]),
+                                           {"action": "confirm"}, HTTP_ACCEPT="application/json")
+        self.assertEqual(offline_confirm.status_code, 503)
+        t_confirm.refresh_from_db()
+        self.assertEqual(t_confirm.status, ButlerTurn.Status.NEEDS_CONFIRMATION)
+        offline_cancel = self.c_alex.post(reverse("butler_turn_action", args=[self.h1.id, t_confirm.pk]),
+                                          {"action": "cancel"}, HTTP_ACCEPT="application/json")
+        self.assertEqual(offline_cancel.status_code, 200)
+        self.assertEqual(offline_cancel.json()["turn"]["status"], "cancelled")
+
+        # When worker reconnects after outage, unexecuted PENDING & CONFIRMED are discarded,
+        # never silently executed later; EXECUTING stays intact for receipt reconciliation!
+        reconnect = api.get(reverse("butler_pending"), **auth)
+        self.assertEqual(reconnect.status_code, 200)
+        returned_ids = [row["id"] for row in reconnect.json()["turns"]]
+        self.assertEqual(returned_ids, [str(t_executing.pk)])
+        t_pending.refresh_from_db()
+        t_confirmed.refresh_from_db()
+        t_executing.refresh_from_db()
+        self.assertEqual(t_pending.status, ButlerTurn.Status.FAILED)
+        self.assertEqual(t_confirmed.status, ButlerTurn.Status.FAILED)
+        self.assertEqual(t_executing.status, ButlerTurn.Status.EXECUTING)
+
+        # Removing grant or revoking device immediately marks Butler unavailable even with fresh poll.
+        self.assertTrue(butler_availability(self.alex)["available"])
+        # Heartbeat-only poll keeps a second member online without fetching or discarding confirmed turns.
+        nic_login, nic_secret = issue_device(self.nicole_u, self.nicole.pk, "Nicoles Butler",
+                                             scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        nic_dev = CalendarDevice.objects.get(member=self.nicole, scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        nic_grant = ButlerDeviceGrant.objects.create(device=nic_dev, last_polled_at=timezone.now())
+        nic_auth = {"HTTP_AUTHORIZATION": _basic(nic_login, nic_secret)}
+        nic_confirmed = ButlerTurn.objects.create(
+            household=self.h1, member=self.nicole, status=ButlerTurn.Status.CONFIRMED,
+            input_text="Hafermilch", reply_text="Bestätigen?",
+            pending_action={"mode": "confirm", "summary": "Hafermilch", "payload": {"operation_id": str(uuid4())}},
+        )
+        # Advance near TTL (45s ago) and send heartbeat-only poll while another member is busy.
+        ButlerDeviceGrant.objects.filter(pk=nic_grant.pk).update(
+            last_polled_at=timezone.now() - timedelta(seconds=45)
+        )
+        hb = api.get(reverse("butler_pending") + "?heartbeat=1", **nic_auth)
+        self.assertEqual(hb.status_code, 200)
+        self.assertEqual(hb.json(), {"schema_version": 1, "heartbeat": True})
+        self.assertTrue(butler_availability(self.nicole)["available"])
+        nic_confirmed.refresh_from_db()
+        self.assertEqual(nic_confirmed.status, ButlerTurn.Status.CONFIRMED)
+        # Next regular poll still picks up Nicole's confirmed turn intact!
+        nic_poll = api.get(reverse("butler_pending"), **nic_auth)
+        self.assertEqual([row["id"] for row in nic_poll.json()["turns"]], [str(nic_confirmed.pk)])
+
+        self.c_alex.post(reverse("calendar_devices", args=[self.h1.id]), {
+            "action": "butler_grant", "device_id": str(dev.pk), "enabled": "0",
+        })
+        self.assertFalse(butler_availability(self.alex)["available"])
+        self.assertEqual(api.get(reverse("butler_pending") + "?heartbeat=1", **auth).status_code, 403)
+        ButlerDeviceGrant.objects.create(device=dev, last_polled_at=timezone.now())
+        self.assertTrue(butler_availability(self.alex)["available"])
+        revoke_device(self.alex_u, login)
+        self.assertFalse(butler_availability(self.alex)["available"])
+        self.assertEqual(api.get(reverse("butler_pending") + "?heartbeat=1", **auth).status_code, 401)
+        with self.assertRaises(ButlerUnavailableError):
+            create_butler_turn(self.alex, input_text="Nach Widerruf")
+
+    def test_upgrade_digest_compat_reply_audio_ttl_without_poll_and_deferred_blobs(self):
+        import hashlib
+        from .chat import member_butler_turns
+
+        login, secret = issue_device(self.alex_u, self.alex.pk, "Butler Alex",
+                                     scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        dev = CalendarDevice.objects.get(member=self.alex, scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        ButlerDeviceGrant.objects.create(device=dev, last_polled_at=timezone.now())
+
+        # 1. Pre-upgrade digest (without voice_reply key) replays 200 for want_voice_reply=False,
+        # and conflicts 409 when flipped to want_voice_reply=True.
+        req_id = uuid4()
+        legacy_canonical = json.dumps({
+            "v": 1, "text": "Alte Anfrage", "context_id": "", "external": False,
+            "audio_mime": "", "audio_sha256": "", "reply_to": "",
+        }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        legacy_digest = hashlib.sha256(legacy_canonical.encode("utf-8")).hexdigest()
+        existing = ButlerTurn.objects.create(
+            household=self.h1, member=self.alex, request_id=req_id,
+            payload_sha256=legacy_digest, status=ButlerTurn.Status.PENDING,
+            input_text="Alte Anfrage", want_voice_reply=False,
+        )
+        replay = self.c_alex.post(reverse("butler_ask", args=[self.h1.id]), {
+            "input_text": "Alte Anfrage", "request_id": str(req_id),
+        }, HTTP_ACCEPT="application/json")
+        self.assertEqual(replay.status_code, 200)
+        self.assertTrue(replay.json()["replayed"])
+        self.assertEqual(replay.json()["turn"]["id"], str(existing.pk))
+        flipped = self.c_alex.post(reverse("butler_ask", args=[self.h1.id]), {
+            "input_text": "Alte Anfrage", "request_id": str(req_id), "want_voice_reply": "yes",
+        }, HTTP_ACCEPT="application/json")
+        self.assertEqual(flipped.status_code, 409)
+
+        # 2. Reply audio TTL strictly enforced on GET, status JSON, and HTML display after 17 min
+        # WITHOUT any worker poll!
+        wav = _sample_wav()
+        done_turn = ButlerTurn.objects.create(
+            household=self.h1, member=self.alex, status=ButlerTurn.Status.COMPLETED,
+            input_text="Sprachfrage", reply_text="Sprachantwort", want_voice_reply=True,
+            reply_audio_data=wav, reply_audio_mime="audio/wav",
+        )
+        audio_url = reverse("butler_turn_reply_audio", args=[self.h1.id, done_turn.pk])
+        self.assertEqual(self.c_alex.get(audio_url).status_code, 200)
+
+        ButlerTurn.objects.filter(pk=done_turn.pk).update(
+            updated_at=timezone.now() - timedelta(minutes=17)
+        )
+        # No worker poll runs here!
+        self.assertEqual(self.c_alex.get(audio_url).status_code, 404)
+        st = self.c_alex.get(reverse("butler_turn_status", args=[self.h1.id, done_turn.pk])).json()["turn"]
+        self.assertFalse(st["has_reply_audio"])
+        self.assertEqual(st["reply_audio_url"], "")
+        chat_html = self.c_alex.get(reverse("dashboard", args=[self.h1.id]) + "?section=chat").content.decode("utf-8")
+        self.assertNotIn("data-play-reply-audio", chat_html)
+
+        # 3. Poll and list queries defer BLOB columns (audio_data & reply_audio_data).
+        with_audio, _ = create_butler_turn(
+            self.alex,
+            audio_upload=SimpleUploadedFile("clip.webm", b"OggS-blob", content_type="audio/webm"),
+            want_voice_reply=True,
+        )
+        listed = member_butler_turns(self.alex)
+        for row in listed:
+            self.assertIn("audio_data", row.get_deferred_fields())
+            self.assertIn("reply_audio_data", row.get_deferred_fields())
+
+        from . import butler_api as butler_api_mod
+        seen_deferred = []
+        orig_serialize = butler_api_mod._serialize_pending_turn
+
+        def spy_serialize(row):
+            seen_deferred.append(set(row.get_deferred_fields()))
+            return orig_serialize(row)
+
+        api = _https_client()
+        with patch.object(butler_api_mod, "_serialize_pending_turn", side_effect=spy_serialize):
+            resp = api.get(reverse("butler_pending"), HTTP_AUTHORIZATION=_basic(login, secret))
+        self.assertEqual(resp.status_code, 200)
+        self.assertTrue(seen_deferred)
+        for deferred in seen_deferred:
+            self.assertIn("audio_data", deferred)
+            self.assertIn("reply_audio_data", deferred)
+        by_id = {row["id"]: row for row in resp.json()["turns"]}
+        self.assertTrue(by_id[str(with_audio.pk)]["has_audio"])
+        self.assertFalse(by_id[str(existing.pk)]["has_audio"])
 
 
 @override_settings(SECURE_SSL_REDIRECT=False)
@@ -548,7 +861,8 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
             self.u_a, self.alex.pk, "Butler Alex", scope=CalendarDevice.Scope.FULL_ASSISTANT
         )
         ButlerDeviceGrant.objects.create(
-            device=CalendarDevice.objects.get(member=self.alex, scope=CalendarDevice.Scope.FULL_ASSISTANT)
+            device=CalendarDevice.objects.get(member=self.alex, scope=CalendarDevice.Scope.FULL_ASSISTANT),
+            last_polled_at=timezone.now(),
         )
 
     def _confirm_proposal(self, engine, turn):
@@ -1031,7 +1345,12 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
         self.assertEqual(Event.objects.count(), 0)
         self.assertEqual(ShoppingItem.objects.count(), 0)
 
-        # 3. Foreign member Nicole sending a date/time cannot hijack Alex's clarification draft!
+        # 3. Foreign member Nicole (even with her own separate Butler grant) cannot hijack Alex's draft!
+        issue_device(self.u_n, self.nicole.pk, "Nicoles Butler", scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        ButlerDeviceGrant.objects.create(
+            device=CalendarDevice.objects.get(member=self.nicole, scope=CalendarDevice.Scope.FULL_ASSISTANT),
+            last_polled_at=timezone.now(),
+        )
         nic_turn, _ = create_butler_turn(self.nicole, input_text="am 2027-01-06 von 10:00 bis 11:00")
         self.assertIsNone(nic_turn.pending_action)
 
@@ -1046,6 +1365,196 @@ class RealHttpButlerAtomicTests(LiveServerTestCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0].visibility, "private")
         self.assertEqual(events[0].start.isoformat(), "2027-01-06")
+
+    def test_bidirectional_voice_reply_audio_private_no_cache_no_share_and_text_fallback(self):
+        c_alex = _https_client()
+        c_nicole = _https_client()
+        c_alex.force_login(self.u_a)
+        c_nicole.force_login(self.u_n)
+        wav_bytes = _sample_wav()
+
+        class FakeTts:
+            def __init__(self, *, fail=False):
+                self.fail = fail
+                self.calls = []
+
+            def synthesize(self, text):
+                self.calls.append(text)
+                if self.fail:
+                    raise ButlerTransportError("Piper offline")
+                return wav_bytes
+
+        # 1. Voice request over existing authorized HTTPS endpoint with want_voice_reply=yes.
+        ask = c_alex.post(reverse("butler_ask", args=[self.h.pk]), {
+            "audio": SimpleUploadedFile("voice.m4a", b"ftypM4A-sample", content_type="audio/mp4"),
+            "want_voice_reply": "yes",
+            "request_id": str(uuid4()),
+        }, HTTP_ACCEPT="application/json")
+        self.assertEqual(ask.status_code, 201)
+        turn_id = ask.json()["turn"]["id"]
+        self.assertTrue(ask.json()["turn"]["want_voice_reply"])
+
+        api = ButlerApiClient(self.live_server_url, self.login_a, self.secret_a, allow_loopback_http=True)
+        tts = FakeTts()
+        engine = ButlerEngine(
+            api, llm=_StubLLM(), transcriber=lambda *args, **kwargs: "Hallo Butler", tts=tts
+        )
+        self.assertEqual(engine.poll_once(), 1)
+        self.assertEqual(len(tts.calls), 1)
+
+        st = c_alex.get(reverse("butler_turn_status", args=[self.h.pk, turn_id])).json()["turn"]
+        self.assertEqual(st["status"], "completed")
+        self.assertTrue(st["has_reply_audio"])
+        audio_url = st["reply_audio_url"]
+        self.assertTrue(audio_url)
+
+        # Reply audio is strictly private to Alex, WAV, never cached, sandboxed CSP.
+        audio_resp = c_alex.get(audio_url)
+        self.assertEqual(audio_resp.status_code, 200)
+        self.assertEqual(audio_resp["Content-Type"], "audio/wav")
+        self.assertIn("no-store", audio_resp["Cache-Control"])
+        self.assertEqual(audio_resp["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(audio_resp["Content-Security-Policy"], "sandbox; default-src 'none'")
+        self.assertEqual(audio_resp.content, wav_bytes)
+        self.assertEqual(c_nicole.get(audio_url).status_code, 404)
+
+        # Sharing into household chat shares ONLY text, never reply audio.
+        shared = c_alex.post(reverse("butler_turn_action", args=[self.h.pk, turn_id]),
+                             {"action": "share"}, HTTP_ACCEPT="application/json")
+        self.assertEqual(shared.status_code, 200)
+        self.assertNotIn("reply_audio", json.dumps(shared.json()["message"]))
+
+        # Upload validation: rejects bad content-type, invalid WAV, and non-voice turns.
+        worker = _https_client()
+        auth = {"HTTP_AUTHORIZATION": _basic(self.login_a, self.secret_a)}
+        text_turn, _ = create_butler_turn(self.alex, input_text="Nur Text", want_voice_reply=False)
+        self.assertEqual(worker.post(
+            reverse("butler_turn_reply_audio_upload", args=[text_turn.pk]),
+            data=b"not-a-wav-file" * 10, content_type="audio/wav", **auth
+        ).status_code, 400)
+        self.assertEqual(worker.post(
+            reverse("butler_turn_reply_audio_upload", args=[text_turn.pk]),
+            data=wav_bytes, content_type="audio/mpeg", **auth
+        ).status_code, 400)
+        self.assertEqual(worker.post(
+            reverse("butler_turn_reply_audio_upload", args=[text_turn.pk]),
+            data=wav_bytes, content_type="audio/wav", **auth
+        ).status_code, 409)
+        cancel_butler_turn(self.alex, text_turn.pk)
+
+        # 2. Text fallback when Wyoming-Piper fails: turn still completes cleanly without audio.
+        ask_fb = c_alex.post(reverse("butler_ask", args=[self.h.pk]), {
+            "audio": SimpleUploadedFile("voice2.webm", b"OggS-sample", content_type="audio/webm"),
+            "want_voice_reply": "yes",
+            "request_id": str(uuid4()),
+        }, HTTP_ACCEPT="application/json")
+        self.assertEqual(ask_fb.status_code, 201)
+        fb_id = ask_fb.json()["turn"]["id"]
+        engine_fb = ButlerEngine(
+            api, llm=_StubLLM(), transcriber=lambda *args, **kwargs: "Noch eine Frage", tts=FakeTts(fail=True)
+        )
+        self.assertEqual(engine_fb.poll_once(), 1)
+        fb_st = c_alex.get(reverse("butler_turn_status", args=[self.h.pk, fb_id])).json()["turn"]
+        self.assertEqual(fb_st["status"], "completed")
+        self.assertTrue(fb_st["reply_text"])
+        self.assertFalse(fb_st["has_reply_audio"])
+        self.assertEqual(c_alex.get(reverse("butler_turn_reply_audio", args=[self.h.pk, fb_id])).status_code, 404)
+
+    def test_stale_confirmation_audio_cleared_on_confirm_and_atomic_final_audio_contract(self):
+        c_alex = _https_client()
+        c_alex.force_login(self.u_a)
+        wav_confirm = _sample_wav(frames=180, rate=22050)
+        wav_done = _sample_wav(frames=260, rate=22050)
+        self.assertNotEqual(wav_confirm, wav_done)
+
+        class SequencedTts:
+            def __init__(self, responses):
+                self.responses = list(responses)
+
+            def synthesize(self, text):
+                nxt = self.responses.pop(0)
+                if isinstance(nxt, Exception):
+                    raise nxt
+                return nxt
+
+        api = ButlerApiClient(self.live_server_url, self.login_a, self.secret_a, allow_loopback_http=True)
+
+        # Case 1: Confirmation question has wav_confirm -> confirm clears it -> final TTS fails -> NO stale audio!
+        ask1 = c_alex.post(reverse("butler_ask", args=[self.h.pk]), {
+            "input_text": "Setz Milch auf die Einkaufsliste",
+            "want_voice_reply": "yes",
+            "request_id": str(uuid4()),
+        }, HTTP_ACCEPT="application/json")
+        self.assertEqual(ask1.status_code, 201)
+        t1_id = ask1.json()["turn"]["id"]
+        engine1 = ButlerEngine(
+            api, llm=_StubLLM(), tts=SequencedTts([wav_confirm, ButlerTransportError("Piper down")]),
+        )
+        self.assertEqual(engine1.poll_once(), 1)
+        t1_audio_url = reverse("butler_turn_reply_audio", args=[self.h.pk, t1_id])
+        self.assertEqual(c_alex.get(t1_audio_url).content, wav_confirm)
+
+        conf1 = c_alex.post(reverse("butler_turn_action", args=[self.h.pk, t1_id]),
+                            {"action": "confirm"}, HTTP_ACCEPT="application/json")
+        self.assertEqual(conf1.status_code, 200)
+        self.assertFalse(conf1.json()["turn"]["has_reply_audio"])
+        self.assertEqual(c_alex.get(t1_audio_url).status_code, 404)
+
+        self.assertEqual(engine1.poll_once(), 1)
+        st1 = c_alex.get(reverse("butler_turn_status", args=[self.h.pk, t1_id])).json()["turn"]
+        self.assertEqual(st1["status"], "completed")
+        self.assertFalse(st1["has_reply_audio"])
+        self.assertEqual(c_alex.get(t1_audio_url).status_code, 404)
+
+        # Case 2: Confirmation -> final TTS succeeds -> completed turn serves ONLY wav_done, never wav_confirm!
+        ask2 = c_alex.post(reverse("butler_ask", args=[self.h.pk]), {
+            "input_text": "Setz Hafermilch auf die Einkaufsliste",
+            "want_voice_reply": "yes",
+            "request_id": str(uuid4()),
+        }, HTTP_ACCEPT="application/json")
+        t2_id = ask2.json()["turn"]["id"]
+        engine2 = ButlerEngine(api, llm=_StubLLM(), tts=SequencedTts([wav_confirm, wav_done]))
+        self.assertEqual(engine2.poll_once(), 1)
+        t2_audio_url = reverse("butler_turn_reply_audio", args=[self.h.pk, t2_id])
+        self.assertEqual(c_alex.get(t2_audio_url).content, wav_confirm)
+        confirm_butler_turn(self.alex, t2_id)
+        self.assertEqual(c_alex.get(t2_audio_url).status_code, 404)
+        self.assertEqual(engine2.poll_once(), 1)
+        self.assertEqual(c_alex.get(t2_audio_url).content, wav_done)
+
+        # Case 3: Staged /reply-audio/ is unpublished until /result/ binds exact sha256;
+        # submitting /result/ without matching sha256 or as failed wipes staged audio.
+        worker = _https_client()
+        auth = {"HTTP_AUTHORIZATION": _basic(self.login_a, self.secret_a)}
+        staged_turn, _ = create_butler_turn(self.alex, input_text="Staged", want_voice_reply=True)
+        up = worker.post(reverse("butler_turn_reply_audio_upload", args=[staged_turn.pk]),
+                         data=wav_confirm, content_type="audio/wav", **auth)
+        self.assertEqual(up.status_code, 200)
+        staged_url = reverse("butler_turn_reply_audio", args=[self.h.pk, staged_turn.pk])
+        self.assertEqual(c_alex.get(staged_url).status_code, 404)
+        res_no_sha = worker.post(
+            reverse("butler_turn_result", args=[staged_turn.pk]),
+            data=json.dumps({"status": "completed", "reply_text": "Ohne Audio-Bindung"}),
+            content_type="application/json", **auth,
+        )
+        self.assertEqual(res_no_sha.status_code, 200)
+        staged_turn.refresh_from_db()
+        self.assertIsNone(staged_turn.reply_audio_data)
+        self.assertEqual(c_alex.get(staged_url).status_code, 404)
+
+        # Case 4: Atomic multipart /result/ rejects audio for FAILED status or non-voice turn (409).
+        fail_turn, _ = create_butler_turn(self.alex, input_text="Fail", want_voice_reply=True)
+        bad_fail = worker.post(
+            reverse("butler_turn_result", args=[fail_turn.pk]),
+            data={
+                "result": json.dumps({"status": "failed", "reply_text": "Fehler"}),
+                "reply_audio": SimpleUploadedFile("reply.wav", wav_done, content_type="audio/wav"),
+            },
+            **auth,
+        )
+        self.assertEqual(bad_fail.status_code, 409)
+        fail_turn.refresh_from_db()
+        self.assertIsNone(fail_turn.reply_audio_data)
 
 
 @skipUnless(connection.vendor == "postgresql", "real concurrent PostgreSQL transaction test")
@@ -1084,6 +1593,11 @@ class ConcurrentChatAndButlerTests(TransactionTestCase):
         with self.assertRaises(OperationConflict):
             post_message(member, "Konflikttext", request_id=msg_req)
 
+        issue_device(u, member.pk, "Concurrent Butler", scope=CalendarDevice.Scope.FULL_ASSISTANT)
+        ButlerDeviceGrant.objects.create(
+            device=CalendarDevice.objects.get(member=member, scope=CalendarDevice.Scope.FULL_ASSISTANT),
+            last_polled_at=timezone.now(),
+        )
         turn_req = uuid4()
         barrier2 = Barrier(2)
         turn_ids = []

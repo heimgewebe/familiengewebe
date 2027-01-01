@@ -22,20 +22,25 @@ from __future__ import annotations
 import base64
 from datetime import date, datetime, timedelta
 from http.client import HTTPException
+import io
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
-from uuid import UUID, uuid5
+from uuid import UUID, uuid4, uuid5
+import wave
 
 from .butler_intents import (
     ZONE, MODEL_TOOLS, ParsedIntent, model_proposal_to_intent, model_tool_response_to_proposal,
@@ -45,10 +50,33 @@ BUTLER_OP_NAMESPACE = UUID("6b8a2f2e-5d1c-4a9b-8f30-7c4d9e1a2b3c")
 SINGLE_LOCAL_MODEL = "nabu-qwen38-q3-text-renderer35:20261124"
 DEFAULT_LOCAL_MODELS = (SINGLE_LOCAL_MODEL,)
 DEFAULT_OLLAMA_URL = "http://127.0.0.1:11434"
+DEFAULT_PIPER_HOST = "127.0.0.1"
+DEFAULT_PIPER_PORT = 10200
+DEFAULT_WYOMING_ASR_HOST = "127.0.0.1"
+DEFAULT_WYOMING_ASR_PORT = 10300
+DEFAULT_WYOMING_ASR_LANGUAGE = "de"
+DEFAULT_FFMPEG_PATH = Path.home() / ".local" / "state" / "heimgewebe" / "asr" / "native-runtime" / "bin" / "ffmpeg"
 DEFAULT_ASR_CMD = (sys.executable, str(Path.home() / "repos" / "asr" / "scripts" / "asr_engine.py"))
 DEFAULT_PUBLIC_ADVICE_CMD = (sys.executable, "-I", str(Path.home() / "repos" / "heim-pc" / "scripts" / "heimgewebe_openai.py"))
 MAX_RESPONSE_BYTES = 1024 * 1024
 MAX_AUDIO_BYTES = 2 * 1024 * 1024
+MAX_REPLY_AUDIO_BYTES = 1536 * 1024
+MAX_TTS_TEXT_CHARS = 340
+TTS_TRUNCATION_NOTE = "Weitere Details stehen im Text."
+WYOMING_ASR_RATE = 16000
+WYOMING_ASR_CHANNELS = 1
+WYOMING_ASR_WIDTH = 2
+WYOMING_ASR_CHUNK_BYTES = 3200
+MAX_ASR_AUDIO_SECONDS = 60
+ALLOWED_ASR_MIMES = frozenset({
+    "audio/webm", "video/webm", "audio/ogg", "audio/mp4", "audio/x-m4a",
+    "audio/aac", "audio/mpeg", "audio/wav", "audio/x-wav", "audio/flac",
+})
+DEFAULT_HEARTBEAT_INTERVAL = 20.0
+DEFAULT_HEARTBEAT_MAX_DURATION = 180.0
+MAX_WYOMING_HEADER_BYTES = 16384
+MAX_WYOMING_DATA_BYTES = 65536
+MAX_WYOMING_EVENTS = 4096
 MAX_REPLY_UTF8_BYTES = 3500
 MAX_TRANSCRIPT_UTF8_BYTES = 1800
 MAX_SUMMARY_UTF8_BYTES = 350
@@ -135,6 +163,7 @@ class ButlerApiClient:
         self.opener = opener or build_opener(ProxyHandler({}), _NoRedirect())
 
     def _request(self, method: str, path: str, *, params=None, payload=None,
+                 raw_body: bytes | None = None, content_type: str | None = None,
                  extra_headers: dict | None = None, expect_json: bool = True,
                  max_bytes: int = MAX_RESPONSE_BYTES, timeout: int = 12):
         url = self.origin + path + ("?" + urlencode(params) if params else "")
@@ -145,6 +174,9 @@ class ButlerApiClient:
         if payload is not None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             headers["Content-Type"] = "application/json"
+        elif raw_body is not None:
+            body = raw_body
+            headers["Content-Type"] = content_type or "application/octet-stream"
         if path.startswith("/api/v1/calendar-assistant/"):
             headers["X-Familiengewebe-Appearance"] = "1"
         req = Request(url, data=body, headers=headers, method=method)
@@ -169,6 +201,12 @@ class ButlerApiClient:
             raise ButlerTransportError("Ungültige Butler-Warteschlange.")
         return data["turns"]
 
+    def send_heartbeat(self) -> dict:
+        data = self._request("GET", "/api/v1/butler/pending/", params={"heartbeat": "1"}, timeout=6)
+        if data.get("schema_version") != 1 or data.get("heartbeat") is not True:
+            raise ButlerTransportError("Ungültige Butler-Lebenszeichen-Antwort.")
+        return data
+
     def fetch_turn_detail(self, turn_id: str) -> dict:
         data = self._request("GET", f"/api/v1/butler/turns/{turn_id}/")
         if data.get("schema_version") != 1 or data.get("id") != turn_id:
@@ -186,7 +224,19 @@ class ButlerApiClient:
         return self._request("GET", f"/api/v1/butler/turns/{turn_id}/audio/",
                              expect_json=False, max_bytes=MAX_AUDIO_BYTES)
 
-    def submit_result(self, turn_id: str, result: dict) -> dict:
+    def upload_reply_audio(self, turn_id: str, wav_bytes: bytes) -> dict:
+        if not wav_bytes or len(wav_bytes) <= 44 or len(wav_bytes) > MAX_REPLY_AUDIO_BYTES:
+            raise ButlerTransportError("Antwortaudio leer oder größer als Größenlimit.")
+        if wav_bytes[:4] != b"RIFF" or wav_bytes[8:12] != b"WAVE":
+            raise ButlerTransportError("Antwortaudio ist kein gültiges WAV.")
+        return self._request(
+            "POST",
+            f"/api/v1/butler/turns/{turn_id}/reply-audio/",
+            raw_body=wav_bytes,
+            content_type="audio/wav",
+        )
+
+    def submit_result(self, turn_id: str, result: dict, *, reply_audio: bytes | None = None) -> dict:
         bounded = dict(result)
         if "reply_text" in bounded:
             bounded["reply_text"] = _truncate_utf8(str(bounded["reply_text"]), MAX_REPLY_UTF8_BYTES)
@@ -194,7 +244,30 @@ class ButlerApiClient:
             bounded["transcript"] = _truncate_utf8(str(bounded["transcript"]), MAX_TRANSCRIPT_UTF8_BYTES)
         if "executed_summary" in bounded:
             bounded["executed_summary"] = _truncate_utf8(str(bounded["executed_summary"]), MAX_SUMMARY_UTF8_BYTES)
-        return self._request("POST", f"/api/v1/butler/turns/{turn_id}/result/", payload=bounded)
+        if reply_audio is None:
+            return self._request("POST", f"/api/v1/butler/turns/{turn_id}/result/", payload=bounded)
+        if not reply_audio or len(reply_audio) <= 44 or len(reply_audio) > MAX_REPLY_AUDIO_BYTES:
+            raise ButlerTransportError("Antwortaudio leer oder größer als Größenlimit.")
+        if reply_audio[:4] != b"RIFF" or reply_audio[8:12] != b"WAVE":
+            raise ButlerTransportError("Antwortaudio ist kein gültiges WAV.")
+        boundary = "----fgbutler" + uuid4().hex
+        json_bytes = json.dumps(bounded, ensure_ascii=False).encode("utf-8")
+        body = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="result"\r\n'
+            f"Content-Type: application/json; charset=utf-8\r\n\r\n"
+        ).encode("utf-8") + json_bytes + (
+            f"\r\n--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="reply_audio"; filename="reply.wav"\r\n'
+            f"Content-Type: audio/wav\r\n\r\n"
+        ).encode("utf-8") + reply_audio + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        return self._request(
+            "POST",
+            f"/api/v1/butler/turns/{turn_id}/result/",
+            raw_body=body,
+            content_type=f"multipart/form-data; boundary={boundary}",
+            timeout=15,
+        )
 
     def calendar_read(self, params: dict) -> dict:
         data = self._request("GET", "/api/v1/calendar-assistant/", params=params)
@@ -238,11 +311,13 @@ def transcribe_audio_bytes(audio_bytes: bytes, *, mime: str = "audio/webm",
     """Transcribe voice bytes locally; convert timeouts/missing binaries/bad JSON into ButlerTransportError."""
     if not audio_bytes or len(audio_bytes) > MAX_AUDIO_BYTES:
         raise ButlerTransportError("Sprachaufnahme leer oder größer als 2 MB.")
+    base_mime = (mime or "audio/webm").split(";", 1)[0].strip().lower()
     ext = {
         "audio/webm": ".webm", "video/webm": ".webm", "audio/ogg": ".ogg",
-        "audio/mp4": ".m4a", "audio/mpeg": ".mp3", "audio/wav": ".wav",
-        "audio/x-wav": ".wav", "audio/flac": ".flac",
-    }.get(mime, ".webm")
+        "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/aac": ".aac",
+        "audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav",
+        "audio/flac": ".flac",
+    }.get(base_mime, ".webm")
     try:
         with tempfile.TemporaryDirectory(prefix="fg-butler-asr-") as tmp:
             os.chmod(tmp, 0o700)
@@ -265,6 +340,371 @@ def transcribe_audio_bytes(audio_bytes: bytes, *, mime: str = "audio/webm",
     if not isinstance(payload, dict):
         raise ButlerTransportError("Ungültiges Transkriptformat.")
     return (str(payload.get("text") or "")).strip()
+
+
+class _WyomingSocketReader:
+    """Bounded stdlib TCP reader enforcing wall-clock deadlines and byte limits."""
+
+    def __init__(self, sock: socket.socket):
+        self.sock = sock
+        self.buf = bytearray()
+
+    def _recv_more(self, deadline: float, limit: int = 8192) -> None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ButlerTransportError("Wyoming Zeitlimit überschritten.")
+        self.sock.settimeout(remaining)
+        chunk = self.sock.recv(limit)
+        if not chunk:
+            raise ButlerTransportError("Wyoming Verbindung unerwartet beendet.")
+        self.buf.extend(chunk)
+
+    def read_line(self, max_bytes: int, deadline: float) -> bytes:
+        while True:
+            nl = self.buf.find(b"\n")
+            if nl != -1:
+                if nl + 1 > max_bytes:
+                    raise ButlerTransportError("Wyoming-Header überschreitet Größenlimit.")
+                line = bytes(self.buf[:nl + 1])
+                del self.buf[:nl + 1]
+                return line
+            if len(self.buf) >= max_bytes:
+                raise ButlerTransportError("Wyoming-Header überschreitet Größenlimit.")
+            self._recv_more(deadline, min(4096, max_bytes - len(self.buf)))
+
+    def read_exact(self, n: int, deadline: float) -> bytes:
+        while len(self.buf) < n:
+            self._recv_more(deadline, min(16384, n - len(self.buf)))
+        out = bytes(self.buf[:n])
+        del self.buf[:n]
+        return out
+
+
+def _validate_loopback_wyoming(host: str, port: int, timeout: float, label: str) -> tuple[str, int, float]:
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        raise ValueError(f"{label} ist ausschließlich auf Loopback zulässig.")
+    if isinstance(port, bool) or not (1 <= int(port) <= 65535):
+        raise ValueError(f"Ungültiger {label}-Port.")
+    if timeout <= 0:
+        raise ValueError(f"Ungültiges {label}-Zeitlimit.")
+    return host, int(port), float(timeout)
+
+
+def _parse_wyoming_int(value, *, minimum: int, maximum: int, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not (minimum <= value <= maximum):
+        raise ButlerTransportError(f"Ungültiger Wyoming-Parameter: {name}.")
+    return value
+
+
+def _read_wyoming_event(reader: _WyomingSocketReader, deadline: float,
+                        max_payload_bytes: int) -> tuple[str, dict, bytes]:
+    line = reader.read_line(MAX_WYOMING_HEADER_BYTES, deadline)
+    try:
+        header = json.loads(line.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        raise ButlerTransportError("Ungültiger Wyoming-Header.") from None
+    if not isinstance(header, dict):
+        raise ButlerTransportError("Ungültiger Wyoming-Header.")
+    event_type = header.get("type")
+    if not isinstance(event_type, str) or not event_type:
+        raise ButlerTransportError("Fehlender Wyoming-Ereignistyp.")
+    inline_data = header.get("data")
+    data = dict(inline_data) if isinstance(inline_data, dict) else {}
+    data_len = _parse_wyoming_int(
+        header.get("data_length", 0), minimum=0, maximum=MAX_WYOMING_DATA_BYTES, name="data_length"
+    )
+    if data_len > 0:
+        raw_data = reader.read_exact(data_len, deadline)
+        try:
+            parsed = json.loads(raw_data.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise ButlerTransportError("Ungültige Wyoming-Nutzdaten.") from None
+        if not isinstance(parsed, dict):
+            raise ButlerTransportError("Ungültige Wyoming-Nutzdaten.")
+        data.update(parsed)
+    payload_len = _parse_wyoming_int(
+        header.get("payload_length", 0), minimum=0, maximum=max_payload_bytes, name="payload_length"
+    )
+    payload = reader.read_exact(payload_len, deadline) if payload_len > 0 else b""
+    return event_type, data, payload
+
+
+def _send_wyoming_event(sock: socket.socket, event_type: str, *,
+                        data: dict | None = None, payload: bytes = b"") -> None:
+    header: dict = {"type": event_type}
+    if data is not None:
+        header["data"] = data
+    if payload:
+        header["payload_length"] = len(payload)
+    frame = json.dumps(header, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+    sock.sendall(frame + payload if payload else frame)
+
+
+class WyomingAsrBackend:
+    """Stdlib-only loopback client for local Wyoming ASR (127.0.0.1:10300).
+
+    The active ASR engine/model is determined by the running local Wyoming
+    service (no global engine pin, no cloud fallback). Browser audio formats
+    are converted via local FFmpeg restricted strictly to ``pipe`` protocols.
+    """
+
+    def __init__(self, host: str = DEFAULT_WYOMING_ASR_HOST, port: int = DEFAULT_WYOMING_ASR_PORT, *,
+                 language: str = DEFAULT_WYOMING_ASR_LANGUAGE, timeout: float = 30.0,
+                 ffmpeg_bin: str | Path | None = None, ffmpeg_timeout: float = 15.0,
+                 max_seconds: int = MAX_ASR_AUDIO_SECONDS):
+        self.host, self.port, self.timeout = _validate_loopback_wyoming(host, port, timeout, "Wyoming-ASR")
+        if ffmpeg_timeout <= 0:
+            raise ValueError("Ungültiges FFmpeg-Zeitlimit.")
+        if isinstance(max_seconds, bool) or not (1 <= int(max_seconds) <= 120):
+            raise ValueError("Ungültige maximale Aufnahmedauer.")
+        self.language = (language or DEFAULT_WYOMING_ASR_LANGUAGE).strip() or DEFAULT_WYOMING_ASR_LANGUAGE
+        self.ffmpeg_bin = Path(ffmpeg_bin) if ffmpeg_bin else None
+        self.ffmpeg_timeout = float(ffmpeg_timeout)
+        self.max_seconds = int(max_seconds)
+        self.max_pcm_bytes = self.max_seconds * WYOMING_ASR_RATE * WYOMING_ASR_CHANNELS * WYOMING_ASR_WIDTH
+
+    def _resolve_ffmpeg_path(self) -> Path:
+        if self.ffmpeg_bin is not None:
+            return self.ffmpeg_bin
+        local_runtime = Path.home() / ".local" / "state" / "heimgewebe" / "asr" / "native-runtime" / "bin" / "ffmpeg"
+        if local_runtime.is_file():
+            return local_runtime
+        found = shutil.which("ffmpeg")
+        if found:
+            return Path(found)
+        raise ButlerTransportError("Lokales FFmpeg für Spracherkennung nicht gefunden.")
+
+    def _try_direct_wav_pcm(self, audio_bytes: bytes) -> bytes | None:
+        if len(audio_bytes) <= 44 or audio_bytes[:4] != b"RIFF" or audio_bytes[8:12] != b"WAVE":
+            return None
+        try:
+            with wave.open(io.BytesIO(audio_bytes), "rb") as wf:
+                if (
+                    wf.getcomptype() != "NONE"
+                    or wf.getframerate() != WYOMING_ASR_RATE
+                    or wf.getnchannels() != WYOMING_ASR_CHANNELS
+                    or wf.getsampwidth() != WYOMING_ASR_WIDTH
+                ):
+                    return None
+                frames = wf.getnframes()
+                if frames <= 0:
+                    raise ButlerTransportError("Sprachaufnahme leer.")
+                if frames > self.max_seconds * WYOMING_ASR_RATE:
+                    raise ButlerTransportError("Sprachaufnahme überschreitet zulässige Dauer.")
+                pcm = wf.readframes(frames)
+        except ButlerTransportError:
+            raise
+        except (wave.Error, EOFError, ValueError):
+            return None
+        if not pcm or len(pcm) > self.max_pcm_bytes or len(pcm) % (WYOMING_ASR_WIDTH * WYOMING_ASR_CHANNELS) != 0:
+            raise ButlerTransportError("Ungültige WAV-Audiodaten.")
+        return pcm
+
+    def _decode_with_ffmpeg(self, audio_bytes: bytes) -> bytes:
+        ffmpeg_path = self._resolve_ffmpeg_path()
+        cmd = [
+            str(ffmpeg_path),
+            "-hide_banner",
+            "-loglevel", "error",
+            "-protocol_whitelist", "pipe",
+            "-i", "pipe:0",
+            "-vn", "-sn", "-dn",
+            "-t", str(self.max_seconds),
+            "-ar", str(WYOMING_ASR_RATE),
+            "-ac", str(WYOMING_ASR_CHANNELS),
+            "-acodec", "pcm_s16le",
+            "-f", "s16le",
+            "pipe:1",
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=audio_bytes,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=self.ffmpeg_timeout,
+                check=False,
+            )
+        except (subprocess.TimeoutExpired, OSError) as exc:
+            raise ButlerTransportError(f"Audio-Konvertierung fehlgeschlagen ({type(exc).__name__}).") from None
+        if proc.returncode != 0:
+            raise ButlerTransportError("Audio-Konvertierung mit lokalem FFmpeg fehlgeschlagen.")
+        pcm = proc.stdout
+        frame_bytes = WYOMING_ASR_WIDTH * WYOMING_ASR_CHANNELS
+        if not pcm or len(pcm) > self.max_pcm_bytes or len(pcm) % frame_bytes != 0:
+            raise ButlerTransportError("Ungültige konvertierte Audiodaten.")
+        return pcm
+
+    def _decode_to_pcm16k(self, audio_bytes: bytes, *, mime: str = "audio/webm") -> bytes:
+        if not audio_bytes or len(audio_bytes) > MAX_AUDIO_BYTES:
+            raise ButlerTransportError("Sprachaufnahme leer oder größer als 2 MB.")
+        base_mime = (mime or "audio/webm").split(";", 1)[0].strip().lower()
+        if base_mime not in ALLOWED_ASR_MIMES:
+            raise ButlerTransportError("Nicht unterstütztes Audioformat.")
+        if base_mime in ("audio/wav", "audio/x-wav"):
+            direct = self._try_direct_wav_pcm(audio_bytes)
+            if direct is not None:
+                return direct
+        return self._decode_with_ffmpeg(audio_bytes)
+
+    def _send_pcm_stream(self, sock: socket.socket, pcm: bytes, deadline: float) -> None:
+        audio_info = {
+            "rate": WYOMING_ASR_RATE,
+            "channels": WYOMING_ASR_CHANNELS,
+            "width": WYOMING_ASR_WIDTH,
+        }
+        _send_wyoming_event(sock, "transcribe", data={"language": self.language})
+        _send_wyoming_event(sock, "audio-start", data=audio_info)
+        for offset in range(0, len(pcm), WYOMING_ASR_CHUNK_BYTES):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ButlerTransportError("Wyoming-ASR Zeitlimit überschritten.")
+            sock.settimeout(remaining)
+            chunk = pcm[offset : offset + WYOMING_ASR_CHUNK_BYTES]
+            _send_wyoming_event(sock, "audio-chunk", data=audio_info, payload=chunk)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ButlerTransportError("Wyoming-ASR Zeitlimit überschritten.")
+        sock.settimeout(remaining)
+        _send_wyoming_event(sock, "audio-stop")
+
+    def transcribe(self, audio_bytes: bytes, *, mime: str = "audio/webm") -> str:
+        pcm = self._decode_to_pcm16k(audio_bytes, mime=mime)
+        deadline = time.monotonic() + self.timeout
+        try:
+            with socket.create_connection((self.host, self.port), timeout=self.timeout) as sock:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ButlerTransportError("Wyoming-ASR Zeitlimit überschritten.")
+                sock.settimeout(remaining)
+                self._send_pcm_stream(sock, pcm, deadline)
+                reader = _WyomingSocketReader(sock)
+                for _ in range(MAX_WYOMING_EVENTS):
+                    event_type, data, _payload = _read_wyoming_event(reader, deadline, MAX_WYOMING_DATA_BYTES)
+                    if event_type == "transcript":
+                        text = data.get("text")
+                        return text.strip() if isinstance(text, str) else ""
+                    if event_type == "error":
+                        raise ButlerTransportError("Lokale Spracherkennung meldete einen Fehler.")
+                raise ButlerTransportError("Unvollständige Antwort der lokalen Spracherkennung.")
+        except ButlerTransportError:
+            raise
+        except (OSError, TimeoutError, ValueError, TypeError) as exc:
+            raise ButlerTransportError(f"Wyoming-ASR nicht erreichbar ({type(exc).__name__}).") from None
+
+
+class WyomingPiperTtsBackend:
+    """Stdlib-only loopback client for local Wyoming-Piper (127.0.0.1:10200) returning WAV."""
+
+    def __init__(self, host: str = DEFAULT_PIPER_HOST, port: int = DEFAULT_PIPER_PORT, *,
+                 voice: str = "", timeout: float = 12.0, max_bytes: int = MAX_REPLY_AUDIO_BYTES):
+        self.host, self.port, self.timeout = _validate_loopback_wyoming(host, port, timeout, "Wyoming-Piper")
+        if max_bytes <= 44 or max_bytes > MAX_REPLY_AUDIO_BYTES:
+            raise ValueError("Ungültiges Wyoming-Piper-Größenlimit.")
+        self.voice = (voice or "").strip()
+        self.max_bytes = int(max_bytes)
+
+    @staticmethod
+    def _prepare_speech_text(text: str) -> str:
+        cleaned = re.sub(r"[•▪●]", "", text or "")
+        cleaned = re.sub(r"\s*\n+\s*", ". ", cleaned)
+        cleaned = re.sub(r"\.\s*\.", ".", cleaned)
+        cleaned = re.sub(r"[ \t]+", " ", cleaned).strip()
+        if len(cleaned) <= MAX_TTS_TEXT_CHARS:
+            return cleaned
+        note = TTS_TRUNCATION_NOTE
+        budget = max(1, MAX_TTS_TEXT_CHARS - len(note) - 1)
+        sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", cleaned) if s.strip()]
+        chosen: list[str] = []
+        used = 0
+        for sentence in sentences:
+            add_len = len(sentence) if not chosen else len(sentence) + 1
+            if used + add_len <= budget:
+                chosen.append(sentence)
+                used += add_len
+            else:
+                break
+        if chosen:
+            return f"{' '.join(chosen)} {note}"
+        word_budget = max(1, budget - 1)
+        cut = cleaned[:word_budget].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        return f"{cut or cleaned[:word_budget]}… {note}"
+
+    @staticmethod
+    def _parse_int(value, *, minimum: int, maximum: int, name: str) -> int:
+        return _parse_wyoming_int(value, minimum=minimum, maximum=maximum, name=name)
+
+    def _read_event(self, reader: _WyomingSocketReader, deadline: float,
+                    max_payload_bytes: int) -> tuple[str, dict, bytes]:
+        return _read_wyoming_event(reader, deadline, max_payload_bytes)
+
+    def synthesize(self, text: str) -> bytes:
+        speech_text = self._prepare_speech_text(text)
+        if not speech_text:
+            raise ButlerTransportError("Leerer Text für Sprachausgabe.")
+        deadline = time.monotonic() + self.timeout
+        max_pcm = self.max_bytes - 44
+        req_data: dict = {"text": speech_text}
+        if self.voice:
+            req_data["voice"] = {"name": self.voice}
+        data_bytes = json.dumps(req_data, ensure_ascii=False).encode("utf-8")
+        header = json.dumps(
+            {"type": "synthesize", "data_length": len(data_bytes)}, ensure_ascii=False
+        ).encode("utf-8") + b"\n"
+        try:
+            with socket.create_connection((self.host, self.port), timeout=self.timeout) as sock:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ButlerTransportError("Wyoming-Piper Zeitlimit überschritten.")
+                sock.settimeout(remaining)
+                sock.sendall(header + data_bytes)
+                reader = _WyomingSocketReader(sock)
+                rate = width = channels = None
+                pcm = bytearray()
+                saw_stop = False
+                for _ in range(MAX_WYOMING_EVENTS):
+                    event_type, data, payload = self._read_event(reader, deadline, max_pcm - len(pcm))
+                    if event_type == "audio-start":
+                        rate = self._parse_int(data.get("rate"), minimum=8000, maximum=48000, name="rate")
+                        width = self._parse_int(data.get("width"), minimum=1, maximum=2, name="width")
+                        channels = self._parse_int(data.get("channels"), minimum=1, maximum=2, name="channels")
+                    elif event_type == "audio-chunk":
+                        if rate is None:
+                            rate = self._parse_int(data.get("rate"), minimum=8000, maximum=48000, name="rate")
+                            width = self._parse_int(data.get("width"), minimum=1, maximum=2, name="width")
+                            channels = self._parse_int(data.get("channels"), minimum=1, maximum=2, name="channels")
+                        else:
+                            for key, expected in (("rate", rate), ("width", width), ("channels", channels)):
+                                if key in data and data[key] != expected:
+                                    raise ButlerTransportError("Inkonsistente Wyoming-Audioparameter.")
+                        if payload:
+                            pcm.extend(payload)
+                    elif event_type == "audio-stop":
+                        saw_stop = True
+                        break
+                    elif event_type == "error":
+                        raise ButlerTransportError("Wyoming-Piper meldete einen Fehler.")
+                if not saw_stop or rate is None or width is None or channels is None or not pcm:
+                    raise ButlerTransportError("Unvollständige Wyoming-Piper-Audioantwort.")
+                if len(pcm) % (width * channels) != 0:
+                    raise ButlerTransportError("Ungültige PCM-Framegröße von Wyoming-Piper.")
+        except ButlerTransportError:
+            raise
+        except (OSError, TimeoutError, ValueError, TypeError) as exc:
+            raise ButlerTransportError(f"Wyoming-Piper nicht erreichbar ({type(exc).__name__}).") from None
+        buf = io.BytesIO()
+        try:
+            with wave.open(buf, "wb") as wf:
+                wf.setnchannels(channels)
+                wf.setsampwidth(width)
+                wf.setframerate(rate)
+                wf.writeframes(bytes(pcm))
+        except wave.Error:
+            raise ButlerTransportError("WAV-Erzeugung fehlgeschlagen.") from None
+        wav_bytes = buf.getvalue()
+        if len(wav_bytes) > self.max_bytes:
+            raise ButlerTransportError("WAV-Antwort überschreitet Größenlimit.")
+        return wav_bytes
 
 
 class OllamaModelBackend:
@@ -422,6 +862,44 @@ def _format_read_result(intent: ParsedIntent, result: dict) -> str:
     return "\n".join(lines)
 
 
+class _ProcessingHeartbeat:
+    """Bounded in-process heartbeat-only poll while queued turns are actively processed."""
+
+    def __init__(self, clients: tuple, *, interval: float = DEFAULT_HEARTBEAT_INTERVAL,
+                 max_duration: float = DEFAULT_HEARTBEAT_MAX_DURATION):
+        self.clients = tuple(c for c in clients if hasattr(c, "send_heartbeat"))
+        self.interval = max(0.01, float(interval))
+        self.max_duration = max(0.01, float(max_duration))
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def _run(self) -> None:
+        deadline = time.monotonic() + self.max_duration
+        while not self._stop.wait(self.interval):
+            if time.monotonic() >= deadline:
+                break
+            for client in self.clients:
+                if self._stop.is_set() or time.monotonic() >= deadline:
+                    break
+                try:
+                    client.send_heartbeat()
+                except (ButlerRejectedError, ButlerTransportError):
+                    continue
+
+    def __enter__(self):
+        if self.clients:
+            self._thread = threading.Thread(target=self._run, name="butler-heartbeat", daemon=True)
+            self._thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+            self._thread = None
+        return False
+
+
 class ButlerEngine:
     """Executes one member-scoped Butler turn using Familienweber + single local NABU model."""
 
@@ -453,12 +931,22 @@ class ButlerEngine:
 
     def __init__(self, api: ButlerApiClient, *, llm: OllamaModelBackend | None = None,
                  public_advice: PublicAdviceBackend | None = None,
-                 transcriber=transcribe_audio_bytes, allow_public_fallback: bool = False):
+                 transcriber=None, allow_public_fallback: bool = False,
+                 tts: WyomingPiperTtsBackend | None = None,
+                 heartbeat_apis: tuple | None = None,
+                 heartbeat_interval: float = DEFAULT_HEARTBEAT_INTERVAL,
+                 heartbeat_max_duration: float = DEFAULT_HEARTBEAT_MAX_DURATION):
         self.api = api
         self.llm = llm or OllamaModelBackend()
         self.public_advice = public_advice
-        self.transcriber = transcriber
+        self.transcriber = transcriber if transcriber is not None else WyomingAsrBackend().transcribe
         self.allow_public_fallback = allow_public_fallback
+        self.tts = tts
+        self.heartbeat_apis = tuple(heartbeat_apis) if heartbeat_apis is not None else (
+            (api,) if hasattr(api, "send_heartbeat") else ()
+        )
+        self.heartbeat_interval = float(heartbeat_interval)
+        self.heartbeat_max_duration = float(heartbeat_max_duration)
 
     def _verify_live_turn(self, turn_id: str, expected_statuses: tuple[str, ...], *,
                           expected_op_id: str | None = None) -> bool:
@@ -793,27 +1281,65 @@ class ButlerEngine:
             res["transcript"] = transcript
         return res
 
-    def poll_once(self) -> int:
-        processed = 0
-        for turn in self.api.fetch_pending():
-            result = self.handle_turn(turn)
-            if result is None:
-                continue
+    def _synthesize_reply_audio(self, turn: dict, result: dict) -> bytes | None:
+        if (
+            not turn.get("want_voice_reply")
+            or self.tts is None
+            or result.get("status") not in ("completed", "needs_clarification", "needs_confirmation")
+            or not result.get("reply_text")
+        ):
+            return None
+        bounded_text = _truncate_utf8(str(result["reply_text"]), MAX_REPLY_UTF8_BYTES)
+        try:
+            return self.tts.synthesize(bounded_text)
+        except ButlerTransportError:
+            return None
+
+    def _submit_turn_outcome(self, turn_id: str, result: dict, wav_bytes: bytes | None) -> bool:
+        try:
+            if wav_bytes is not None:
+                self.api.submit_result(turn_id, result, reply_audio=wav_bytes)
+            else:
+                self.api.submit_result(turn_id, result)
+            return True
+        except ButlerRejectedError as exc:
+            if exc.status_code != 400:
+                return False
+            if wav_bytes is not None:
+                try:
+                    self.api.submit_result(turn_id, result)
+                    return True
+                except ButlerRejectedError as text_exc:
+                    if text_exc.status_code != 400:
+                        return False
+            # Terminal fallback prevents infinite re-inference loops on oversized/malformed output (M7).
             try:
-                self.api.submit_result(turn["id"], result)
-            except ButlerRejectedError as exc:
-                if exc.status_code == 400:
-                    # Terminal fallback prevents infinite re-inference loops on oversized/malformed output (M7).
-                    try:
-                        self.api.submit_result(turn["id"], {
-                            "status": "failed",
-                            "reply_text": "Die Antwort konnte wegen eines Formatfehlers nicht gespeichert werden.",
-                            "route_kind": "unavailable",
-                        })
-                    except ButlerTransportError:
-                        pass
-                continue
-            processed += 1
+                self.api.submit_result(turn_id, {
+                    "status": "failed",
+                    "reply_text": "Die Antwort konnte wegen eines Formatfehlers nicht gespeichert werden.",
+                    "route_kind": "unavailable",
+                })
+            except ButlerTransportError:
+                pass
+            return False
+
+    def poll_once(self) -> int:
+        turns = self.api.fetch_pending()
+        if not turns:
+            return 0
+        processed = 0
+        with _ProcessingHeartbeat(
+            self.heartbeat_apis,
+            interval=self.heartbeat_interval,
+            max_duration=self.heartbeat_max_duration,
+        ):
+            for turn in turns:
+                result = self.handle_turn(turn)
+                if result is None:
+                    continue
+                wav_bytes = self._synthesize_reply_audio(turn, result)
+                if self._submit_turn_outcome(turn["id"], result, wav_bytes):
+                    processed += 1
         return processed
 
 
@@ -865,14 +1391,31 @@ def main(argv: list[str] | None = None) -> int:
     )
     entries = load_butler_config(cfg_path)
     llm = OllamaModelBackend(os.environ.get("FAMILIENGEWEBE_OLLAMA_URL", DEFAULT_OLLAMA_URL))
+    asr = WyomingAsrBackend(
+        host=os.environ.get("FAMILIENGEWEBE_ASR_HOST", DEFAULT_WYOMING_ASR_HOST),
+        port=int(os.environ.get("FAMILIENGEWEBE_ASR_PORT", str(DEFAULT_WYOMING_ASR_PORT))),
+        language=os.environ.get("FAMILIENGEWEBE_ASR_LANGUAGE", DEFAULT_WYOMING_ASR_LANGUAGE).strip()
+        or DEFAULT_WYOMING_ASR_LANGUAGE,
+        ffmpeg_bin=os.environ.get("FAMILIENGEWEBE_FFMPEG_BIN", "").strip() or None,
+    )
+    tts = WyomingPiperTtsBackend(
+        host=os.environ.get("FAMILIENGEWEBE_PIPER_HOST", DEFAULT_PIPER_HOST),
+        port=int(os.environ.get("FAMILIENGEWEBE_PIPER_PORT", str(DEFAULT_PIPER_PORT))),
+        voice=os.environ.get("FAMILIENGEWEBE_PIPER_VOICE", "").strip(),
+    )
+    clients = [ButlerApiClient(row["origin"], row["login"], row["password"]) for row in entries]
+    heartbeat_apis = tuple(clients)
     engines = [
         ButlerEngine(
-            ButlerApiClient(row["origin"], row["login"], row["password"]),
+            client,
             llm=llm,
             public_advice=PublicAdviceBackend() if row.get("allow_public_fallback") else None,
+            transcriber=asr.transcribe,
             allow_public_fallback=bool(row.get("allow_public_fallback")),
+            tts=tts,
+            heartbeat_apis=heartbeat_apis,
         )
-        for row in entries
+        for client, row in zip(clients, entries, strict=True)
     ]
     running = True
     last_auth_warn = 0.0

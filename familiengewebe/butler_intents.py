@@ -315,6 +315,9 @@ def model_tool_response_to_proposal(message):
         proposal.update(intent="create", kind=name.removeprefix("propose_"))
     elif name == "propose_search":
         proposal["intent"] = "search"
+        # Typed zero means no range only for an undated shopping lookup.
+        if proposal["kind"] == "shopping" and proposal["day"] == "" and proposal["days"] == 0:
+            proposal.pop("days")
     elif name == "propose_day_plan":
         proposal.update(intent="day_plan", kind="event", days=1)
     elif name == "ask_clarification":
