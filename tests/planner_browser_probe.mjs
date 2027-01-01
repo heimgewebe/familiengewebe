@@ -198,6 +198,16 @@ if(mode==="--with-import"){
 assert(await ev("document.documentElement.scrollWidth<=innerWidth"));
 await cdp("Emulation.setDeviceMetricsOverride",{width:1280,height:800,deviceScaleFactor:1,mobile:false});
 assert(await ev("document.documentElement.scrollWidth<=innerWidth"));
+async function server(action){
+  const ack=join(dirname(file),action+".ack");
+  if(existsSync(ack))unlinkSync(ack);
+  writeFileSync(join(dirname(file),action+".request"),"");
+  for(let i=0;i<200;i++){
+    if(existsSync(ack)){unlinkSync(ack);return;}
+    await new Promise(r=>setTimeout(r,50));
+  }
+  throw Error("Synthetic server transition timed out: "+action);
+}
 if(offlineMode==="--with-offline"){
   const META="familiengewebe.offline.v1.session",DATA="familiengewebe.offline.v1.snapshot";
   await nav(home+"?section=settings");
@@ -221,16 +231,6 @@ if(offlineMode==="--with-offline"){
   assert(cached.every(p=>p==="/offline/"||p.startsWith("/static/planner/")));
   // Page-local CDP emulation does not cover the service worker network.
   // Stop only this disposable harness HTTP process, leaving the browser live.
-  async function server(action){
-    const ack=join(dirname(file),action+".ack");
-    if(existsSync(ack))unlinkSync(ack);
-    writeFileSync(join(dirname(file),action+".request"),"");
-    for(let i=0;i<200;i++){
-      if(existsSync(ack)){unlinkSync(ack);return;}
-      await new Promise(r=>setTimeout(r,50));
-    }
-    throw Error("Synthetic server transition timed out: "+action);
-  }
   await server("stop");
   await cdp("Page.navigate",{url:base+home});
   await wait("location.pathname==='/offline/' && document.body.innerText.includes('Offline shared task')");
@@ -383,9 +383,64 @@ await ev("(()=>{const b=document.querySelector('#chat-body');b.value='Während S
 await wait("document.querySelector('[data-chat-log]').innerText.includes('Gesendet vor Tippen')");
 assert.equal(await ev("document.querySelector('#chat-body').value"),"Während Sendung getippt");
 console.log("PASS browser chat session-expiry draft survival, lost-response edit rotation, 409 recovery and in-flight typing preservation");
+// A real unavailable household must not even prompt for a microphone.
+await server("voice-off");
+await nav(home+"?section=chat&butler=1");
+await wait("!!document.querySelector('[data-butler-available=false]') && !!document.querySelector('[data-butler-mic]')");
+await ev(`(() => {
+  window.micAttempts = 0;
+  Object.defineProperty(navigator.mediaDevices, "getUserMedia", {configurable:true, value:async () => {
+    window.micAttempts++;
+    throw new Error("offline microphone request");
+  }});
+  document.querySelector("[data-butler-mic]").click();
+})()`);
+await wait("!document.querySelector('[data-butler-mic]').disabled");
+assert.equal(await ev("window.micAttempts"), 0);
+await server("voice-on");
+await nav(home+"?section=chat&butler=1");
+await wait("!!document.querySelector('[data-butler-available=true]') && !!document.querySelector('[data-butler-mic]')");
 /* Synthetic MediaRecorder: no microphone, client only. Failed transmission must
  * never splice an abandoned recording into a fresh typed question. */
 await ev("(()=>{const form=document.querySelector('[data-butler-form]');window.voiceSent=[];window.voiceFail=true;window.voiceHold=false;const original=window.fetch;window.voiceOriginalFetch=original;window.fetch=async(u,o)=>{if(o?.method==='POST'&&String(u)===form.action){window.voiceSent.push({audio:o.body.has('audio'),id:o.body.get('request_id'),text:o.body.get('input_text')});if(window.voiceHold){window.voiceHold=false;await new Promise((_,reject)=>{window.releaseVoiceFailure=()=>reject(new TypeError('synthetic late voice failure'))})}if(window.voiceFail){window.voiceFail=false;throw new TypeError('synthetic voice failure')}}return original(u,o)};Object.defineProperty(navigator.mediaDevices,'getUserMedia',{configurable:true,value:async()=>({getTracks:()=>[{stop(){}}]})});window.MediaRecorder=class extends EventTarget{constructor(){super();this.mimeType='audio/webm';this.state='inactive'}start(){this.state='recording'}stop(){this.state='inactive';const event=new Event('dataavailable');event.data=new Blob(['synthetic recording'],{type:'audio/webm'});this.dispatchEvent(event);this.dispatchEvent(new Event('stop'))}};const b=document.querySelector('#butler-input');b.value='Erste gesprochene Anfrage';b.dispatchEvent(new Event('input'))})()");
+// Keep each synthetic track observable, including a late permission response.
+await ev(`(() => {
+  window.probeTracks = [];
+  Object.defineProperty(navigator.mediaDevices, "getUserMedia", {configurable:true, value:async () => {
+    const track = {stopped:false, stop(){this.stopped=true;}};
+    window.probeTracks.push(track);
+    if (window.delayMic) await new Promise(resolve => { window.releaseMic=resolve; });
+    return {getTracks:() => [track]};
+  }});
+})()`);
+const micClick="document.querySelector('[data-butler-mic]').click()";
+const stopClick="document.querySelector('[data-voice-stop]').click()";
+const recording="document.querySelector('[data-butler-mic]').getAttribute('aria-pressed')==='true'";
+const idleMic="!document.querySelector('[data-butler-mic]').disabled && document.querySelector('[data-voice-stop]').classList.contains('is-hidden')";
+const stoppedCleanly=async()=>{
+  await wait(idleMic+" && window.probeTracks.length && window.probeTracks.every(t=>t.stopped)");
+  assert.equal(await ev("window.voiceSent.length"), 0);
+};
+for(const action of [
+  stopClick,
+  "window.dispatchEvent(new Event('pagehide'))",
+  "Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'));delete document.hidden",
+  "document.querySelector('[data-butler-close]').click()",
+]){
+  await ev(micClick);
+  await wait(recording);
+  await ev(action);
+  await stoppedCleanly();
+  if(await ev("document.querySelector('[data-butler-panel]').classList.contains('is-hidden')")){
+    await ev("document.querySelector('[data-butler-toggle]').click()");
+  }
+}
+await ev("window.delayMic=true;"+micClick);
+await wait("typeof window.releaseMic==='function'");
+await ev(stopClick);
+await ev("window.delayMic=false;window.releaseMic()");
+await stoppedCleanly();
+console.log("PASS unavailable Butler, stop, pagehide, hidden, panel close and late media grants");
 const recordSyntheticVoice=async()=>{
   await ev("document.querySelector('[data-butler-mic]').click()");
   await wait("document.querySelector('[data-butler-mic]').getAttribute('aria-pressed')==='true'");
@@ -397,6 +452,10 @@ assert(await ev("window.voiceSent[0].audio"));
 await ev("document.querySelector('[data-butler-retry-audio]').click()");
 await wait("window.voiceSent.length===2 && document.querySelector('[data-butler-retry-audio]').classList.contains('is-hidden')");
 assert(await ev("window.voiceSent[1].audio && window.voiceSent[1].id===window.voiceSent[0].id"));
+// Stop following the pending response before starting a new recording.
+await wait("document.querySelector('[data-voice-stop]').classList.contains('is-hidden')===false && document.querySelector('[data-butler-mic]').disabled");
+await ev("document.querySelector('[data-voice-stop]').click()");
+await wait("!document.querySelector('[data-butler-mic]').disabled");
 await ev("(()=>{window.voiceFail=true;const b=document.querySelector('#butler-input');b.value='Alte Anfrage';b.dispatchEvent(new Event('input'))})()");
 await recordSyntheticVoice();
 await wait("window.voiceSent.length===3 && !document.querySelector('[data-butler-retry-audio]').classList.contains('is-hidden')");
@@ -416,6 +475,79 @@ assert(await ev("!window.voiceSent[5].audio && window.voiceSent[5].id!==window.v
 await wait("document.querySelector('#butler-input').value===''");
 await ev("window.fetch=window.voiceOriginalFetch");
 console.log("PASS browser explicit voice retry keeps identity; edited text and late failures never retain abandoned recording");
+// Drive real playback controls with an isolated fake output and synthetic replies.
+await ev(`(() => {
+  const proto = AudioContext.prototype;
+  window.playedSources = [];
+  window.voiceReplyCount = 0;
+  Object.defineProperty(proto, "state", {configurable:true, get(){return window.audioInterrupted ? "interrupted" : "running";}});
+  proto.resume = () => new Promise(()=>{});
+  proto.decodeAudioData = async () => ({duration: window.playedSources.length ? 0.1 : 60, reply:true});
+  proto.createBufferSource = () => ({
+    connect(){}, disconnect(){},
+    start(){if(this.buffer.reply) window.playedSources.push(this);},
+    stop(){this.stopped=true;}
+  });
+  const original=window.fetch;
+  window.fetch=async (u,o)=>{
+    if(String(u)==="/synthetic-reply.wav") return new Response(new Uint8Array([0]));
+    if(o?.method==="POST" && String(u)===document.querySelector("[data-butler-form]").action){
+      window.voiceReplyCount++;
+      return Response.json({turn:{id:crypto.randomUUID(), status:"needs_clarification",
+        can_reply_clarify:true, reply_text:"Welcher Tag?", want_voice_reply:true,
+        has_reply_audio:true, reply_audio_url:"/synthetic-reply.wav"}});
+    }
+    return original(u,o);
+  };
+})()`);
+await recordSyntheticVoice();
+await wait("window.playedSources.length===1");
+assert.equal(await ev("document.querySelector('[data-butler-status]').textContent"), "");
+await ev(stopClick);
+// This must be the explicit stop, not the missing-onended fallback.
+assert(await ev(idleMic+" && window.playedSources[0].stopped && document.querySelector('[data-voice-state]').textContent==='Sprachgespräch beendet.'"));
+await recordSyntheticVoice();
+await wait("window.playedSources.length===2");
+await ev("window.playedSources[1].onended()");
+await wait(idleMic+" && document.querySelector('[data-voice-state]').textContent.includes('Rückfrage')");
+const beforeFollowup=await ev("window.probeTracks.length");
+await new Promise(r=>setTimeout(r,1700));
+assert.equal(await ev("window.probeTracks.length"),beforeFollowup);
+assert.equal(await ev("window.voiceReplyCount"),2);
+await recordSyntheticVoice();
+await wait("window.playedSources.length===3");
+await wait(idleMic+" && window.playedSources[2].stopped && document.querySelector('[data-voice-state]').textContent.includes('Text')");
+await ev("window.audioInterrupted=true");
+await recordSyntheticVoice();
+await wait(idleMic+" && window.voiceReplyCount===4 && document.querySelector('[data-voice-state]').textContent.includes('Text')");
+assert(await ev("window.probeTracks.every(t=>t.stopped) && window.playedSources.length===3"));
+await ev("window.fetch=window.voiceOriginalFetch;document.querySelector('[data-clear-reply]').click()");
+console.log("PASS reply stop, explicit clarification tap, lost onended and interrupted audio fallback");
+// A retry after a lost response may immediately return the finished turn.
+await ev(`(() => {
+  const form=document.querySelector('[data-butler-form]');
+  const original=window.fetch;
+  window.retryIds=[];
+  window.fetch=async (u,o)=>{
+    if(o?.method==="POST" && String(u)===form.action){
+      window.retryIds.push(o.body.get("request_id"));
+      if(window.retryIds.length===1) throw new TypeError("lost response");
+      window.fetch=original;
+      return Response.json({replayed:true, turn:{id:crypto.randomUUID(),status:"completed",reply_text:"Schon beantwortet"}});
+    }
+    return original(u,o);
+  };
+  const b=document.querySelector('#butler-input');
+  b.value="Wiederholte Anfrage";
+  b.dispatchEvent(new Event('input'));
+  form.requestSubmit();
+})()`);
+await wait("document.querySelector('[data-butler-status]').textContent.includes('Verbindung unterbrochen')");
+await ev("document.querySelector('[data-butler-form]').requestSubmit()");
+await wait("document.querySelector('[data-butler-turns]').innerText.includes('Schon beantwortet')");
+assert(await ev("window.retryIds.length===2 && window.retryIds[0] && window.retryIds[0]===window.retryIds[1]"));
+assert.equal(await ev("document.querySelector('[data-butler-status]').textContent"), "");
+console.log("PASS terminal replay clears sending status");
 /* Same request identity invariant for human chat: an older actual successful
  * response cannot touch the newer message draft after its lost response. */
 await ev("(()=>{const form=document.querySelector('[data-chat-form]');const orig=window.fetch;window.parallelChatSent=[];window.parallelChatOriginal=orig;window.fetch=async(u,o)=>{if(o?.method==='POST'&&String(u)===form.action){window.parallelChatSent.push({id:o.body.get('request_id'),text:o.body.get('body')});const response=await orig(u,o);if(window.parallelChatSent.length===1){await new Promise(resolve=>{window.releaseFirstChat=resolve});return response}if(window.parallelChatSent.length===2){await new Promise((_,reject)=>{window.releaseSecondChat=()=>reject(new TypeError('synthetic chat response lost'))})}return response}return orig(u,o)};const b=document.querySelector('#chat-body');b.value='Erste Chatnachricht verzögert';b.dispatchEvent(new Event('input'));form.requestSubmit()})()");

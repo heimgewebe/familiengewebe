@@ -1,18 +1,25 @@
 """Unit and regression tests for Butler intents, single-model contract, atomic binds, ASR resilience, and privacy."""
 from datetime import date
+import io
 import json
 import os
 from pathlib import Path
+import socket
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from uuid import uuid4
+import wave
 
 from familiengewebe import butler as butler_mod
 from familiengewebe.butler import (
-    DEFAULT_LOCAL_MODELS, MAX_AUDIO_BYTES, SINGLE_LOCAL_MODEL,
-    ButlerApiClient, ButlerEngine, ButlerRejectedError, ButlerTransportError,
-    OllamaModelBackend, PublicAdviceBackend,
-    deterministic_operation_id, load_butler_config, transcribe_audio_bytes,
+    DEFAULT_LOCAL_MODELS, MAX_AUDIO_BYTES, MAX_TTS_TEXT_CHARS, SINGLE_LOCAL_MODEL,
+    TTS_TRUNCATION_NOTE, ButlerApiClient, ButlerEngine, ButlerRejectedError,
+    ButlerTransportError, OllamaModelBackend, PublicAdviceBackend, WyomingAsrBackend,
+    WyomingPiperTtsBackend, _ProcessingHeartbeat, deterministic_operation_id,
+    load_butler_config, transcribe_audio_bytes,
 )
 from familiengewebe.butler_intents import (
     model_proposal_to_intent, model_tool_response_to_proposal,
@@ -36,10 +43,17 @@ class FakeApi:
         self.tasks = []
         self.shopping = []
         self.audio = {}
+        self.reply_audios = []
         self.pending = []
         self.submitted = []
+        self.heartbeats = 0
         self.fail_submit_once = False
         self.reject_submit_400_once = False
+        self.reject_audio_400_once = False
+
+    def send_heartbeat(self):
+        self.heartbeats += 1
+        return {"schema_version": 1, "heartbeat": True}
 
     def fetch_pending(self):
         out = []
@@ -75,16 +89,25 @@ class FakeApi:
             raise ButlerTransportError("Antwort überschreitet Größenlimit.")
         return data
 
-    def submit_result(self, turn_id, result):
+    def upload_reply_audio(self, turn_id, wav_bytes):
+        self.reply_audios.append((turn_id, wav_bytes))
+        return {"schema_version": 1, "id": turn_id, "reply_audio_bytes": len(wav_bytes)}
+
+    def submit_result(self, turn_id, result, *, reply_audio=None):
         if self.fail_submit_once:
             self.fail_submit_once = False
             raise ButlerTransportError("lost response")
+        if reply_audio is not None and self.reject_audio_400_once:
+            self.reject_audio_400_once = False
+            raise ButlerRejectedError("HTTP 400", status_code=400)
         if self.reject_submit_400_once:
             self.reject_submit_400_once = False
             raise ButlerRejectedError("HTTP 400", status_code=400)
         encoded = json.dumps(result, ensure_ascii=False).encode("utf-8")
         if len(encoded) > 8192:
             raise ButlerRejectedError("HTTP 400", status_code=400)
+        if reply_audio is not None:
+            self.reply_audios.append((turn_id, reply_audio))
         self.submitted.append((turn_id, result))
         self.pending = [t for t in self.pending if t["id"] != turn_id]
         return {"schema_version": 1, "id": turn_id, "status": result["status"]}
@@ -312,13 +335,13 @@ class ButlerIntentAndRoutingTests(unittest.TestCase):
         # TimeoutExpired, missing binary, and invalid JSON all become ButlerTransportError (never crash loop!)
         with self.assertRaises(ButlerTransportError):
             transcribe_audio_bytes(
-                b"audio", asr_cmd=("python3", "-c", "import time; time.sleep(2)"), timeout=0.15
+                b"audio", asr_cmd=(sys.executable, "-c", "import time; time.sleep(2)"), timeout=0.15
             )
         with self.assertRaises(ButlerTransportError):
             transcribe_audio_bytes(b"audio", asr_cmd=("/nonexistent/asr-binary",), timeout=1)
         with self.assertRaises(ButlerTransportError):
             transcribe_audio_bytes(
-                b"audio", asr_cmd=("python3", "-c", "import sys; sys.stdout.write('not-json')"), timeout=2
+                b"audio", asr_cmd=(sys.executable, "-c", "import sys; sys.stdout.write('not-json')"), timeout=2
             )
         # Same for PublicAdviceBackend
         pub_bad = PublicAdviceBackend(cmd=("/nonexistent/openai-helper",), timeout=1)
@@ -526,6 +549,440 @@ class ButlerIntentAndRoutingTests(unittest.TestCase):
             client = ButlerApiClient("http://127.0.0.1:9999", entries[0]["login"], entries[0]["password"],
                                      allow_loopback_http=True)
             self.assertEqual(client.origin, "http://127.0.0.1:9999")
+
+    def test_wyoming_piper_tts_stdlib_protocol_limits_and_loopback_only(self):
+        with self.assertRaises(ValueError):
+            WyomingPiperTtsBackend(host="example.com", port=10200)
+
+        def run_fake_wyoming(handler):
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            port = srv.getsockname()[1]
+
+            def serve():
+                try:
+                    conn, _ = srv.accept()
+                    with conn:
+                        try:
+                            handler(conn)
+                        except OSError:
+                            pass
+                finally:
+                    srv.close()
+
+            t = threading.Thread(target=serve, daemon=True)
+            t.start()
+            return port, t
+
+        # Happy path: audio-start (data_length) + 2 audio-chunks (inline & data_length) + audio-stop.
+        pcm1 = b"\x01\x00" * 160
+        pcm2 = b"\x02\x00" * 160
+        received_requests = []
+
+        def ok_handler(conn):
+            raw = conn.recv(4096)
+            line, rest = raw.split(b"\n", 1)
+            hdr = json.loads(line.decode("utf-8"))
+            data_len = hdr.get("data_length", 0)
+            while len(rest) < data_len:
+                rest += conn.recv(4096)
+            received_requests.append((hdr, json.loads(rest[:data_len].decode("utf-8"))))
+
+            start_data = json.dumps({"rate": 22050, "width": 2, "channels": 1}).encode("utf-8")
+            conn.sendall(json.dumps({"type": "audio-start", "data_length": len(start_data)}).encode("utf-8") + b"\n" + start_data)
+            conn.sendall(json.dumps({"type": "audio-chunk", "data": {"rate": 22050, "width": 2, "channels": 1}, "payload_length": len(pcm1)}).encode("utf-8") + b"\n" + pcm1)
+            conn.sendall(json.dumps({"type": "audio-chunk", "payload_length": len(pcm2)}).encode("utf-8") + b"\n" + pcm2)
+            conn.sendall(json.dumps({"type": "audio-stop"}).encode("utf-8") + b"\n")
+
+        port, t = run_fake_wyoming(ok_handler)
+        wav_bytes = WyomingPiperTtsBackend(host="127.0.0.1", port=port, timeout=3.0).synthesize("• Hallo\nWelt")
+        t.join(3)
+        self.assertEqual(received_requests[0][0]["type"], "synthesize")
+        self.assertEqual(received_requests[0][1]["text"], "Hallo. Welt")
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            self.assertEqual((wf.getnchannels(), wf.getsampwidth(), wf.getframerate()), (1, 2, 22050))
+            self.assertEqual(wf.readframes(wf.getnframes()), pcm1 + pcm2)
+
+        # Size limit enforced cleanly.
+        def big_handler(conn):
+            conn.recv(4096)
+            conn.sendall(json.dumps({"type": "audio-start", "data": {"rate": 22050, "width": 2, "channels": 1}}).encode("utf-8") + b"\n")
+            conn.sendall(json.dumps({"type": "audio-chunk", "payload_length": 4096}).encode("utf-8") + b"\n" + (b"\x00" * 4096))
+            conn.sendall(json.dumps({"type": "audio-stop"}).encode("utf-8") + b"\n")
+
+        port_big, t_big = run_fake_wyoming(big_handler)
+        with self.assertRaises(ButlerTransportError):
+            WyomingPiperTtsBackend(host="127.0.0.1", port=port_big, timeout=3.0, max_bytes=1024).synthesize("Lang")
+        t_big.join(3)
+
+        # Timeout enforced cleanly.
+        def slow_handler(conn):
+            conn.recv(4096)
+            time.sleep(0.5)
+
+        port_slow, t_slow = run_fake_wyoming(slow_handler)
+        with self.assertRaises(ButlerTransportError):
+            WyomingPiperTtsBackend(host="127.0.0.1", port=port_slow, timeout=0.1).synthesize("Langsam")
+        t_slow.join(3)
+
+        # Truncated stream without audio-stop rejected.
+        def eof_handler(conn):
+            conn.recv(4096)
+            conn.sendall(json.dumps({"type": "audio-start", "data": {"rate": 22050, "width": 2, "channels": 1}}).encode("utf-8") + b"\n")
+            conn.sendall(json.dumps({"type": "audio-chunk", "payload_length": 4}).encode("utf-8") + b"\n" + b"\x00\x00\x00\x00")
+
+        port_eof, t_eof = run_fake_wyoming(eof_handler)
+        with self.assertRaises(ButlerTransportError):
+            WyomingPiperTtsBackend(host="127.0.0.1", port=port_eof, timeout=3.0).synthesize("Abgebrochen")
+        t_eof.join(3)
+
+    def test_butler_engine_voice_reply_upload_text_fallback_and_ios_mime(self):
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(22050)
+            wf.writeframes(b"\x01\x00" * 100)
+        wav = buf.getvalue()
+
+        class FakeTts:
+            def __init__(self, *, fail=False):
+                self.fail = fail
+                self.calls = []
+
+            def synthesize(self, text):
+                self.calls.append(text)
+                if self.fail:
+                    raise ButlerTransportError("offline")
+                return wav
+
+        api = FakeApi()
+        t_voice = str(uuid4())
+        t_text = str(uuid4())
+        api.pending = [
+            {"id": t_voice, "status": "pending", "input_text": "Hallo", "want_voice_reply": True},
+            {"id": t_text, "status": "pending", "input_text": "Hallo", "want_voice_reply": False},
+        ]
+        tts = FakeTts()
+        engine = ButlerEngine(api, llm=FakeLLM(reply="Guten Tag"), tts=tts)
+        self.assertEqual(engine.poll_once(), 2)
+        self.assertEqual(tts.calls, ["Guten Tag"])
+        self.assertEqual(api.reply_audios, [(t_voice, wav)])
+        self.assertEqual(len(api.submitted), 2)
+
+        # Text fallback when TTS fails.
+        api_fb = FakeApi()
+        t_fb = str(uuid4())
+        api_fb.pending = [{"id": t_fb, "status": "pending", "input_text": "Hallo", "want_voice_reply": True}]
+        engine_fb = ButlerEngine(api_fb, llm=FakeLLM(reply="Text bleibt da"), tts=FakeTts(fail=True))
+        self.assertEqual(engine_fb.poll_once(), 1)
+        self.assertEqual(api_fb.reply_audios, [])
+        self.assertEqual(api_fb.submitted[0][1]["reply_text"], "Text bleibt da")
+
+        # If atomic audio submit gets HTTP 400, engine retries text-only without audio.
+        api_retry = FakeApi()
+        api_retry.reject_audio_400_once = True
+        t_retry = str(uuid4())
+        api_retry.pending = [{"id": t_retry, "status": "pending", "input_text": "Hallo", "want_voice_reply": True}]
+        engine_retry = ButlerEngine(api_retry, llm=FakeLLM(reply="Nur Text bleibt"), tts=FakeTts())
+        self.assertEqual(engine_retry.poll_once(), 1)
+        self.assertEqual(api_retry.reply_audios, [])
+        self.assertEqual(api_retry.submitted[0][1]["reply_text"], "Nur Text bleibt")
+
+        # iOS Safari audio/mp4;codecs=mp4a.40.2 MIME parameter is handled cleanly by legacy batch helper.
+        seen_ext = transcribe_audio_bytes(
+            b"m4a-data",
+            mime="audio/mp4;codecs=mp4a.40.2",
+            asr_cmd=(sys.executable, "-c", "import json, sys; print(json.dumps({'text': sys.argv[-1]}))"),
+            timeout=5,
+        )
+        self.assertTrue(seen_ext.endswith(".m4a"))
+
+    def test_piper_speech_text_sentence_truncation_within_340_chars(self):
+        self.assertLessEqual(MAX_TTS_TEXT_CHARS, 360)
+        short = "Erster Satz. Zweiter Satz."
+        self.assertEqual(WyomingPiperTtsBackend._prepare_speech_text(short), short)
+
+        multi = (
+            "Heute um 10 Uhr ist der Zahnarzttermin in der Innenstadt eingetragen. "
+            "Um 14 Uhr folgt das Gespräch mit der Schule wegen des Ausflugs nächste Woche. "
+            "Am Nachmittag steht noch der Einkauf für das Wochenende auf der Liste. "
+            "Außerdem gibt es abends eine gemeinsame Erinnerung für das Fahrradlicht. "
+            "Später am Abend kommt noch ein weiterer langer Hinweis, der nicht mehr passt."
+        )
+        spoken = WyomingPiperTtsBackend._prepare_speech_text(multi)
+        self.assertLessEqual(len(spoken), MAX_TTS_TEXT_CHARS)
+        self.assertTrue(spoken.endswith(TTS_TRUNCATION_NOTE))
+        prefix = spoken[: -len(TTS_TRUNCATION_NOTE)].strip()
+        self.assertTrue(prefix.endswith("."))
+        self.assertIn("Zahnarzttermin", prefix)
+        self.assertNotIn("Später am Abend", prefix)
+
+        one_long_sentence = " ".join(["Wort"] * 120)
+        spoken_long = WyomingPiperTtsBackend._prepare_speech_text(one_long_sentence)
+        self.assertLessEqual(len(spoken_long), MAX_TTS_TEXT_CHARS)
+        self.assertTrue(spoken_long.endswith(TTS_TRUNCATION_NOTE))
+        self.assertIn("…", spoken_long)
+
+    def test_wyoming_asr_protocol_ffmpeg_pipe_limits_and_default_worker_route(self):
+        with self.assertRaises(ValueError):
+            WyomingAsrBackend(host="example.com", port=10300)
+
+        # Default ButlerEngine uses local WyomingAsrBackend, not the offline batch helper.
+        default_engine = ButlerEngine(FakeApi(), llm=FakeLLM())
+        self.assertIsInstance(getattr(default_engine.transcriber, "__self__", None), WyomingAsrBackend)
+
+        # Disallowed MIME types rejected before FFmpeg or network.
+        asr_check = WyomingAsrBackend(host="127.0.0.1", port=10300)
+        for bad_mime in ("text/plain", "application/x-mpegurl"):
+            with self.assertRaises(ButlerTransportError):
+                asr_check.transcribe(b"data", mime=bad_mime)
+
+        def run_fake_asr_server(reply_mode="inline"):
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("127.0.0.1", 0))
+            srv.listen(1)
+            port = srv.getsockname()[1]
+            seen_events = []
+
+            def serve():
+                try:
+                    conn, _ = srv.accept()
+                    with conn:
+                        buf = bytearray()
+
+                        def read_exact(n):
+                            while len(buf) < n:
+                                chunk = conn.recv(8192)
+                                if not chunk:
+                                    return b""
+                                buf.extend(chunk)
+                            out = bytes(buf[:n])
+                            del buf[:n]
+                            return out
+
+                        def read_line():
+                            while b"\n" not in buf:
+                                chunk = conn.recv(8192)
+                                if not chunk:
+                                    return b""
+                                buf.extend(chunk)
+                            idx = buf.index(b"\n")
+                            line = bytes(buf[: idx + 1])
+                            del buf[: idx + 1]
+                            return line
+
+                        while True:
+                            line = read_line()
+                            if not line:
+                                break
+                            hdr = json.loads(line.decode("utf-8"))
+                            data = dict(hdr.get("data") or {})
+                            if hdr.get("data_length"):
+                                data.update(json.loads(read_exact(hdr["data_length"]).decode("utf-8")))
+                            payload = read_exact(hdr.get("payload_length", 0)) if hdr.get("payload_length") else b""
+                            seen_events.append((hdr.get("type"), data, len(payload), payload))
+                            if hdr.get("type") == "audio-stop":
+                                if reply_mode == "inline":
+                                    conn.sendall(json.dumps({
+                                        "type": "transcript",
+                                        "data": {"text": "Setz Milch auf die Einkaufsliste"},
+                                    }).encode("utf-8") + b"\n")
+                                else:
+                                    d = json.dumps({"text": "Guten Morgen"}).encode("utf-8")
+                                    conn.sendall(json.dumps({
+                                        "type": "transcript", "data_length": len(d),
+                                    }).encode("utf-8") + b"\n" + d)
+                                break
+                finally:
+                    srv.close()
+
+            thread = threading.Thread(target=serve, daemon=True)
+            thread.start()
+            return port, thread, seen_events
+
+        pcm_total = (b"\x01\x00" * 1600) + (b"\x02\x00" * 1600) + (b"\x03\x00" * 320)
+        self.assertEqual(len(pcm_total), 3200 + 3200 + 640)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            args_log = Path(tmp) / "ffmpeg_args.json"
+            fake_ffmpeg = Path(tmp) / "fake_ffmpeg.py"
+            fake_ffmpeg.write_text(
+                f"#!{sys.executable}\n"
+                "import json, pathlib, sys\n"
+                f"pathlib.Path({str(args_log)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+                "raw = sys.stdin.buffer.read()\n"
+                "if raw == b'SLOW':\n"
+                "    import time; time.sleep(2)\n"
+                "if raw == b'FAIL':\n"
+                "    sys.exit(1)\n"
+                "if raw == b'HUGE':\n"
+                "    sys.stdout.buffer.write(b'\\x00\\x00' * 40000)\n"
+                "    sys.exit(0)\n"
+                f"sys.stdout.buffer.write({pcm_total!r})\n",
+                encoding="utf-8",
+            )
+            fake_ffmpeg.chmod(0o700)
+
+            port, thread, seen = run_fake_asr_server(reply_mode="inline")
+            asr = WyomingAsrBackend(
+                host="127.0.0.1", port=port, language="de", timeout=3.0,
+                ffmpeg_bin=fake_ffmpeg, ffmpeg_timeout=3.0, max_seconds=30,
+            )
+            transcript = asr.transcribe(b"webm-sample-bytes", mime="audio/webm;codecs=opus")
+            thread.join(3)
+            self.assertEqual(transcript, "Setz Milch auf die Einkaufsliste")
+
+            # Verify FFmpeg pipe protocol whitelist, duration limit, and PCM 16kHz mono s16le flags.
+            argv = json.loads(args_log.read_text(encoding="utf-8"))
+            self.assertIn("-protocol_whitelist", argv)
+            self.assertEqual(argv[argv.index("-protocol_whitelist") + 1], "pipe")
+            self.assertIn("pipe:0", argv)
+            self.assertIn("pipe:1", argv)
+            self.assertEqual(argv[argv.index("-t") + 1], "30")
+            self.assertEqual(argv[argv.index("-ar") + 1], "16000")
+            self.assertEqual(argv[argv.index("-ac") + 1], "1")
+            self.assertEqual(argv[argv.index("-f") + 1], "s16le")
+
+            # Verify exact validated Wyoming sequence (no pinned model/engine!).
+            self.assertEqual(seen[0][0], "transcribe")
+            self.assertEqual(seen[0][1], {"language": "de"})
+            self.assertEqual(seen[1][0], "audio-start")
+            self.assertEqual(seen[1][1], {"rate": 16000, "channels": 1, "width": 2})
+            chunk_events = [ev for ev in seen if ev[0] == "audio-chunk"]
+            self.assertEqual([ev[2] for ev in chunk_events], [3200, 3200, 640])
+            for _, chunk_data, _, _ in chunk_events:
+                self.assertEqual(chunk_data, {"rate": 16000, "channels": 1, "width": 2})
+            self.assertEqual(b"".join(ev[3] for ev in chunk_events), pcm_total)
+            self.assertEqual(seen[-1][0], "audio-stop")
+
+            # FFmpeg timeout, non-zero exit, and over-duration PCM become ButlerTransportError.
+            asr_short = WyomingAsrBackend(
+                host="127.0.0.1", port=port, ffmpeg_bin=fake_ffmpeg, ffmpeg_timeout=0.15, max_seconds=1,
+            )
+            with self.assertRaises(ButlerTransportError):
+                asr_short.transcribe(b"SLOW", mime="audio/mp4;codecs=mp4a.40.2")
+            with self.assertRaises(ButlerTransportError):
+                asr_short.transcribe(b"FAIL", mime="audio/ogg")
+            with self.assertRaises(ButlerTransportError):
+                asr_short.transcribe(b"HUGE", mime="audio/webm")
+
+            # Direct 16kHz mono s16le WAV works via data_length transcript without FFmpeg.
+            wav_buf = io.BytesIO()
+            with wave.open(wav_buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(16000)
+                wf.writeframes(pcm_total)
+            port2, thread2, _ = run_fake_asr_server(reply_mode="data_length")
+            asr_wav = WyomingAsrBackend(
+                host="127.0.0.1", port=port2, ffmpeg_bin="/nonexistent/ffmpeg", timeout=3.0,
+            )
+            self.assertEqual(asr_wav.transcribe(wav_buf.getvalue(), mime="audio/wav"), "Guten Morgen")
+            thread2.join(3)
+
+    def test_progress_renews_heartbeat_until_last_submit(self):
+        api, peer = FakeApi(), FakeApi()
+        api.pending = [{"id": str(uuid4())} for _ in range(5)]
+        engine = ButlerEngine(api, llm=FakeLLM(reply="OK"), heartbeat_apis=(api, peer),
+                              heartbeat_interval=0.01, heartbeat_max_duration=0.3)
+        engine.handle_turn = lambda turn: {"status": "completed"}
+        engine._synthesize_reply_audio = lambda *args: None
+
+        def submit(*args):
+            before = peer.heartbeats
+            time.sleep(0.12)
+            self.assertGreater(peer.heartbeats, before)
+            return True
+
+        engine._submit_turn_outcome = submit
+        self.assertEqual(engine.poll_once(), 5)
+
+    def test_batch_uses_one_bounded_heartbeat_through_submit(self):
+        from unittest.mock import patch
+
+        api, peer = FakeApi(), FakeApi()
+        api.pending = [{"id": str(uuid4())} for _ in range(5)]
+        engine = ButlerEngine(api, llm=FakeLLM(reply="OK"), heartbeat_apis=(api, peer))
+        with patch.object(butler_mod, "_ProcessingHeartbeat") as pulse:
+            def assert_covered(*args):
+                pulse.return_value.__enter__.assert_called_once()
+                pulse.return_value.__exit__.assert_not_called()
+                return True
+
+            def handle(turn):
+                assert_covered()
+                return {"status": "completed"}
+
+            engine.handle_turn = handle
+            engine._synthesize_reply_audio = lambda *args: None
+            engine._submit_turn_outcome = assert_covered
+            self.assertEqual(engine.poll_once(), 5)
+            pulse.assert_called_once_with(
+                (api, peer), interval=engine.heartbeat_interval, max_duration=engine.heartbeat_max_duration,
+            )
+            pulse.return_value.__exit__.assert_called_once()
+
+    def test_only_undated_shopping_search_accepts_zero_tool_days(self):
+        def parse(**changes):
+            args = {"kind": "shopping", "day": "", "days": 0, "title": "",
+                    "visibility": "unspecified", **changes}
+            call = {"function": {"name": "propose_search", "arguments": args}}
+            proposal = model_tool_response_to_proposal({"tool_calls": [call]})
+            return model_proposal_to_intent(proposal, today=date(2027, 1, 1))
+
+        result = parse()
+        self.assertEqual((result.action, result.kind, result.day), ("search", "shopping", ""))
+        for changes in ({"days": False}, {"days": -1}, {"days": 0.0}, {"days": 32},
+                        {"day": "2027-01-02"}, {"kind": "event"}, {"kind": "task"}):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                parse(**changes)
+        for intent in ("remove", "search", "create"):
+            with self.subTest(direct=intent), self.assertRaises(ValueError):
+                model_proposal_to_intent({"intent": intent, "kind": "shopping", "title": "Brot",
+                                          "reply": "", "day": "", "days": 0}, today=date(2027, 1, 1))
+
+    def test_processing_heartbeat_keeps_peers_alive_and_stops_cleanly(self):
+        api_alex = FakeApi()
+        api_nicole = FakeApi()
+        t_id = str(uuid4())
+        api_alex.pending = [{"id": t_id, "status": "pending", "input_text": "Hallo"}]
+
+        class SlowLLM(FakeLLM):
+            def propose(self, prompt, *, system_prompt):
+                time.sleep(0.18)
+                return super().propose(prompt, system_prompt=system_prompt)
+
+        engine = ButlerEngine(
+            api_alex,
+            llm=SlowLLM(reply="Fertig"),
+            heartbeat_apis=(api_alex, api_nicole),
+            heartbeat_interval=0.04,
+            heartbeat_max_duration=1.0,
+        )
+        self.assertEqual(engine.poll_once(), 1)
+        self.assertGreaterEqual(api_alex.heartbeats, 2)
+        self.assertGreaterEqual(api_nicole.heartbeats, 2)
+        after_alex, after_nicole = api_alex.heartbeats, api_nicole.heartbeats
+        time.sleep(0.12)
+        # Heartbeat stops cleanly as soon as active turn processing finishes.
+        self.assertEqual((api_alex.heartbeats, api_nicole.heartbeats), (after_alex, after_nicole))
+
+        # Bounded max_duration stops heartbeat automatically even while context stays open.
+        api_cap = FakeApi()
+        with _ProcessingHeartbeat((api_cap,), interval=0.03, max_duration=0.10) as heartbeat:
+            time.sleep(0.20)
+            capped = api_cap.heartbeats
+            time.sleep(0.10)
+            self.assertEqual(api_cap.heartbeats, capped)
+            heartbeat.begin_turn()
+            time.sleep(0.15)
+            self.assertGreater(api_cap.heartbeats, capped)
+        self.assertGreaterEqual(capped, 1)
+        self.assertLessEqual(capped, 5)
 
 
 

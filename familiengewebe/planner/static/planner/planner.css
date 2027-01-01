@@ -322,7 +322,17 @@ input[type=hidden] {display:none}
 .butler-turn-q {margin:0 0 .35rem}
 .butler-turn-a {margin:0;white-space:pre-wrap}
 .butler-turn-meta {margin:.35rem 0 0;font-size:.82rem;color:var(--muted,#5a665f)}
-.butler-turn-actions {display:flex;gap:.5rem;margin-top:.5rem}
+.butler-turn-actions {display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.5rem}
+.butler-voice-bar {display:grid;gap:.55rem;border-left:3px solid var(--accent,#28674e)}
+.butler-voice-meta {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.4rem .75rem}
+.butler-voice-assistant {font-size:.95rem}
+.butler-availability-badge {display:inline-flex;align-items:center;padding:.2rem .55rem;border-radius:999px;font-size:.78rem;font-weight:650;border:1px solid var(--line,#cfd6d1)}
+.butler-availability-online {background:var(--tint,#e6efe7);color:var(--accent,#28674e);border-color:color-mix(in srgb,var(--accent,#28674e) 35%,var(--line,#cfd6d1))}
+.butler-availability-offline,.butler-availability-not_configured {background:var(--private-bg,#f3e9d8);color:var(--ink,#20352f);border-color:var(--private,#8b6231)}
+.butler-voice-actions {display:flex;flex-wrap:wrap;align-items:center;gap:.55rem}
+.butler-voice-btn {flex:1 1 12rem;min-height:48px}
+.butler-voice-stop {min-height:48px;min-width:6.5rem}
+.butler-voice-state {margin:0;font-size:.86rem}
 .butler-mic[aria-pressed="true"] {background:#b42318;color:#fff;border-color:#b42318}
 .butler-public-opt {display:flex;align-items:flex-start;gap:.4rem;font-size:.82rem;color:var(--muted,#5a665f)}
 .widget-chat-form {margin-top:.6rem;padding-top:.5rem;border-top:1px dashed var(--line,#d8ddd8)}

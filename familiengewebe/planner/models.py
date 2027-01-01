@@ -339,10 +339,12 @@ class ButlerDeviceGrant(models.Model):
     """Explicit opt-in granting one personal_full device access to private Butler turns.
 
     Absent by default so existing personal_full credentials never gain Butler rights
-    automatically.
+    automatically. ``last_polled_at`` records authenticated Butler worker polling
+    as a member- and device-bound liveness signal.
     """
     device = models.OneToOneField(CalendarDevice, on_delete=models.CASCADE, primary_key=True,
                                   related_name="butler_grant")
+    last_polled_at = models.DateTimeField(null=True, blank=True, editable=False)
 
 
 class LoginAttempt(models.Model):
@@ -504,6 +506,9 @@ class ButlerTurn(models.Model):
     input_text = models.TextField(max_length=4000, blank=True, default="")
     audio_data = models.BinaryField(null=True, blank=True)
     audio_mime = models.CharField(max_length=64, blank=True, default="")
+    want_voice_reply = models.BooleanField(default=False, db_default=False)
+    reply_audio_data = models.BinaryField(null=True, blank=True)
+    reply_audio_mime = models.CharField(max_length=64, blank=True, default="", db_default="")
     transcript = models.TextField(max_length=4000, blank=True, default="")
     reply_text = models.TextField(max_length=8000, blank=True, default="")
     route_kind = models.CharField(max_length=32, blank=True, default="")

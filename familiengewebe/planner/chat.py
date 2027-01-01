@@ -20,17 +20,32 @@ from django.utils import timezone
 from .changes import enqueue_change
 from .documents import INLINE_IMAGES, MAX_DOCUMENT, delete_document, sniff, store_chat_photo
 from .models import (
-    ButlerTurn, CalendarDevice, ChatMessage, ChatReadState, Document,
+    ButlerDeviceGrant, ButlerTurn, CalendarDevice, ChatMessage, ChatReadState, Document,
     Household, WidgetChatSettings,
 )
 from .services import OperationConflict
 
 MAX_MESSAGE_LENGTH = 4000
 MAX_AUDIO_BYTES = 2 * 1024 * 1024
+MAX_REPLY_AUDIO_BYTES = 1536 * 1024
 MAX_WIDGET_MESSAGES = 6
 MAX_WIDGET_BODY = 160
+BUTLER_HEARTBEAT_TTL = timedelta(seconds=60)
 BUTLER_CLARIFICATION_TTL = timedelta(minutes=5)
 BUTLER_EXECUTION_TTL = timedelta(minutes=15)
+BUTLER_REPLY_AUDIO_TTL = timedelta(minutes=15)
+BUTLER_OUTAGE_DISCARD_MESSAGE = (
+    "Anfrage verworfen, da der lokale Butler zwischenzeitlich nicht erreichbar war – "
+    "sicherheitshalber wurde nichts nachträglich ausgeführt."
+)
+
+
+class ButlerUnavailableError(ValueError):
+    """Raised when no authorized, recently polling Butler worker is reachable."""
+
+    def __init__(self, message, *, state="offline"):
+        super().__init__(message)
+        self.state = state
 BUTLER_EXPIRY_RULES = {
     ButlerTurn.Status.PENDING: ("created_at", "Anfrage abgelaufen, da der Butler nicht rechtzeitig erreichbar war – sicherheitshalber wurde nichts ausgeführt."),
     ButlerTurn.Status.NEEDS_CONFIRMATION: ("updated_at", "Vorschlag abgelaufen – sicherheitshalber wurde nichts ausgeführt."),
@@ -345,9 +360,63 @@ def _parse_audio(upload):
     return data, raw_mime
 
 
-def _butler_payload_digest(text, context_id, allow_external_public, audio_mime, audio_bytes, reply_to_id):
+def butler_availability(member, *, now=None):
+    """Member- and device-bound liveness derived strictly from authenticated Butler polling."""
+    current = now or timezone.now()
+    grants = list(
+        ButlerDeviceGrant.objects.filter(
+            device__member=member,
+            device__scope=CalendarDevice.Scope.FULL_ASSISTANT,
+            device__revoked_at__isnull=True,
+            device__member__active=True,
+            device__member__user__is_active=True,
+        ).values_list("last_polled_at", flat=True)
+    )
+    if not grants:
+        return {
+            "available": False,
+            "state": "not_configured",
+            "last_polled_at": None,
+            "label": "Kein Butler-Gerät freigegeben",
+            "message": (
+                "Für deinen Zugang ist kein aktiver Butler freigegeben – sicherheitshalber wurde "
+                "keine Anfrage eingereiht. Familiengespräch, Kalender und Listen bleiben normal nutzbar."
+            ),
+        }
+    polled = [ts for ts in grants if ts is not None]
+    latest = max(polled) if polled else None
+    cutoff = current - BUTLER_HEARTBEAT_TTL
+    if latest is not None and latest >= cutoff:
+        return {
+            "available": True,
+            "state": "online",
+            "last_polled_at": latest.isoformat(),
+            "label": "Lokaler Butler bereit",
+            "message": "",
+        }
+    if latest is None:
+        msg = (
+            "Der freigegebene Butler-Zugang hat sich noch nicht gemeldet – sicherheitshalber wurde "
+            "keine Anfrage eingereiht. Familiengespräch, Kalender und Listen bleiben normal nutzbar."
+        )
+    else:
+        msg = (
+            "Der lokale Butler ist gerade nicht erreichbar – sicherheitshalber wurde "
+            "keine Anfrage eingereiht. Familiengespräch, Kalender und Listen bleiben normal nutzbar."
+        )
+    return {
+        "available": False,
+        "state": "offline",
+        "last_polled_at": latest.isoformat() if latest else None,
+        "label": "Lokaler Butler nicht erreichbar",
+        "message": msg,
+    }
+
+
+def _butler_payload_digest(text, context_id, allow_external_public, audio_mime, audio_bytes, reply_to_id,
+                           want_voice_reply=False):
     audio_sha = hashlib.sha256(audio_bytes).hexdigest() if audio_bytes is not None else ""
-    canonical = json.dumps({
+    payload = {
         "v": 1,
         "text": text,
         "context_id": str(context_id) if context_id else "",
@@ -355,7 +424,10 @@ def _butler_payload_digest(text, context_id, allow_external_public, audio_mime, 
         "audio_mime": audio_mime if audio_bytes is not None else "",
         "audio_sha256": audio_sha,
         "reply_to": str(reply_to_id) if reply_to_id else "",
-    }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    }
+    if want_voice_reply:
+        payload["voice_reply"] = True
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -373,7 +445,7 @@ def _find_bound_clarification(member, *, reply_to_turn_id=None, now=None):
         status=ButlerTurn.Status.NEEDS_CLARIFICATION,
         updated_at__gte=cutoff,
         pending_action__isnull=False,
-    )
+    ).defer("audio_data", "reply_audio_data")
     if reply_to_turn_id is not None:
         parent = qs.filter(pk=reply_to_turn_id).first()
     else:
@@ -390,6 +462,22 @@ def _find_bound_clarification(member, *, reply_to_turn_id=None, now=None):
     return parent, draft
 
 
+def reply_audio_available(turn, *, now=None):
+    """True only when a turn's reply audio is present, status-eligible, and within TTL."""
+    if not turn.reply_audio_mime:
+        return False
+    if turn.status not in (
+        ButlerTurn.Status.COMPLETED,
+        ButlerTurn.Status.NEEDS_CLARIFICATION,
+        ButlerTurn.Status.NEEDS_CONFIRMATION,
+    ):
+        return False
+    current = now or timezone.now()
+    if turn.updated_at is None or turn.updated_at <= current - BUTLER_REPLY_AUDIO_TTL:
+        return False
+    return not butler_expiry_message(turn, now=current)
+
+
 def butler_expiry_message(turn, *, now=None):
     """The single pre-effect deadline contract; executing turns never expire."""
     rule = BUTLER_EXPIRY_RULES.get(turn.status)
@@ -402,7 +490,8 @@ def butler_expiry_message(turn, *, now=None):
 
 def _expired_butler_values(message):
     return {"status": ButlerTurn.Status.FAILED, "reply_text": message,
-            "route_kind": "unavailable", "pending_action": None, "audio_data": None}
+            "route_kind": "unavailable", "pending_action": None,
+            "audio_data": None, "reply_audio_data": None, "reply_audio_mime": ""}
 
 
 def expire_locked_butler_turn(turn, *, now=None):
@@ -425,16 +514,31 @@ def expire_stale_butler_turns(member, *, now=None):
     for status, (field, message) in BUTLER_EXPIRY_RULES.items():
         rows.filter(status=status, **{field + "__lte": exec_cutoff}).update(
             **_expired_butler_values(message), updated_at=current)
+    # Removing a draft must leave the reply publication time intact for audio expiry.
     rows.filter(status=ButlerTurn.Status.NEEDS_CLARIFICATION,
                 updated_at__lt=current - BUTLER_CLARIFICATION_TTL,
                 pending_action__isnull=False).update(
-        pending_action=None, audio_data=None, updated_at=current)
+        pending_action=None, audio_data=None)
     rows.filter(created_at__lte=exec_cutoff, audio_data__isnull=False).exclude(
         status=ButlerTurn.Status.EXECUTING).update(audio_data=None)
+    rows.filter(updated_at__lte=current - BUTLER_REPLY_AUDIO_TTL,
+                reply_audio_data__isnull=False).update(
+        reply_audio_data=None, reply_audio_mime="")
+
+
+def expire_unserved_butler_turns_on_reconnect(member, *, now=None):
+    """Discard unexecuted queued turns after a Butler outage; never touch EXECUTING."""
+    current = now or timezone.now()
+    ButlerTurn.objects.filter(
+        member=member,
+        household_id=member.household_id,
+        status__in=(ButlerTurn.Status.PENDING, ButlerTurn.Status.CONFIRMED),
+    ).update(**_expired_butler_values(BUTLER_OUTAGE_DISCARD_MESSAGE), updated_at=current)
 
 
 def create_butler_turn(member, *, input_text="", audio_upload=None, context_message_id=None,
-                       request_id=None, allow_external_public=False, reply_to_turn_id=None):
+                       request_id=None, allow_external_public=False, reply_to_turn_id=None,
+                       want_voice_reply=False):
     req_uuid = parse_request_id(request_id)
     reply_uuid = parse_request_id(reply_to_turn_id) if reply_to_turn_id else None
     text = clean_text(input_text, MAX_MESSAGE_LENGTH)
@@ -455,17 +559,26 @@ def create_butler_turn(member, *, input_text="", audio_upload=None, context_mess
     external_public = bool(allow_external_public)
     if external_public and (context_message is not None or audio_bytes is not None):
         raise ValueError("Externe öffentliche Freigabe ist nicht mit Chat-Kontext oder Sprachaufnahme zulässig.")
+    voice_reply = bool(want_voice_reply)
     ctx_pk = context_message.pk if context_message else None
-    digest = _butler_payload_digest(text, ctx_pk, external_public, audio_mime, audio_bytes, reply_uuid)
+    digest = _butler_payload_digest(
+        text, ctx_pk, external_public, audio_mime, audio_bytes, reply_uuid, want_voice_reply=voice_reply
+    )
+    # A rejected request must not roll back expiry of older recordings.
+    expire_stale_butler_turns(member)
     try:
         with transaction.atomic():
-            expire_stale_butler_turns(member)
             if req_uuid is not None:
-                existing = ButlerTurn.objects.filter(member=member, request_id=req_uuid).first()
+                existing = ButlerTurn.objects.filter(member=member, request_id=req_uuid).defer(
+                    "audio_data", "reply_audio_data"
+                ).first()
                 if existing is not None:
                     if existing.household_id == member.household_id and _same_butler_payload(existing, digest):
                         return existing, False
                     raise OperationConflict("Anfrage-ID wurde bereits mit anderem Inhalt verwendet.")
+            avail = butler_availability(member)
+            if not avail["available"]:
+                raise ButlerUnavailableError(avail["message"], state=avail["state"])
             followup_action = None
             if context_message is None and not external_public:
                 parent, draft = _find_bound_clarification(
@@ -480,7 +593,7 @@ def create_butler_turn(member, *, input_text="", audio_upload=None, context_mess
                     # Transfer the draft under the existing parent row lock for
                     # text AND audio. A second request cannot copy that draft.
                     parent.pending_action = None
-                    parent.save(update_fields=["pending_action", "updated_at"])
+                    parent.save(update_fields=["pending_action"])
             turn = ButlerTurn.objects.create(
                 household_id=member.household_id,
                 member=member,
@@ -492,13 +605,16 @@ def create_butler_turn(member, *, input_text="", audio_upload=None, context_mess
                 input_text=text,
                 audio_data=audio_bytes,
                 audio_mime=audio_mime,
+                want_voice_reply=voice_reply,
                 pending_action=followup_action,
             )
             return turn, True
     except IntegrityError:
         if req_uuid is None:
             raise
-        existing = ButlerTurn.objects.filter(member=member, request_id=req_uuid).first()
+        existing = ButlerTurn.objects.filter(member=member, request_id=req_uuid).defer(
+            "audio_data", "reply_audio_data"
+        ).first()
         if existing is not None and existing.household_id == member.household_id and _same_butler_payload(
             existing, digest
         ):
@@ -511,17 +627,21 @@ def member_butler_turns(member, *, limit=12):
     return list(
         ButlerTurn.objects.filter(member=member, household_id=member.household_id, created_at__gte=cutoff)
         .select_related("context_message__author__user", "shared_message")
+        .defer("audio_data", "reply_audio_data")
         .order_by("-created_at", "-id")[:limit]
     )
 
 
-@transaction.atomic
 def confirm_butler_turn(member, turn_id):
-    from .butler_api import expire_stale_butler_turns
     expire_stale_butler_turns(member)
+    return _confirm_butler_turn(member, turn_id)
+
+
+@transaction.atomic
+def _confirm_butler_turn(member, turn_id):
     turn = ButlerTurn.objects.select_for_update().filter(
         pk=turn_id, member=member, household_id=member.household_id
-    ).first()
+    ).defer("audio_data", "reply_audio_data").first()
     if turn is None:
         return None
     if expire_locked_butler_turn(turn):
@@ -529,8 +649,13 @@ def confirm_butler_turn(member, turn_id):
     if (turn.status == ButlerTurn.Status.NEEDS_CONFIRMATION and isinstance(turn.pending_action, dict)
             and turn.pending_action.get("mode") == "confirm"
             and isinstance(turn.pending_action.get("payload"), dict)):
+        avail = butler_availability(member)
+        if not avail["available"]:
+            raise ButlerUnavailableError(avail["message"], state=avail["state"])
         turn.status = ButlerTurn.Status.CONFIRMED
-        turn.save(update_fields=["status", "updated_at"])
+        turn.reply_audio_data = None
+        turn.reply_audio_mime = ""
+        turn.save(update_fields=["status", "reply_audio_data", "reply_audio_mime", "updated_at"])
     return turn
 
 
@@ -538,7 +663,7 @@ def confirm_butler_turn(member, turn_id):
 def cancel_butler_turn(member, turn_id):
     turn = ButlerTurn.objects.select_for_update().filter(
         pk=turn_id, member=member, household_id=member.household_id
-    ).first()
+    ).defer("audio_data", "reply_audio_data").first()
     if turn is None:
         return None
     if turn.status in (
@@ -550,7 +675,11 @@ def cancel_butler_turn(member, turn_id):
         turn.status = ButlerTurn.Status.CANCELLED
         turn.pending_action = None
         turn.audio_data = None
-        turn.save(update_fields=["status", "pending_action", "audio_data", "updated_at"])
+        turn.reply_audio_data = None
+        turn.reply_audio_mime = ""
+        turn.save(update_fields=[
+            "status", "pending_action", "audio_data", "reply_audio_data", "reply_audio_mime", "updated_at"
+        ])
     return turn
 
 
@@ -559,7 +688,7 @@ def share_butler_turn(member, turn_id):
     """Explicitly share a completed private Butler reply into the household chat (idempotent)."""
     turn = ButlerTurn.objects.select_for_update().filter(
         pk=turn_id, member=member, household_id=member.household_id
-    ).first()
+    ).defer("audio_data", "reply_audio_data").first()
     if turn is None:
         return None, None
     if turn.shared_message_id is not None:
@@ -568,7 +697,8 @@ def share_butler_turn(member, turn_id):
         raise ValueError("Nur fertige Butler-Antworten können geteilt werden.")
     shared, _ = post_message(member, turn.reply_text, sender_kind=ChatMessage.SenderKind.BUTLER)
     turn.shared_message = shared
-    turn.save(update_fields=["shared_message", "updated_at"])
+    # For published replies updated_at anchors the private audio TTL. Sharing only links text.
+    turn.save(update_fields=["shared_message"])
     return turn, shared
 
 
@@ -590,7 +720,7 @@ def serialize_message(row, household_id, *, member=None):
     }
 
 
-def serialize_butler_turn(turn, *, now=None):
+def serialize_butler_turn(turn, *, now=None, availability=None, reply_audio_url=""):
     current = now or timezone.now()
     effective_status = turn.status
     reply_text = turn.reply_text
@@ -625,16 +755,29 @@ def serialize_butler_turn(turn, *, now=None):
                 and isinstance(turn.pending_action.get("payload"), dict)):
             has_confirm = True
     route_label = ROUTE_LABELS.get(route_kind, "")
+    status_note = ""
+    if deadline_passed:
+        status_note = "Frist erreicht – der gespeicherte Status wird noch abgeglichen."
+    elif (
+        effective_status in (ButlerTurn.Status.PENDING, ButlerTurn.Status.CONFIRMED)
+        and availability is not None
+        and not availability.get("available")
+    ):
+        status_note = availability.get("message") or "Der lokale Butler ist gerade nicht erreichbar."
+    has_reply_audio = reply_audio_available(turn, now=current)
     return {
         "id": str(turn.pk),
         "status": effective_status,
-        "status_note": "Frist erreicht – der gespeicherte Status wird noch abgeglichen." if deadline_passed else "",
+        "status_note": status_note,
         "input_text": turn.input_text,
         "transcript": turn.transcript,
         "reply_text": reply_text,
         "route_kind": route_kind,
         "route_label": route_label,
         "allow_external_public": turn.allow_external_public,
+        "want_voice_reply": bool(turn.want_voice_reply),
+        "has_reply_audio": has_reply_audio,
+        "reply_audio_url": reply_audio_url if has_reply_audio else "",
         "executed_operation_id": str(turn.executed_operation_id) if turn.executed_operation_id else None,
         "executed_summary": turn.executed_summary,
         "pending_summary": action_summary,

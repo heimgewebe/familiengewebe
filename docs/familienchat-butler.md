@@ -232,6 +232,66 @@ Doppelwirkung, kein Zugriff über fremde Konten. Reine ChatWidget-Funktion bleib
 auch bei ausgeschalteten Assistenten erhalten. Noch keine neue produktive
 Route aus dem Konzept ableiten.
 
+## Erreichbarkeit des Butlers & mobiles Sprachgespräch
+
+- **Mitglieds- und gerätegebundenes Lebenszeichen (`ButlerDeviceGrant.last_polled_at`):**
+  Ausschließlich authentisiertes Worker-Polling (`GET /api/v1/butler/pending/`,
+  wahlweise als leichtes Lebenszeichen `?heartbeat=1` ohne Turn-Abholung)
+  eines un-widerrufenen `personal_full`-Zugangs mit aktivem `ButlerDeviceGrant`
+  aktualisiert `last_polled_at` für genau dieses Mitglied. Andere Endpunkte
+  (`/result/`, `/bind/`, `/audio/`, `/reply-audio/`, `/turns/<id>/` oder
+  `calendar-assistant`) erneuern das Lebenszeichen nicht. Während der
+  sequenzielle Worker eine länger laufende Anfrage bearbeitet, hält ein
+  zeitlich begrenztes In-Process-Lebenszeichen (`?heartbeat=1`, ohne
+  Zusatzdienst) die konfigurierten Grants wach, damit andere Mitglieder nicht
+  fälschlich als offline gelten. Ist kein aktiver, frisch pollender Butler
+  erreichbar (Standardfenster 60 s, Widerruf oder entzogener Grant sofort),
+  lehnt der Server neue Anfragen und Bestätigungen sofort mit `503` ab und
+  legt kein stilles `PENDING` an. Beim echten Wiederanlauf nach einem Ausfall
+  prüft der Server den Zustand unter Sperre und verwirft liegen gebliebene
+  `PENDING`- und `CONFIRMED`-Turns statt sie unbemerkt später auszuführen;
+  bereits atomar begonnene `EXECUTING`-Turns bleiben für den Quittungsabgleich
+  erhalten. Der menschliche Familienchat funktioniert jederzeit unabhängig.
+- **Einheitlicher sichtbarer Gesprächsknopf (iOS & Android) & lokale Sprache:**
+  Im mobilen Familienchat steht oben ein sichtbarer Gesprächsknopf mit klarem
+  Assistentennamen und Statushinweis sowie einem eindeutigen **Stopp**-Knopf
+  bereit. Aufnahmen starten niemals heimlich (auch nicht bei `?butler=voice`
+  oder nach fehlgeschlagener Audiowiedergabe), sondern nur sichtbar und
+  explizit. **Stopp**, Seitenwechsel (`visibilitychange` / `pagehide`) oder
+  Schließen des Panels beenden laufende Aufnahme, Wiedergabe sofort. Auf eine Rückfrage folgt erst nach einem erneuten Tippen eine Aufnahme.
+  Nur „Antwort anfordern“ sendet die Aufnahme. Nach 45 Sekunden wird sie verworfen.
+- **Bidirektionale lokale Sprachkette ohne neue Dienste/WSS:**
+  Spracheingabe (WebM/Opus auf Android, MP4/M4A auf iOS) läuft über den
+  bestehenden autorisierten HTTPS-Weg zum Familien-Worker. Dieser wandelt
+  erlaubte Browserformate lokal per FFmpeg
+  (`~/.local/state/heimgewebe/asr/native-runtime/bin/ffmpeg`, strikt
+  `-protocol_whitelist pipe`, begrenzte Pipe-Daten, Dauer und Zeitlimit, kein
+  Netz) in PCM 16 kHz mono s16le und sendet die validierte Wyoming-Sequenz
+  (`transcribe` mit `language=de`, `audio-start`, `audio-chunk` à 3200 Byte,
+  `audio-stop`) an den laufenden lokalen Wyoming-ASR-Dienst
+  (`127.0.0.1:10300`; die aktive Engine bestimmt der lokale Dienst selbst,
+  ohne globale Engine-Bindung und ohne Cloud-Fallback). Der ältere
+  Offline-Batch-Helper bleibt für Bestandsnutzer unverändert erhalten.
+  Für Sprachantworten erzeugt `familiengewebe/butler.py` per Python-`stdlib`
+  über lokales Wyoming-Piper (`127.0.0.1:10200`, reine Loopback-Verbindung,
+  Zeitlimit 12 s, Größenlimit 1,5 MiB, satzweise auf ca. 340 Zeichen gekürzt
+  mit Hinweis auf längeren Text) eine WAV-Antwort und liefert Text und Audio
+  atomar über `POST /api/v1/butler/turns/<id>/result/` ab. Bei Statuswechseln
+  (insbesondere nach Bestätigung) oder Fehlern wird altes Antwortaudio sofort
+  entfernt. Die Wiedergabe erfolgt privat über `/h/<id>/chat/butler/<id>/audio/`
+  mit strikter 15-Minuten-TTL (auch bei direktem GET, Anzeige und
+  Serialisierung ohne Worker-Poll), `Cache-Control: no-store, private` und
+  `sandbox`-CSP per Web Audio API; Antwortaudio wird niemals gecacht oder in
+  den Haushaltschat geteilt. Bei Piper- oder Wiedergabefehlern greift
+  automatisch die Textantwort als Fallback.
+- **Getrennte freiwillige Zugänge & Grenzen:**
+  Der bestehende persönliche Dot-Link im Butler-Panel bleibt unangetastet; Alex
+  und Nicole behalten jeweils eigene, freiwillige `ButlerDeviceGrant`-Freigaben.
+  Grenzen: Die mobile Sprachrunde ist bewusst turn-basiert über bestehendes
+  HTTPS (kein Streaming-WebSocket). Längere Antworten werden für die
+  Sprachausgabe kompakt gekürzt (vollständiger Text bleibt sichtbar). Bei blockierter oder unterbrochener Audiowiedergabe bleibt die Textantwort verfügbar. Produktive Geräte- und
+  Audio-End-to-End-Abnahme erfolgt separat über Grabowski.
+
 ## Getrennte Zugangsdaten & dauerhafter NixOS-Betrieb
 
 **Wichtig (Rechtetrennung):** Für den Butler unter **Gerätezugänge → Meine
